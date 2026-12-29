@@ -1,6 +1,7 @@
 import type express from 'express';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { chatBotStore, ChatBotServerStore } from '../db/chatBotStore.ts';
+import { getAdminFirestore } from '../lib/firebase-admin.ts';
 import {
   buildGuardrailRefusalReply,
   buildWhatsAppUrl,
@@ -1007,17 +1008,80 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   app.get('/api/chatbot/conversation/:id/poll', (req, res) => {
     try {
       const { conversation } = store.getConversation(req.params.id);
+      const serverTime = new Date().toISOString();
       if (!conversation) {
-        return res.json({ exists: false, humanTakeover: false, messages: [] });
+        return res.json({ found: false, exists: false, humanTakeover: false, messages: [], serverTime });
       }
       res.json({
+        found: true,
         exists: true,
-        humanTakeover: conversation.humanTakeover,
+        humanTakeover: Boolean(conversation.humanTakeover),
+        aiEnabled: (conversation as any).aiEnabled !== false,
         takenOverBy: conversation.takenOverBy,
-        messages: conversation.messages.slice(-40),
+        messages: conversation.messages.slice(-50),
+        serverTime,
       });
     } catch (err: any) {
       res.status(500).json({ error: 'চ্যাট পোলিং ব্যর্থ', details: err.message });
+    }
+  });
+
+  // Persist storefront exchange cleanly when handled client-side (e.g. rules or paused human takeover)
+  app.post('/api/chatbot/log-exchange', (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const body = req.body || {};
+      const customerText = String(body.customerText || '').trim();
+      const botReplyText = String(body.botReplyText || '').trim();
+      const nowIso = new Date().toISOString();
+      const reqConvId =
+        typeof body.conversationId === 'string' && body.conversationId.trim()
+          ? body.conversationId.trim()
+          : undefined;
+      const phoneNorm = normalizeBdPhone(body.customerPhone || '');
+      const existingConv =
+        (reqConvId ? store.getConversation(reqConvId).conversation : null) ||
+        (phoneNorm ? store.getConversation(`cust-${phoneNorm}`).conversation : null);
+      const targetConvId = existingConv?.id || reqConvId || (phoneNorm ? `cust-${phoneNorm}` : undefined);
+
+      if (!customerText && !botReplyText) {
+        return res.json({ ok: true, conversationId: targetConvId, serverTime: nowIso });
+      }
+      const saved = store.appendConversationTurn({
+        conversationId: targetConvId,
+        visitorIp: getRequestClientIp(req),
+        botId: String(body.botId || 'kenax'),
+        botName: String(body.botName || 'KenaX AI Assistant'),
+        customerMessage: {
+          id: body.customerMessageId ? String(body.customerMessageId) : `u-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          sender: 'customer',
+          sourceBot: 'customer',
+          text: customerText || '—',
+          timestamp: nowIso,
+        },
+        botMessage: botReplyText
+          ? {
+              id: body.botMessageId ? String(body.botMessageId) : `b-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              sender: 'bot',
+              sourceBot: String(body.sourceBot || body.botId || 'kenax'),
+              sourceBotLabel: body.sourceBotLabel ? String(body.sourceBotLabel) : undefined,
+              text: botReplyText,
+              ruleMatchedId: body.matchedRuleId ? String(body.matchedRuleId) : undefined,
+              timestamp: new Date(Date.now() + 1).toISOString(),
+            }
+          : undefined,
+        customerPhone: phoneNorm || (body.customerPhone ? String(body.customerPhone) : undefined),
+        customerName: body.customerName ? String(body.customerName) : undefined,
+        outcome: body.outcome as ChatBotOutcome | undefined,
+        isTest: Boolean(body.isTest === true || isEnvPreview),
+      });
+      res.json({
+        ok: true,
+        conversationId: saved.id,
+        serverTime: nowIso,
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: 'চ্যাট লগ সংরক্ষণ ব্যর্থ', details: err?.message });
     }
   });
 
@@ -1048,6 +1112,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         analytics,
         testSummary,
         unansweredOpen,
+        serverTime: new Date().toISOString(),
       });
     } catch (err: any) {
       res.status(500).json({ error: 'চ্যাটবট ওভারভিউ লোড ব্যর্থ', details: err.message });
@@ -1077,7 +1142,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         onlyTest,
         blockedIpsSet: getBlockedIpsSet(),
       });
-      res.json(result);
+      res.json({ ...result, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'কথোপকথন লোড ব্যর্থ', details: err.message });
     }
@@ -1088,10 +1153,10 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     try {
       const { conversation, wasDeleted } = store.getConversation(req.params.id);
       if (!conversation) {
-        return res.json({ conversation: null, deleted: true, wasDeleted });
+        return res.json({ conversation: null, deleted: true, wasDeleted, serverTime: new Date().toISOString() });
       }
       const blocked = Boolean(conversation.customerBlocked || getBlockedIpsSet().has(conversation.visitorIp));
-      res.json({ conversation: { ...conversation, isBlockedIp: blocked }, deleted: false });
+      res.json({ conversation: { ...conversation, isBlockedIp: blocked }, deleted: false, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'চ্যাট লোড ব্যর্থ', details: err.message });
     }
@@ -1106,9 +1171,20 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         return res.status(400).json({ error: 'রিপ্লাই টেক্সট বা ছবি দিতে হবে' });
       }
       const staffName = req.verifiedStaff?.name || 'Admin';
-      const updated = store.addStaffReply(req.params.id, text || '📷 ছবি', staffName, imageUrl);
+      const messageId =
+        typeof req.body?.messageId === 'string' && req.body.messageId.trim()
+          ? req.body.messageId.trim()
+          : undefined;
+      const timestamp =
+        typeof req.body?.timestamp === 'string' && req.body.timestamp.trim()
+          ? req.body.timestamp.trim()
+          : undefined;
+      const updated = store.addStaffReply(req.params.id, text || '📷 ছবি', staffName, imageUrl, {
+        messageId,
+        timestamp,
+      });
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-      res.json({ ok: true, conversation: updated });
+      res.json({ ok: true, conversation: updated, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'রিপ্লাই পাঠানো যায়নি', details: err.message });
     }
@@ -1120,7 +1196,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const staffName = req.verifiedStaff?.name || 'Admin';
       const updated = store.takeoverConversation(req.params.id, staffName);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-      res.json({ ok: true, conversation: updated });
+      res.json({ ok: true, conversation: updated, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'টেকওভার ব্যর্থ', details: err.message });
     }
@@ -1131,7 +1207,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     try {
       const updated = store.markConversationRead(req.params.id);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-      res.json({ ok: true, conversation: updated });
+      res.json({ ok: true, conversation: updated, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'আপডেট ব্যর্থ', details: err.message });
     }
@@ -1143,7 +1219,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const blocked = req.body?.blocked !== false;
       const updated = store.setCustomerBlocked(req.params.id, blocked);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-      res.json({ ok: true, conversation: { ...updated, isBlockedIp: blocked } });
+      res.json({ ok: true, conversation: { ...updated, isBlockedIp: blocked }, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'ব্লক আপডেট ব্যর্থ', details: err.message });
     }
@@ -1154,11 +1230,112 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     try {
       const updated = store.releaseHumanTakeover(req.params.id);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-      res.json({ ok: true, conversation: updated });
+      res.json({ ok: true, conversation: updated, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'রিলিজ ব্যর্থ', details: err.message });
     }
   });
+
+  // TEST-only inbound merchant_reply / human_reply reader from XADIK Firestore storeSyncEvents
+  const handleReadXadikStoreSyncEvents = async (req: express.Request, res: express.Response) => {
+    const serverTime = new Date().toISOString();
+    const isEnvPreview = checkIsEnvPreview(req);
+    if (!isEnvPreview && req.query.env !== 'test') {
+      return res.json({ ok: true, skipped: true, events: [], serverTime });
+    }
+    try {
+      const widgetIdFilter = typeof req.query.widgetId === 'string' ? req.query.widgetId.trim() : '';
+      const convIdFilter = typeof req.query.conversationId === 'string' ? req.query.conversationId.trim() : '';
+      const phoneFilter = normalizeBdPhone(
+        typeof req.query.phone === 'string' ? req.query.phone : ''
+      );
+
+      const adminDb = getAdminFirestore();
+      const events: Array<{
+        eventId: string;
+        eventType: 'merchant_reply' | 'human_reply';
+        conversationId: string;
+        customerPhone: string;
+        text: string;
+        staffName: string;
+        timestamp: string;
+        widgetId: string;
+      }> = [];
+
+      if (adminDb) {
+        const snap = await adminDb
+          .collection('storeSyncEvents')
+          .where('eventType', 'in', ['merchant_reply', 'human_reply'])
+          .limit(80)
+          .get();
+
+        for (const docSnap of snap.docs) {
+          const data = docSnap.data() || {};
+          const docEnv = String(data.environment || data.env || 'test').toLowerCase();
+          if (docEnv === 'production' || docEnv === 'prod') continue;
+
+          const docWidgetId = String(data.widgetId || data.storeId || '').trim();
+          if (widgetIdFilter && docWidgetId && docWidgetId !== widgetIdFilter) continue;
+
+          const text = String(
+            data.text || data.botReplyText || data.reply || data.message || ''
+          ).trim();
+          if (!text) continue;
+
+          const rawType = String(data.eventType || '').toLowerCase();
+          const eventType = rawType === 'human_reply' ? 'human_reply' : 'merchant_reply';
+          const evId = String(data.eventId || data.externalMessageId || docSnap.id).trim();
+          const convId = String(data.conversationId || data.threadId || '').trim();
+          const custPhone = normalizeBdPhone(String(data.customerPhone || data.phone || ''));
+
+          if (convIdFilter || phoneFilter) {
+            const matchesConv = convIdFilter && convId && convId === convIdFilter;
+            const matchesPhone = phoneFilter && custPhone && custPhone === phoneFilter;
+            if (!matchesConv && !matchesPhone) continue;
+          }
+
+          const ts =
+            typeof data.timestamp === 'string' && !Number.isNaN(Date.parse(data.timestamp))
+              ? data.timestamp
+              : typeof data.createdAt === 'string' && !Number.isNaN(Date.parse(data.createdAt))
+                ? data.createdAt
+                : serverTime;
+          const staffName = String(data.staffName || data.senderName || 'XADIK').trim();
+
+          events.push({
+            eventId: evId,
+            eventType,
+            conversationId: convId || (custPhone ? `cust-${custPhone}` : ''),
+            customerPhone: custPhone,
+            text,
+            staffName,
+            timestamp: ts,
+            widgetId: docWidgetId,
+          });
+
+          // Idempotently apply into server store so /poll and inbox stay consistent
+          const targetId = convId || (custPhone ? `cust-${custPhone}` : '');
+          if (targetId) {
+            store.addStaffReply(targetId, text, staffName || 'XADIK', undefined, {
+              messageId: evId,
+              externalMessageId: evId,
+              sourceBot: 'xadik_human',
+              sourceBotLabel: 'মানুষ · XADIK',
+              timestamp: ts,
+            });
+          }
+        }
+      }
+
+      events.sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0));
+      return res.json({ ok: true, events, count: events.length, serverTime });
+    } catch (err: any) {
+      return res.json({ ok: false, events: [], error: err?.message || 'store_sync_events_failed', serverTime });
+    }
+  };
+
+  app.get('/api/chatbot/xadik/store-sync-events', handleReadXadikStoreSyncEvents);
+  app.get('/api/admin/chatbot/xadik/store-sync-events', requireAuthenticatedStaff, handleReadXadikStoreSyncEvents);
 
   // Delete single conversation (§5A — preserves orders & customer memory)
   app.delete('/api/admin/chatbot/conversations/:id', requireAuthenticatedStaff, (req, res) => {

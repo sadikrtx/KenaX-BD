@@ -34,18 +34,19 @@ import {
   blockConversationCustomer,
   blockVisitorIpViaIpTab,
   deleteSingleConversation,
+  ensureServerClockCalibrated,
   fetchChatBotConversations,
   fetchXadikServerOutboxStatus,
   markConversationRead,
   releaseConversationToBot,
   replayXadikServerOutbox,
   sendStaffHumanReply,
+  syncInboundXadikMerchantEvents,
   takeoverConversation,
   triggerXadikServerBackfill,
   type XadikServerOutboxStatus,
 } from '../../../lib/chatBotApiClient';
 import {
-  CHATBOT_UNIFIED_UPDATED_EVENT,
   addUnifiedStaffReply,
   computeInboxFilterCounts,
   dedupeConversationMessages,
@@ -53,9 +54,16 @@ import {
   mergeConversationsWithUnified,
   mergeDuplicateCustomerThreads,
   readCachedInboxSnapshot,
+  reconcileUnifiedConversationFromServer,
   setUnifiedHumanTakeover,
+  subscribeChatBotUnifiedSync,
 } from '../../../lib/chatBotUnifiedSync';
-import { formatDhakaTime, toBanglaDigits } from '../../../utils/formatters';
+import {
+  formatDhakaTime,
+  getCalibratedNowIso,
+  getCalibratedNowMs,
+  toBanglaDigits,
+} from '../../../utils/formatters';
 import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
@@ -175,6 +183,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   initialOpenConversationId,
   currentStaffName = 'Admin',
   onBlockIp,
+  onRefreshOverview,
   onCreateOrderFromChat,
 }) => {
   const resolvedActiveBrain = useMemo(
@@ -296,9 +305,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     }
   }, [isXadikActiveEngine, xadikSnap?.widgetId]);
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (opts?: { silent?: boolean }) => {
     const seq = ++requestSeqRef.current;
-    setLoading(true);
+    if (!opts?.silent) setLoading(true);
     try {
       // Always fetch the full unfiltered snapshot so filter tab counts never flicker
       const res = await fetchChatBotConversations({
@@ -336,38 +345,57 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     } catch {
       // Hold last valid snapshot on transient fetch errors to avoid count flicker
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (seq === requestSeqRef.current && !opts?.silent) {
         setLoading(false);
       }
     }
   }, [initialOpenConversationId]);
 
   useEffect(() => {
-    loadList();
+    void ensureServerClockCalibrated();
+    void loadList();
   }, [loadList]);
 
   useEffect(() => {
     if (!isXadikActiveEngine) return;
-    setXadikSnap(readXadikHandshakeSnapshot());
+    const snap = readXadikHandshakeSnapshot();
+    setXadikSnap(snap);
     void loadServerOutbox();
-  }, [isXadikActiveEngine, loadServerOutbox]);
+    let cancelled = false;
+    const pullInboundMerchantEvents = async () => {
+      if (cancelled || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+      try {
+        const res = await syncInboundXadikMerchantEvents({
+          widgetId: snap?.widgetId || undefined,
+        });
+        if (!cancelled && res.appliedCount > 0) {
+          void loadList({ silent: true });
+          void onRefreshOverview?.();
+        }
+      } catch {}
+    };
+    void pullInboundMerchantEvents();
+    const timer = window.setInterval(pullInboundMerchantEvents, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isXadikActiveEngine, loadServerOutbox, loadList, onRefreshOverview]);
 
   useEffect(() => {
     const onUpdated = () => {
-      loadList();
+      void loadList({ silent: true });
     };
     const onSyncStatus = (ev: Event) => {
       const detail = (ev as CustomEvent<XadikSyncStatusSnapshot>).detail;
       if (detail) setSyncStatus(detail);
       else setSyncStatus(getXadikSyncStatusSnapshot(xadikSnap?.widgetId || 'default'));
     };
-    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+    const unsubscribeUnified = subscribeChatBotUnifiedSync(onUpdated);
     window.addEventListener(XADIK_SYNC_STATUS_EVENT, onSyncStatus);
-    window.addEventListener('storage', onUpdated);
     return () => {
-      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+      unsubscribeUnified();
       window.removeEventListener(XADIK_SYNC_STATUS_EVENT, onSyncStatus);
-      window.removeEventListener('storage', onUpdated);
     };
   }, [loadList, xadikSnap?.widgetId]);
 
@@ -515,6 +543,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         }
       }
 
+      // Step 3b: Also pull inbound merchant/human replies from XADIK storeSyncEvents
+      if (!disconnected) {
+        try {
+          await syncInboundXadikMerchantEvents({ widgetId });
+        } catch {}
+      }
+
       const totalConfirmed = totalServerSynced + clientSynced;
       const remainingPending = Number(latestOutbox?.pendingCount || 0) + clientPending;
       const remainingFailed = Number(latestOutbox?.failedCount || 0) + clientFailed;
@@ -524,6 +559,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         showToast('err', 'XADIK সংযোগ বিচ্ছিন্ন (disconnected)। আগে Integrations Hub থেকে পুনরায় Connect করুন।');
       } else if (remainingPending === 0 && (totalConfirmed > 0 || remainingFailed === 0)) {
         setSyncErrorOverride('');
+        const confirmedIso = maxIsoTimestamp(
+          latestOutbox?.lastConfirmedAt,
+          latestOutbox?.lastSyncedAt,
+          getCalibratedNowIso()
+        );
+        persistMaxLastConfirmedAt(widgetId, confirmedIso);
+        setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
         showToast(
           'ok',
           totalConfirmed > 0
@@ -533,6 +575,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       } else if (totalConfirmed > 0 && remainingPending > 0) {
         const msg = latestServerErr || clientErr || '';
         setSyncErrorOverride(msg || null);
+        const confirmedIso = maxIsoTimestamp(
+          latestOutbox?.lastConfirmedAt,
+          latestOutbox?.lastSyncedAt,
+          getCalibratedNowIso()
+        );
+        persistMaxLastConfirmedAt(widgetId, confirmedIso);
+        setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
         showToast(
           'ok',
           `${toBanglaDigits(totalConfirmed)}টি সিঙ্ক হয়েছে, আরও ${toBanglaDigits(remainingPending)}টি বাকি`
@@ -543,7 +592,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         showToast('err', `XADIK সিঙ্ক নিশ্চিত হয়নি: ${errText}`);
       }
       // Refresh inbox snapshot once sync completes
-      void loadList();
+      void loadList({ silent: true });
+      void onRefreshOverview?.();
     } finally {
       setSyncProgress(null);
       setSyncBusy(false);
@@ -631,9 +681,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     if (!text && !imgToSend) return;
 
     const targetConvId = activeConv.id;
-    const nowIso = new Date().toISOString();
-    // Instant optimistic update (<100ms): append reply, clear input, stop spinner immediately
+    const targetMergedIds = activeConv.mergedIds;
+    const msgId = `staff-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 5)}`;
+    const nowIso = getCalibratedNowIso();
+    // Instant optimistic update (<100ms): append reply with calibrated Dhaka timestamp & unified messageId
     const optimistic = addUnifiedStaffReply(targetConvId, text, currentStaffName, imgToSend, {
+      messageId: msgId,
       timestamp: nowIso,
     });
     if (optimistic) {
@@ -653,28 +706,35 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     void sendStaffHumanReply(targetConvId, text, {
       staffName: currentStaffName,
       imageUrl: imgToSend,
+      messageId: msgId,
+      timestamp: nowIso,
+      mergedIds: targetMergedIds,
     })
       .then((updated) => {
-        const confirmedIso = new Date().toISOString();
+        const confirmedIso = getCalibratedNowIso();
         const widgetId = xadikSnap?.widgetId || 'default';
         persistMaxLastConfirmedAt(widgetId, confirmedIso);
         setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
         if (updated) {
+          const reconciled = reconcileUnifiedConversationFromServer(updated) || updated;
           setAllConvsById((prev) => {
-            const cur = prev.get(updated.id) || prev.get(targetConvId);
+            const cur = prev.get(reconciled.id) || prev.get(targetConvId);
             const next = new Map(prev);
-            next.set(updated.id, {
-              ...(cur || updated),
-              ...updated,
+            next.set(reconciled.id, {
+              ...(cur || reconciled),
+              ...reconciled,
               humanTakeover: true,
+              aiEnabled: false,
               messages: dedupeConversationMessages([
                 ...(cur?.messages || []),
-                ...(updated.messages || []),
+                ...(reconciled.messages || []),
               ]),
             });
             return next;
           });
         }
+        void loadServerOutbox();
+        void onRefreshOverview?.();
       })
       .catch((err: any) => {
         showToast('err', err?.message || 'সার্ভারে রিপ্লাই সিঙ্ক হয়নি — পরে পুনরায় চেষ্টা করুন');
@@ -684,7 +744,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const handleTakeOver = async () => {
     if (!activeConv) return;
     setShowActionMenu(false);
-    const localUpdated = setUnifiedHumanTakeover(activeConv.id, true, currentStaffName);
+    const targetId = activeConv.id;
+    const targetMergedIds = activeConv.mergedIds;
+    const localUpdated = setUnifiedHumanTakeover(targetId, true, currentStaffName);
     if (localUpdated) {
       setAllConvsById((prev) => {
         const next = new Map(prev);
@@ -693,13 +755,31 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
       showToast('ok', 'চ্যাটটি আপনার অধীনে নেওয়া হয়েছে — AI অটো-রিপ্লাই বন্ধ');
     }
-    void takeoverConversation(activeConv.id, currentStaffName);
+    try {
+      const serverUpdated = await takeoverConversation(targetId, currentStaffName, targetMergedIds);
+      if (serverUpdated) {
+        setAllConvsById((prev) => {
+          const next = new Map(prev);
+          const cur = prev.get(targetId) || prev.get(serverUpdated.id);
+          next.set(targetId, {
+            ...(cur || serverUpdated),
+            ...serverUpdated,
+            humanTakeover: true,
+            aiEnabled: false,
+          });
+          return next;
+        });
+      }
+      void loadList({ silent: true });
+      void onRefreshOverview?.();
+    } catch {}
   };
 
   const handleReleaseToBot = () => {
     if (!activeConv) return;
     setShowActionMenu(false);
     const targetId = activeConv.id;
+    const targetMergedIds = activeConv.mergedIds;
     const localUpdated = setUnifiedHumanTakeover(targetId, false);
     if (localUpdated) {
       setAllConvsById((prev) => {
@@ -709,9 +789,30 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
       showToast('ok', 'AI অটো-রিপ্লাই পুনরায় চালু করা হয়েছে');
     }
-    void releaseConversationToBot(targetId).catch((err: any) => {
-      showToast('err', err?.message || 'সার্ভারে AI চালু সিঙ্ক হয়নি');
-    });
+    void releaseConversationToBot(targetId, targetMergedIds)
+      .then((serverUpdated) => {
+        if (serverUpdated) {
+          setAllConvsById((prev) => {
+            const next = new Map(prev);
+            const cur = prev.get(targetId) || prev.get(serverUpdated.id);
+            next.set(targetId, {
+              ...(cur || serverUpdated),
+              ...serverUpdated,
+              humanTakeover: false,
+              humanRequested: false,
+              aiEnabled: true,
+              takenOverBy: undefined,
+              takenOverAt: undefined,
+            });
+            return next;
+          });
+        }
+        void loadList({ silent: true });
+        void onRefreshOverview?.();
+      })
+      .catch((err: any) => {
+        showToast('err', err?.message || 'সার্ভারে AI চালু সিঙ্ক হয়নি');
+      });
   };
 
   const handleToggleBlockCustomer = async () => {
@@ -912,7 +1013,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
             <button
               type="button"
-              onClick={loadList}
+              onClick={() => void loadList()}
               title="রিফ্রেশ"
               aria-label="রিফ্রেশ করুন"
               className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors shrink-0"
@@ -942,7 +1043,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 const isActive = activeFilter === tab.key;
                 const titleHint =
                   tab.key === 'ai_active'
-                    ? `AI চালু (${filterCounts.ai_active}) + মানব সক্রিয় (${filterCounts.human_takeover}) = সব (${filterCounts.all})`
+                    ? `AI চালু (${filterCounts.ai_active}) + মানব (${filterCounts.human_takeover + filterCounts.human_needed}) = সব (${filterCounts.all})`
                     : tab.key === 'unread'
                       ? 'অপঠিত চ্যাট (AI/মানব উভয়ের মধ্যে)'
                       : tab.key === 'human'

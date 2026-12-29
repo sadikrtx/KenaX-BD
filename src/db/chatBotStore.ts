@@ -490,15 +490,73 @@ export class ChatBotServerStore {
   }
 
   // Conversations
+  private findConversationWithSiblings(
+    conversations: ChatBotConversation[],
+    conversationId: string
+  ): { primary: ChatBotConversation | null; siblings: ChatBotConversation[] } {
+    const direct = conversations.find((c) => c.id === conversationId) || null;
+    const phoneInput = conversationId.startsWith('cust-') ? conversationId.slice(5) : '';
+    const normPhone = normalizeBdPhone(direct?.customerPhone || phoneInput || '');
+    if (normPhone) {
+      const siblings = conversations.filter(
+        (c) => normalizeBdPhone(c.customerPhone) === normPhone || c.id === conversationId
+      );
+      if (siblings.length > 0) {
+        return { primary: direct || siblings[0], siblings };
+      }
+    }
+    return { primary: direct, siblings: direct ? [direct] : [] };
+  }
+
   public getConversation(conversationId: string): {
     conversation: ChatBotConversation | null;
     wasDeleted: boolean;
   } {
     this.runRetentionCleanup();
     const state = this.readState();
-    const found = state.conversations.find((c) => c.id === conversationId) || null;
-    const wasDeleted = !found && state.deletedConversationIds.includes(conversationId);
-    return { conversation: found, wasDeleted };
+    const { primary, siblings } = this.findConversationWithSiblings(state.conversations, conversationId);
+    const wasDeleted = !primary && state.deletedConversationIds.includes(conversationId);
+    if (!primary) {
+      return { conversation: null, wasDeleted };
+    }
+    if (siblings.length <= 1) {
+      return { conversation: primary, wasDeleted };
+    }
+    const sortedSiblings = [...siblings].sort(
+      (a, b) =>
+        (Date.parse(a.updatedAt || a.createdAt || '') || 0) -
+        (Date.parse(b.updatedAt || b.createdAt || '') || 0)
+    );
+    const seenIds = new Set<string>();
+    const combinedMessages: ChatBotMessage[] = [];
+    let latestTakeover = false;
+    let takenOverBy = primary.takenOverBy;
+    for (const s of sortedSiblings) {
+      if (s.humanTakeover === true) {
+        latestTakeover = true;
+        takenOverBy = s.takenOverBy || takenOverBy;
+      } else if (s.humanTakeover === false) {
+        latestTakeover = false;
+        takenOverBy = undefined;
+      }
+      for (const m of s.messages || []) {
+        if (!m || !m.id || seenIds.has(m.id)) continue;
+        seenIds.add(m.id);
+        combinedMessages.push(m);
+      }
+    }
+    combinedMessages.sort(
+      (a, b) => (Date.parse(a.timestamp || '') || 0) - (Date.parse(b.timestamp || '') || 0)
+    );
+    return {
+      conversation: {
+        ...primary,
+        humanTakeover: latestTakeover,
+        takenOverBy,
+        messages: combinedMessages,
+      },
+      wasDeleted,
+    };
   }
 
   public appendConversationTurn(params: {
@@ -609,28 +667,61 @@ export class ChatBotServerStore {
     conversationId: string,
     text: string,
     staffName: string,
-    imageUrl?: string
+    imageUrl?: string,
+    options?: {
+      messageId?: string;
+      externalMessageId?: string;
+      sourceBot?: string;
+      sourceBotLabel?: string;
+      timestamp?: string;
+    }
   ): ChatBotConversation | null {
     const state = this.readState();
-    const conv = state.conversations.find((c) => c.id === conversationId);
+    const { primary: conv, siblings } = this.findConversationWithSiblings(
+      state.conversations,
+      conversationId
+    );
     if (!conv) return null;
 
-    const now = new Date().toISOString();
-    conv.humanTakeover = true;
-    conv.humanRequested = false;
-    conv.unreadCount = 0;
-    conv.takenOverBy = staffName || 'Staff';
-    conv.takenOverAt = conv.takenOverAt || now;
-    conv.messages.push({
-      id: `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      sender: 'staff',
-      text: text.trim(),
-      timestamp: now,
-      staffName: staffName || 'Staff',
-      imageUrl: imageUrl || undefined,
-      readStatus: 'read',
-    });
-    conv.updatedAt = now;
+    const now =
+      options?.timestamp && !Number.isNaN(Date.parse(options.timestamp))
+        ? options.timestamp
+        : new Date().toISOString();
+    const cleanText = text.trim();
+    const msgId =
+      options?.messageId || `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const extId = options?.externalMessageId || options?.messageId || undefined;
+    const alreadyHas = conv.messages.some(
+      (m) =>
+        m.id === msgId ||
+        (extId && (m.externalMessageId === extId || m.id === extId)) ||
+        (m.sender === 'staff' &&
+          m.text.trim() === cleanText &&
+          Math.abs((Date.parse(m.timestamp || '') || 0) - (Date.parse(now) || 0)) <= 120_000)
+    );
+    if (!alreadyHas) {
+      conv.messages.push({
+        id: msgId,
+        externalMessageId: extId,
+        sender: 'staff',
+        sourceBot: options?.sourceBot || 'human',
+        sourceBotLabel: options?.sourceBotLabel || 'Human',
+        text: cleanText,
+        timestamp: now,
+        staffName: staffName || 'Staff',
+        imageUrl: imageUrl || undefined,
+        readStatus: 'read',
+      });
+    }
+    for (const s of siblings) {
+      s.humanTakeover = true;
+      s.humanRequested = false;
+      (s as any).aiEnabled = false;
+      s.unreadCount = 0;
+      s.takenOverBy = staffName || 'Staff';
+      s.takenOverAt = s.takenOverAt || now;
+      s.updatedAt = now;
+    }
     this.writeState(state);
     return conv;
   }
@@ -640,16 +731,22 @@ export class ChatBotServerStore {
     staffName: string
   ): ChatBotConversation | null {
     const state = this.readState();
-    const conv = state.conversations.find((c) => c.id === conversationId);
+    const { primary: conv, siblings } = this.findConversationWithSiblings(
+      state.conversations,
+      conversationId
+    );
     if (!conv) return null;
 
     const now = new Date().toISOString();
-    conv.humanTakeover = true;
-    conv.humanRequested = false;
-    conv.unreadCount = 0;
-    conv.takenOverBy = staffName || 'Staff';
-    conv.takenOverAt = now;
-    conv.updatedAt = now;
+    for (const s of siblings) {
+      s.humanTakeover = true;
+      s.humanRequested = false;
+      (s as any).aiEnabled = false;
+      s.unreadCount = 0;
+      s.takenOverBy = staffName || 'Staff';
+      s.takenOverAt = s.takenOverAt || now;
+      s.updatedAt = now;
+    }
     this.writeState(state);
     return conv;
   }
@@ -700,13 +797,21 @@ export class ChatBotServerStore {
 
   public releaseHumanTakeover(conversationId: string): ChatBotConversation | null {
     const state = this.readState();
-    const conv = state.conversations.find((c) => c.id === conversationId);
+    const { primary: conv, siblings } = this.findConversationWithSiblings(
+      state.conversations,
+      conversationId
+    );
     if (!conv) return null;
 
-    conv.humanTakeover = false;
-    conv.humanRequested = false;
-    conv.takenOverBy = undefined;
-    conv.updatedAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    for (const s of siblings) {
+      s.humanTakeover = false;
+      s.humanRequested = false;
+      (s as any).aiEnabled = true;
+      s.takenOverBy = undefined;
+      s.takenOverAt = undefined;
+      s.updatedAt = now;
+    }
     this.writeState(state);
     return conv;
   }
@@ -791,21 +896,25 @@ export class ChatBotServerStore {
       !c.humanTakeover &&
       (c.humanRequested === true ||
         (c.outcome === 'agent_handoff' && c.humanRequested !== false));
+    const isHuman = (c: ChatBotConversation) => Boolean(c.humanTakeover) || isHumanNeeded(c);
 
     const filterCounts = {
       all: baseItems.length,
       unread: baseItems.filter((c) => (c.unreadCount || 0) > 0).length,
       human_needed: baseItems.filter(isHumanNeeded).length,
-      ai_active: baseItems.filter((c) => !c.humanTakeover).length,
+      human_takeover: baseItems.filter((c) => Boolean(c.humanTakeover)).length,
+      ai_active: baseItems.filter((c) => !isHuman(c) && (c as any).aiEnabled !== false).length,
     };
 
     let items = baseItems;
     if (params.filter === 'unread') {
       items = items.filter((c) => (c.unreadCount || 0) > 0);
+    } else if (params.filter === 'human') {
+      items = items.filter(isHuman);
     } else if (params.filter === 'human_needed') {
       items = items.filter(isHumanNeeded);
     } else if (params.filter === 'ai_active') {
-      items = items.filter((c) => !c.humanTakeover);
+      items = items.filter((c) => !isHuman(c) && (c as any).aiEnabled !== false);
     }
 
     if (params.outcome && params.outcome !== 'all') {

@@ -2779,6 +2779,7 @@ export interface ChatBotConversation {
   outcome: ChatBotOutcome;
   orderId?: string;
   humanTakeover: boolean;
+  aiEnabled?: boolean;
   takenOverBy?: string;
   takenOverAt?: string;
   isTest?: boolean;

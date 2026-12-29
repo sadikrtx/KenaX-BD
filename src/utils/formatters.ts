@@ -42,9 +42,89 @@ export function formatTaka(
   return isBn ? `৳${toBanglaDigits(formatted)}` : `৳${formatted}`;
 }
 
+const CLOCK_OFFSET_STORAGE_KEY = 'kenax_server_clock_offset_ms_v1';
+let inMemoryServerClockOffsetMs: number | null = null;
+
+function loadStoredClockOffsetMs(): number {
+  if (inMemoryServerClockOffsetMs !== null) return inMemoryServerClockOffsetMs;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage?.getItem(CLOCK_OFFSET_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && Math.abs(parsed) <= 24 * 3600_000) {
+          inMemoryServerClockOffsetMs = parsed;
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  inMemoryServerClockOffsetMs = 0;
+  return 0;
+}
+
+/**
+ * Calibrates the client clock against an authoritative server UTC timestamp
+ * (e.g. HTTP Date header, JSON `serverTime`, or `/api/health` timestamp).
+ * Eliminates client-clock skew (such as a -51 min local PC clock) while leaving
+ * accurate (<10s) clocks untouched.
+ */
+export function calibrateServerClock(serverTimeInput?: string | number | Date | null): number {
+  if (serverTimeInput === null || serverTimeInput === undefined || serverTimeInput === '') {
+    return loadStoredClockOffsetMs();
+  }
+  const serverMs =
+    serverTimeInput instanceof Date
+      ? serverTimeInput.getTime()
+      : typeof serverTimeInput === 'number'
+        ? serverTimeInput
+        : Date.parse(String(serverTimeInput));
+  if (!Number.isFinite(serverMs) || serverMs <= 0) {
+    return loadStoredClockOffsetMs();
+  }
+  const delta = serverMs - Date.now();
+  if (Math.abs(delta) > 24 * 3600_000) {
+    return loadStoredClockOffsetMs();
+  }
+  const nextOffset = Math.abs(delta) >= 10_000 ? delta : 0;
+  inMemoryServerClockOffsetMs = nextOffset;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(CLOCK_OFFSET_STORAGE_KEY, String(Math.round(nextOffset)));
+    } catch {
+      // Ignore storage quota/access errors
+    }
+  }
+  return nextOffset;
+}
+
+export function getServerClockOffsetMs(): number {
+  return loadStoredClockOffsetMs();
+}
+
+export function resetServerClockOffset(): void {
+  inMemoryServerClockOffsetMs = 0;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.removeItem(CLOCK_OFFSET_STORAGE_KEY);
+    } catch {}
+  }
+}
+
+export function getCalibratedNowMs(): number {
+  return Date.now() + loadStoredClockOffsetMs();
+}
+
+export function getCalibratedNowIso(): string {
+  return new Date(getCalibratedNowMs()).toISOString();
+}
+
 /**
  * Formats an ISO string, Date, or timestamp strictly in Asia/Dhaka (UTC+6).
  * Preserves already-formatted short clock strings (e.g. "09:04 PM") unchanged.
+ * Uses server-calibrated current time when called with no timestamp.
  */
 export function formatDhakaTime(input?: string | number | Date | null): string {
   if (input === null || input === undefined || input === '') {
@@ -53,7 +133,7 @@ export function formatDhakaTime(input?: string | number | Date | null): string {
       hour: '2-digit',
       minute: '2-digit',
       hour12: true,
-    }).format(new Date());
+    }).format(new Date(getCalibratedNowMs()));
   }
   if (typeof input === 'string' && /^\d{1,2}:\d{2}(\s?[AP]M)?$/i.test(input.trim())) {
     return input.trim();

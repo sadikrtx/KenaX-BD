@@ -31,21 +31,29 @@ import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { buildBackendApiUrl } from '../lib/appEnv';
 import {
   captureCustomerMemoryApi,
+  ensureServerClockCalibrated,
   recordBotOrderLink,
   flagConversationHumanRequest,
   logStorefrontChatExchangeToBackend,
+  syncInboundXadikMerchantEvents,
 } from '../lib/chatBotApiClient';
 import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
 import {
-  CHATBOT_CONVS_STORAGE_KEY,
-  CHATBOT_UNIFIED_UPDATED_EVENT,
   getUnifiedConversationById,
   getUnifiedConversationByPhone,
   isJsonContentResponse,
+  reconcileUnifiedConversationFromServer,
   recordStorefrontChatExchange,
+  setUnifiedHumanTakeover,
+  subscribeChatBotUnifiedSync,
 } from '../lib/chatBotUnifiedSync';
 import { canonicalizeBdPhone } from '../utils/phoneUtils';
-import { formatDhakaTime } from '../utils/formatters';
+import {
+  calibrateServerClock,
+  formatDhakaTime,
+  getCalibratedNowIso,
+  getCalibratedNowMs,
+} from '../utils/formatters';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
 import {
@@ -101,6 +109,7 @@ interface ChatMessage {
   sender: 'customer' | 'support' | 'bot';
   text: string;
   timestamp: string;
+  rawTimestamp?: string;
   status?: 'sent' | 'delivered' | 'read';
   sourceBot?: string;
   sourceBotLabel?: string;
@@ -480,6 +489,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         }
       } catch {}
     };
+    void ensureServerClockCalibrated();
     syncXadik();
     window.addEventListener(INTEGRATIONS_UPDATED_EVENT, syncXadik);
     return () => {
@@ -597,6 +607,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       (widgetCustomerPhone ? getUnifiedConversationByPhone(widgetCustomerPhone)?.id : undefined);
     if (!resolvedId) return;
 
+    const isOptimisticWidgetMsgId = (id?: string) =>
+      Boolean(
+        id &&
+          (id.startsWith('ai-u-') ||
+            id.startsWith('ai-b-') ||
+            id.startsWith('staff-') ||
+            id.startsWith('msg-u-') ||
+            id.startsWith('msg-b-'))
+      );
+
+    const normalizeWidgetMsgText = (t?: string) =>
+      String(t || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+
     const mapThreadMsgToWidget = (m: any): ChatMessage | null => {
       if (!m || !m.id) return null;
       const isMerchantHuman =
@@ -610,6 +633,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         : m.sender === 'customer'
           ? 'customer'
           : 'bot';
+      const rawTs = String(m.timestamp || getCalibratedNowIso());
       return {
         id: m.id,
         sender,
@@ -623,7 +647,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               : 'Human'
             : m.sourceBotLabel,
         staffName: m.staffName,
-        timestamp: formatDhakaTime(m.timestamp || Date.now()),
+        rawTimestamp: rawTs,
+        timestamp: formatDhakaTime(rawTs),
         status: 'read',
       };
     };
@@ -649,18 +674,75 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         if (hasOnlyWelcome) {
           return mapped;
         }
-        const existingIds = new Set(prev.map((p) => p.id));
-        const existingSigs = new Set(
-          prev.map((p) => `${p.sender}\u0000${String(p.text || '').normalize('NFC').replace(/\s+/g, ' ').trim()}`)
-        );
-        const uniqueNew = mapped.filter((m) => {
-          if (existingIds.has(m.id)) return false;
-          const sig = `${m.sender}\u0000${String(m.text || '').normalize('NFC').replace(/\s+/g, ' ').trim()}`;
-          if (existingSigs.has(sig)) return false;
-          return true;
+        const next = [...prev];
+        let changed = false;
+
+        for (const incoming of mapped) {
+          const incomingNorm = normalizeWidgetMsgText(incoming.text);
+          const incomingMs = Date.parse(incoming.rawTimestamp || '') || getCalibratedNowMs();
+
+          let matchIdx = next.findIndex((p) => p.id === incoming.id);
+          if (matchIdx < 0) {
+            matchIdx = next.findIndex((p) => {
+              if (p.sender !== incoming.sender) return false;
+              const pNorm = normalizeWidgetMsgText(p.text);
+              if (!pNorm || pNorm !== incomingNorm) return false;
+              const pMs = Date.parse(p.rawTimestamp || '') || incomingMs;
+              return Math.abs(pMs - incomingMs) <= 12_000_000;
+            });
+          }
+
+          if (matchIdx >= 0) {
+            const existing = next[matchIdx];
+            const incomingIsCanonical = !isOptimisticWidgetMsgId(incoming.id);
+            const existingIsOptimistic = isOptimisticWidgetMsgId(existing.id);
+            const preferIncomingMeta =
+              (existingIsOptimistic && incomingIsCanonical) ||
+              (incoming.sourceBot === 'xadik_human' && existing.sourceBot !== 'xadik_human');
+            const nextId = preferIncomingMeta ? incoming.id : existing.id;
+            const nextRawTs = preferIncomingMeta
+              ? incoming.rawTimestamp
+              : existing.rawTimestamp || incoming.rawTimestamp;
+            const nextFormattedTs = nextRawTs
+              ? formatDhakaTime(nextRawTs)
+              : existing.timestamp;
+            const nextSourceLabel =
+              incoming.sourceBot === 'xadik_human'
+                ? 'মানুষ · XADIK'
+                : incoming.sourceBotLabel || existing.sourceBotLabel;
+            if (
+              nextId !== existing.id ||
+              nextFormattedTs !== existing.timestamp ||
+              nextRawTs !== existing.rawTimestamp ||
+              nextSourceLabel !== existing.sourceBotLabel
+            ) {
+              next[matchIdx] = {
+                ...existing,
+                id: nextId,
+                rawTimestamp: nextRawTs,
+                timestamp: nextFormattedTs,
+                sourceBot: incoming.sourceBot || existing.sourceBot,
+                sourceBotLabel: nextSourceLabel,
+                staffName: incoming.staffName || existing.staffName,
+              };
+              changed = true;
+            }
+          } else {
+            next.push(incoming);
+            changed = true;
+          }
+        }
+
+        if (!changed) return prev;
+        return next.sort((a, b) => {
+          const aWelcome = a.id.startsWith('welcome-') ? 0 : 1;
+          const bWelcome = b.id.startsWith('welcome-') ? 0 : 1;
+          if (aWelcome !== bWelcome) return aWelcome - bWelcome;
+          const ta = Date.parse(a.rawTimestamp || '') || 0;
+          const tb = Date.parse(b.rawTimestamp || '') || 0;
+          if (ta && tb && ta !== tb) return ta - tb;
+          return 0;
         });
-        if (uniqueNew.length === 0) return prev;
-        return [...prev, ...uniqueNew];
       });
 
       if (newlyAddedStaff && isPoll) {
@@ -683,26 +765,73 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
     syncFromUnified();
 
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === CHATBOT_CONVS_STORAGE_KEY) syncFromUnified();
-    };
-    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncFromUnified);
-    window.addEventListener('storage', onStorage);
+    const unsubscribeUnified = subscribeChatBotUnifiedSync(syncFromUnified);
 
     let pollTimer: number | undefined;
     const pollServer = async () => {
       try {
+        if (isXadikActive && isPreviewEnvironment()) {
+          void syncInboundXadikMerchantEvents({
+            widgetId: xadikWidgetState.widgetId || undefined,
+            conversationId: resolvedId,
+            phone: widgetCustomerPhone || undefined,
+          });
+        }
         const res = await fetch(
           buildBackendApiUrl(`/api/chatbot/conversation/${encodeURIComponent(resolvedId)}/poll`),
           { cache: 'no-store', headers: { Accept: 'application/json', ...getEnvApiHeaders() } }
         );
         if (!res.ok || !isJsonContentResponse(res)) return;
         const payload = await res.json();
+        const dateHeader = res.headers.get('date');
+        if (payload?.serverTime || dateHeader) {
+          calibrateServerClock(payload?.serverTime || dateHeader);
+        }
         if (typeof payload?.humanTakeover === 'boolean') {
           setIsHumanTakeoverActive(payload.humanTakeover);
         }
-        if (payload?.found && Array.isArray(payload.messages)) {
-          mergeThreadMessages(payload.messages, true);
+        const hasPayloadMessages = Array.isArray(payload?.messages) && payload.messages.length > 0;
+        if (payload?.found || payload?.exists || hasPayloadMessages) {
+          if (hasPayloadMessages) {
+            mergeThreadMessages(payload.messages, true);
+          }
+          const existingLocal =
+            getUnifiedConversationById(resolvedId) ||
+            (widgetCustomerPhone ? getUnifiedConversationByPhone(widgetCustomerPhone) : null);
+          const serverHasHumanChange =
+            typeof payload?.humanTakeover === 'boolean' &&
+            existingLocal &&
+            Boolean(existingLocal.humanTakeover) !== Boolean(payload.humanTakeover);
+          const localIds = new Set((existingLocal?.messages || []).map((m) => m.id));
+          const serverHasNewMsg =
+            hasPayloadMessages &&
+            payload.messages.some((m: any) => m?.id && !localIds.has(m.id));
+          if (serverHasHumanChange || serverHasNewMsg) {
+            reconcileUnifiedConversationFromServer({
+              id: resolvedId,
+              botId: existingLocal?.botId || activeEngineMeta.brainId,
+              botName: existingLocal?.botName || botName,
+              visitorIp: existingLocal?.visitorIp || 'browser',
+              customerName: existingLocal?.customerName,
+              customerPhone: existingLocal?.customerPhone || widgetCustomerPhone || undefined,
+              outcome: existingLocal?.outcome || 'inquiry',
+              humanTakeover:
+                typeof payload?.humanTakeover === 'boolean'
+                  ? payload.humanTakeover
+                  : Boolean(existingLocal?.humanTakeover),
+              aiEnabled:
+                typeof payload?.aiEnabled === 'boolean'
+                  ? payload.aiEnabled
+                  : !Boolean(payload?.humanTakeover),
+              takenOverBy: payload?.takenOverBy || existingLocal?.takenOverBy,
+              unreadCount: existingLocal?.unreadCount || 0,
+              sessionMemory: existingLocal?.sessionMemory || {},
+              messages: hasPayloadMessages ? payload.messages : existingLocal?.messages || [],
+              createdAt: existingLocal?.createdAt || getCalibratedNowIso(),
+              updatedAt: payload?.serverTime || getCalibratedNowIso(),
+              isTest: isPreviewEnvironment(),
+            });
+          }
         }
       } catch {}
     };
@@ -713,15 +842,27 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       void pollServer();
       pollTimer = window.setInterval(pollServer, 4000);
       window.addEventListener('focus', onFocusPoll);
+    } else if (isPreviewEnvironment()) {
+      pollTimer = window.setInterval(pollServer, 12000);
+      window.addEventListener('focus', onFocusPoll);
     }
 
     return () => {
-      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncFromUnified);
-      window.removeEventListener('storage', onStorage);
+      unsubscribeUnified();
       window.removeEventListener('focus', onFocusPoll);
       if (pollTimer) window.clearInterval(pollTimer);
     };
-  }, [serverConversationId, widgetCustomerPhone, activeChatModal, widgetUnreadEnabled, widgetSoundEnabled]);
+  }, [
+    serverConversationId,
+    widgetCustomerPhone,
+    activeChatModal,
+    widgetUnreadEnabled,
+    widgetSoundEnabled,
+    isXadikActive,
+    xadikWidgetState.widgetId,
+    activeEngineMeta.brainId,
+    botName,
+  ]);
 
   // Delivery Charges & Free Delivery Threshold (always live from siteSettings — Shop Memory)
   const liveDeliverySettings = useMemo(() => getUnifiedDeliverySettings(siteSettings), [siteSettings]);
@@ -1574,12 +1715,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       }
     }
 
-    const userMsgId = `ai-u-${Date.now()}`;
+    const calibratedNowMs = getCalibratedNowMs();
+    const calibratedNowIso = getCalibratedNowIso();
+    const userMsgId = `ai-u-${calibratedNowMs}`;
     const userMsg: ChatMessage = {
       id: userMsgId,
       sender: 'customer',
       text: textToSend,
-      timestamp: formatDhakaTime(),
+      rawTimestamp: calibratedNowIso,
+      timestamp: formatDhakaTime(calibratedNowIso),
       status: 'sent',
     };
 
@@ -1598,6 +1742,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         conversationId: targetId,
         customerText: textToSend,
         botReplyText: '',
+        customerMessageId: userMsgId,
+        timestamp: calibratedNowIso,
         botId: activeEngineMeta.brainId,
         botName: activeServerBot.name || botName,
         sourceBot: effectiveProviderKey,
@@ -1612,6 +1758,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         conversationId: savedId || targetId,
         customerText: textToSend,
         botReplyText: '',
+        customerMessageId: userMsgId,
         botId: activeEngineMeta.brainId,
         botName: activeServerBot.name || botName,
         sourceBot: effectiveProviderKey,
@@ -1717,11 +1864,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           suggestedProds = getSortedPopularProducts(products || [], orders || [], wishlist || [], cart || [], 4);
         }
 
+        const botMsgId = `ai-b-${getCalibratedNowMs()}`;
+        const botMsgTsIso = getCalibratedNowIso();
         const botMsg: ChatMessage = {
-          id: `ai-b-${Date.now()}`,
+          id: botMsgId,
           sender: 'bot',
           text: ruleMatch.replyText,
-          timestamp: formatDhakaTime(),
+          rawTimestamp: botMsgTsIso,
+          timestamp: formatDhakaTime(botMsgTsIso),
           actionLinks: actionLinks.length > 0 ? actionLinks : undefined,
           suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
         };
@@ -1734,6 +1884,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           conversationId: targetRuleConvId,
           customerText: textToSend,
           botReplyText: ruleMatch.replyText,
+          customerMessageId: userMsgId,
+          botMessageId: botMsgId,
+          timestamp: botMsgTsIso,
           botId: activeEngineMeta.brainId,
           botName: activeServerBot.name || botName,
           sourceBot: effectiveProviderKey,
@@ -1750,6 +1903,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           conversationId: unifiedConvId || targetRuleConvId,
           customerText: textToSend,
           botReplyText: ruleMatch.replyText,
+          customerMessageId: userMsgId,
+          botMessageId: botMsgId,
           botId: activeEngineMeta.brainId,
           botName: activeServerBot.name || botName,
           sourceBot: effectiveProviderKey,
@@ -1865,6 +2020,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           throw new Error('Non-JSON AI endpoint response');
         }
         data = await res.json();
+        const geminiDateHdr = res.headers.get('date');
+        if (data?.serverTime || geminiDateHdr) {
+          calibrateServerClock(data?.serverTime || geminiDateHdr);
+        }
         if (data.conversationId) {
           setServerConversationId(data.conversationId);
         }
@@ -1875,6 +2034,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           });
         }
         if (data.humanTakeover) {
+          setIsHumanTakeoverActive(true);
+          const convIdToPause = data.conversationId || serverConversationId;
+          if (convIdToPause) setUnifiedHumanTakeover(convIdToPause, true, 'Staff');
           setIsAiThinking(false);
           return;
         }
@@ -1947,8 +2109,20 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           });
           if (isJsonContentResponse(workerRes)) {
             const wData = await workerRes.json().catch(() => ({}));
+            const wDateHdr = workerRes.headers.get('date');
+            if (wData?.serverTime || wDateHdr) {
+              calibrateServerClock(wData?.serverTime || wDateHdr);
+            }
             if (workerRes.status === 403 && (wData.botOff || wData.error === 'chatbot_disabled')) {
               setXadikWidgetState((prev) => ({ ...prev, botOff: true, enabled: false }));
+              setIsAiThinking(false);
+              return;
+            }
+            if (wData.humanTakeover) {
+              setIsHumanTakeoverActive(true);
+              const convIdToPause = wData.conversationId || serverConversationId;
+              if (wData.conversationId) setServerConversationId(wData.conversationId);
+              if (convIdToPause) setUnifiedHumanTakeover(convIdToPause, true, 'Staff');
               setIsAiThinking(false);
               return;
             }
@@ -2329,7 +2503,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             orderStatus: 'Pending',
             status: 'Pending',
             isV2Order: true,
-            createdAt: new Date().toISOString(),
+            createdAt: getCalibratedNowIso(),
             isAiBotOrder: true,
             orderSource: 'chatbot',
             sourceBot: effectiveProviderKey,
@@ -2386,13 +2560,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const msgSourceLabel =
         data?.sourceBotLabel || (msgSourceBot === 'xadik_ai' ? effectiveSourceLabel : getSourceBotBadgeLabel(msgSourceBot));
 
+      const botMsgId = `ai-b-${getCalibratedNowMs()}`;
+      const exchangeTsIso = getCalibratedNowIso();
       const botMsg: ChatMessage = {
-        id: `ai-b-${Date.now()}`,
+        id: botMsgId,
         sender: 'bot',
         sourceBot: msgSourceBot,
         sourceBotLabel: msgSourceLabel,
         text: botReply,
-        timestamp: formatDhakaTime(),
+        rawTimestamp: exchangeTsIso,
+        timestamp: formatDhakaTime(exchangeTsIso),
         status: 'read',
         suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
         productSectionTitle: productSectionTitle || (suggestedProds.length > 0 ? (currentLang === 'en' ? 'Featured Products:' : 'পণ্যসমূহ:') : undefined),
@@ -2418,6 +2595,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         conversationId: resolvedExchangeConvId,
         customerText: textToSend,
         botReplyText: botReply,
+        customerMessageId: userMsgId,
+        botMessageId: botMsgId,
+        timestamp: exchangeTsIso,
         botId: data?.botId || activeEngineMeta.brainId,
         botName: data?.botName || activeServerBot.name || botName,
         sourceBot: msgSourceBot,
@@ -2485,6 +2665,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           conversationId: data?.conversationId || savedConvId || serverConversationId,
           customerText: textToSend,
           botReplyText: botReply,
+          customerMessageId: userMsgId,
+          botMessageId: botMsgId,
           botId: data?.botId || activeEngineMeta.brainId,
           botName: data?.botName || activeServerBot.name || botName,
           sourceBot: data?.sourceBot || effectiveProviderKey,
@@ -2517,13 +2699,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       setAiMessages((prev) => [...prev, botMsg]);
     } catch {
       // Offline fallback
+      const fallbackTs = getCalibratedNowIso();
       setAiMessages((prev) => [
         ...prev,
         {
-          id: `ai-err-${Date.now()}`,
+          id: `ai-err-${getCalibratedNowMs()}`,
           sender: 'bot',
           text: `KenaX BD-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`,
-          timestamp: formatDhakaTime(),
+          rawTimestamp: fallbackTs,
+          timestamp: formatDhakaTime(fallbackTs),
         },
       ]);
     } finally {
@@ -2735,7 +2919,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         orderStatus: 'Pending',
         status: 'Pending',
         isV2Order: true,
-        createdAt: new Date().toISOString(),
+        createdAt: getCalibratedNowIso(),
         isAiBotOrder: true,
         orderSource: 'chatbot',
         sourceBot: effectiveProviderKey,
@@ -2792,7 +2976,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           selectedSize: i.selectedSize,
         })),
         totalAmount,
-        lastOrderDate: new Date().toISOString(),
+        lastOrderDate: getCalibratedNowIso(),
         sourceBot: effectiveProviderKey,
         isTest: isPreviewEnvironment(),
       }).catch(() => {});

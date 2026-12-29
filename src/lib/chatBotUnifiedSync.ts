@@ -10,6 +10,7 @@ import {
 } from './chatBotRuleMatcher';
 import { isPreviewEnvironment } from '../utils/envHelper';
 import { canonicalizeBdPhone } from '../utils/phoneUtils';
+import { getCalibratedNowIso, getCalibratedNowMs } from '../utils/formatters';
 import type { ChatBotOverviewResponse } from './chatBotApiClient';
 import type {
   AiBrainConfig,
@@ -408,7 +409,7 @@ export function cacheInboxSnapshot(items: ChatBotConversation[]): void {
     const merged = mergeDuplicateCustomerThreads(items);
     localStorage.setItem(
       CHATBOT_INBOX_CACHE_STORAGE_KEY,
-      JSON.stringify({ updatedAt: new Date().toISOString(), items: merged.slice(0, 120) })
+      JSON.stringify({ updatedAt: getCalibratedNowIso(), items: merged.slice(0, 120) })
     );
   } catch {
     // Ignore storage quota errors
@@ -428,7 +429,7 @@ export function readCachedInboxSnapshot(): ChatBotConversation[] {
       try {
         localStorage.setItem(
           CHATBOT_INBOX_CACHE_STORAGE_KEY,
-          JSON.stringify({ updatedAt: new Date().toISOString(), items: merged.slice(0, 120) })
+          JSON.stringify({ updatedAt: getCalibratedNowIso(), items: merged.slice(0, 120) })
         );
       } catch {
         // Ignore storage quota errors
@@ -450,10 +451,53 @@ export interface ChatBotRuntimeSnapshot {
   updatedAt?: string;
 }
 
+const CHATBOT_SYNC_CHANNEL = 'kenax_chatbot_sync_v1';
+let sharedSyncChannel: BroadcastChannel | null = null;
+function getSyncChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!sharedSyncChannel) {
+    try {
+      sharedSyncChannel = new BroadcastChannel(CHATBOT_SYNC_CHANNEL);
+    } catch {
+      sharedSyncChannel = null;
+    }
+  }
+  return sharedSyncChannel;
+}
+
 export function notifyChatBotUnifiedUpdated() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(CHATBOT_UNIFIED_UPDATED_EVENT));
   }
+  try {
+    getSyncChannel()?.postMessage({ type: 'unified_updated', at: getCalibratedNowIso() });
+  } catch {}
+}
+
+export function subscribeChatBotUnifiedSync(listener: () => void): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (!e.key || e.key === CHATBOT_CONVS_STORAGE_KEY || e.key === CHATBOT_INBOX_CACHE_STORAGE_KEY) {
+      listener();
+    }
+  };
+  const ch = getSyncChannel();
+  const onChannel = () => listener();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, listener);
+    window.addEventListener('storage', onStorage);
+  }
+  if (ch) {
+    ch.addEventListener('message', onChannel);
+  }
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, listener);
+      window.removeEventListener('storage', onStorage);
+    }
+    if (ch) {
+      ch.removeEventListener('message', onChannel);
+    }
+  };
 }
 
 export function isJsonContentResponse(res: Response): boolean {
@@ -501,6 +545,45 @@ export function saveUnifiedBotConversations(convs: ChatBotConversation[]) {
   }
 }
 
+function collectMatchingThreadSelector(
+  list: ChatBotConversation[],
+  convId: string
+): { targetIds: Set<string>; canonicalPhone: string } {
+  const targetIds = new Set<string>(convId ? [convId] : []);
+  let canonicalPhone = '';
+  for (const c of list) {
+    const cMerged = Array.isArray(c.mergedIds) ? c.mergedIds : [];
+    if (c.id === convId || (convId && cMerged.includes(convId))) {
+      targetIds.add(c.id);
+      for (const mid of cMerged) if (mid) targetIds.add(mid);
+      const p = getConvCanonicalPhone(c);
+      if (p) canonicalPhone = p;
+    }
+  }
+  if (!canonicalPhone && convId.startsWith('cust-')) {
+    canonicalPhone = canonicalizeBdPhone(convId.slice(5));
+  }
+  if (canonicalPhone) {
+    for (const c of list) {
+      if (getConvCanonicalPhone(c) === canonicalPhone) {
+        targetIds.add(c.id);
+        for (const mid of c.mergedIds || []) if (mid) targetIds.add(mid);
+      }
+    }
+  }
+  return { targetIds, canonicalPhone };
+}
+
+function isThreadMatchedBySelector(
+  c: ChatBotConversation,
+  selector: { targetIds: Set<string>; canonicalPhone: string }
+): boolean {
+  if (selector.targetIds.has(c.id)) return true;
+  if (Array.isArray(c.mergedIds) && c.mergedIds.some((mid) => selector.targetIds.has(mid))) return true;
+  if (selector.canonicalPhone && getConvCanonicalPhone(c) === selector.canonicalPhone) return true;
+  return false;
+}
+
 export function recordStorefrontChatExchange(params: {
   conversationId?: string;
   customerText: string;
@@ -516,8 +599,15 @@ export function recordStorefrontChatExchange(params: {
   matchedRuleId?: string;
   humanRequested?: boolean;
   isTest?: boolean;
+  customerMessageId?: string;
+  botMessageId?: string;
+  timestamp?: string;
 }): string {
-  const nowIso = new Date().toISOString();
+  const nowIso =
+    params.timestamp && !Number.isNaN(Date.parse(params.timestamp))
+      ? params.timestamp
+      : getCalibratedNowIso();
+  const nowMs = Date.parse(nowIso) || getCalibratedNowMs();
   const canonicalPhone = canonicalizeBdPhone(params.customerPhone);
   const existingList = loadUnifiedBotConversations();
   // Match existing thread by canonical phone first (1 customer = 1 thread), else by conversationId
@@ -536,12 +626,12 @@ export function recordStorefrontChatExchange(params: {
     params.conversationId ||
     (canonicalPhone
       ? getCanonicalThreadId(canonicalPhone)
-      : `sf-conv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+      : `sf-conv-${nowMs}-${Math.random().toString(36).slice(2, 7)}`);
   const srcBot = params.sourceBot || existing?.sourceBot || params.botId || 'kenax';
   const srcLabel = params.sourceBotLabel || existing?.sourceBotLabel || params.botName || 'KenaX Built-in';
 
   const userItem: ChatBotMessage = {
-    id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    id: params.customerMessageId || `msg-u-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
     sender: 'customer',
     sourceBot: 'customer',
     sourceBotLabel: 'Customer',
@@ -551,14 +641,14 @@ export function recordStorefrontChatExchange(params: {
   const nextMessages: ChatBotMessage[] = [...(existing?.messages || []), userItem];
   if (params.botReplyText && params.botReplyText.trim()) {
     const botItem: ChatBotMessage = {
-      id: `msg-b-${Date.now() + 1}-${Math.random().toString(36).slice(2, 5)}`,
+      id: params.botMessageId || `msg-b-${nowMs + 1}-${Math.random().toString(36).slice(2, 5)}`,
       sender: 'bot',
       sourceBot: params.sourceBot || srcBot,
       sourceBotLabel: params.sourceBotLabel || srcLabel,
       text: params.botReplyText,
       ruleMatchedId: params.matchedRuleId,
       readStatus: 'read',
-      timestamp: nowIso,
+      timestamp: new Date(nowMs + 1).toISOString(),
     };
     nextMessages.push(botItem);
   }
@@ -640,22 +730,21 @@ export function addUnifiedStaffReply(
   }
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex(
-    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
-  );
-  if (idx < 0) return null;
+  const selector = collectMatchingThreadSelector(list, convId);
+  const firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (firstIdx < 0) return null;
   const nowIso =
     options?.timestamp && !Number.isNaN(Date.parse(options.timestamp))
       ? options.timestamp
-      : new Date().toISOString();
-  const prev = list[idx];
+      : getCalibratedNowIso();
+  const nowMs = Date.parse(nowIso) || getCalibratedNowMs();
   const isMerchantXadik =
     options?.eventType === 'human_reply' ||
     options?.eventType === 'merchant_reply' ||
     options?.sourceBot === 'xadik_human' ||
     String(options?.sourceBotLabel || '').includes('মানুষ · XADIK');
   const nextMsg: ChatBotMessage = {
-    id: options?.messageId || `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    id: options?.messageId || `staff-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
     externalMessageId: options?.messageId || undefined,
     sender: 'staff' as const,
     sourceBot: isMerchantXadik ? 'xadik_human' : options?.sourceBot || 'human',
@@ -666,19 +755,29 @@ export function addUnifiedStaffReply(
     readStatus: 'read' as const,
     timestamp: nowIso,
   };
-  const mergedMessages = dedupeConversationMessages([...(prev.messages || []), nextMsg]).slice(-80);
-  const updated: ChatBotConversation = {
-    ...prev,
-    humanTakeover: true,
-    humanRequested: false,
-    unreadCount: 0,
-    takenOverBy: isMerchantXadik ? staffName || 'XADIK' : staffName,
-    takenOverAt: prev.takenOverAt || nowIso,
-    messages: mergedMessages,
-    updatedAt: nowIso,
-  };
-  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
-  return updated;
+  let updatedPrimary: ChatBotConversation | null = null;
+  const nextList = list.map((c, i) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const isPrimary = i === firstIdx;
+    const mergedMessages = isPrimary
+      ? dedupeConversationMessages([...(c.messages || []), nextMsg]).slice(-80)
+      : dedupeConversationMessages(c.messages || []).slice(-80);
+    const nextConv: ChatBotConversation = {
+      ...c,
+      humanTakeover: true,
+      humanRequested: false,
+      aiEnabled: false,
+      unreadCount: 0,
+      takenOverBy: isMerchantXadik ? staffName || 'XADIK' : staffName,
+      takenOverAt: c.takenOverAt || nowIso,
+      messages: mergedMessages,
+      updatedAt: nowIso,
+    };
+    if (isPrimary) updatedPrimary = nextConv;
+    return nextConv;
+  });
+  saveUnifiedBotConversations(nextList);
+  return updatedPrimary;
 }
 
 export function recordUnifiedMerchantReply(params: {
@@ -719,56 +818,70 @@ export function setUnifiedHumanTakeover(
   staffName = 'Staff'
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex(
-    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
-  );
-  if (idx < 0) return null;
-  const nowIso = new Date().toISOString();
-  const prev = list[idx];
-  const updated: ChatBotConversation = {
-    ...prev,
-    humanTakeover: takeover,
-    humanRequested: false,
-    unreadCount: takeover ? 0 : prev.unreadCount,
-    takenOverBy: takeover ? staffName : undefined,
-    takenOverAt: takeover ? nowIso : undefined,
-    updatedAt: nowIso,
-  };
-  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
-  return updated;
+  const selector = collectMatchingThreadSelector(list, convId);
+  const firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (firstIdx < 0) return null;
+  const nowIso = getCalibratedNowIso();
+  let updatedPrimary: ChatBotConversation | null = null;
+  const nextList = list.map((c, i) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const nextConv: ChatBotConversation = {
+      ...c,
+      humanTakeover: takeover,
+      humanRequested: false,
+      aiEnabled: !takeover,
+      unreadCount: takeover ? 0 : c.unreadCount,
+      takenOverBy: takeover ? staffName : undefined,
+      takenOverAt: takeover ? c.takenOverAt || nowIso : undefined,
+      updatedAt: nowIso,
+    };
+    if (i === firstIdx) updatedPrimary = nextConv;
+    return nextConv;
+  });
+  saveUnifiedBotConversations(nextList);
+  return updatedPrimary;
 }
 
 export function markUnifiedConversationRead(convId: string): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex(
-    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
-  );
-  if (idx < 0) return null;
-  const prev = list[idx];
-  if (!prev.unreadCount) return prev;
-  const updated: ChatBotConversation = { ...prev, unreadCount: 0 };
-  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
-  return updated;
+  const selector = collectMatchingThreadSelector(list, convId);
+  const firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (firstIdx < 0) return null;
+  let updatedPrimary: ChatBotConversation | null = null;
+  let changed = false;
+  const nextList = list.map((c, i) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const nextConv = (c.unreadCount || 0) > 0 ? { ...c, unreadCount: 0 } : c;
+    if (nextConv !== c) changed = true;
+    if (i === firstIdx) updatedPrimary = nextConv;
+    return nextConv;
+  });
+  if (changed) saveUnifiedBotConversations(nextList);
+  return updatedPrimary;
 }
 
 export function flagUnifiedHumanRequest(convId: string): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex(
-    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
-  );
-  if (idx < 0) return null;
-  const nowIso = new Date().toISOString();
-  const prev = list[idx];
-  const updated: ChatBotConversation = {
-    ...prev,
-    humanRequested: true,
-    humanRequestedAt: nowIso,
-    outcome: prev.outcome === 'ordered' ? 'ordered' : 'agent_handoff',
-    unreadCount: (prev.unreadCount || 0) + 1,
-    updatedAt: nowIso,
-  };
-  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
-  return updated;
+  const selector = collectMatchingThreadSelector(list, convId);
+  const firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (firstIdx < 0) return null;
+  const nowIso = getCalibratedNowIso();
+  let updatedPrimary: ChatBotConversation | null = null;
+  const nextList = list.map((c, i) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const nextConv: ChatBotConversation = {
+      ...c,
+      humanRequested: true,
+      humanRequestedAt: nowIso,
+      outcome: c.outcome === 'ordered' ? 'ordered' : 'agent_handoff',
+      unreadCount: (c.unreadCount || 0) + 1,
+      updatedAt: nowIso,
+    };
+    if (i === firstIdx) updatedPrimary = nextConv;
+    return nextConv;
+  });
+  saveUnifiedBotConversations(nextList);
+  return updatedPrimary;
 }
 
 export function setUnifiedCustomerBlocked(
@@ -776,16 +889,78 @@ export function setUnifiedCustomerBlocked(
   blocked: boolean
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex((c) => c.id === convId);
-  if (idx < 0) return null;
-  const updated: ChatBotConversation = {
-    ...list[idx],
-    customerBlocked: blocked,
-    isBlockedIp: blocked,
-    updatedAt: new Date().toISOString(),
-  };
-  saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
-  return updated;
+  const selector = collectMatchingThreadSelector(list, convId);
+  const firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (firstIdx < 0) return null;
+  const nowIso = getCalibratedNowIso();
+  let updatedPrimary: ChatBotConversation | null = null;
+  const nextList = list.map((c, i) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const nextConv: ChatBotConversation = {
+      ...c,
+      customerBlocked: blocked,
+      isBlockedIp: blocked,
+      updatedAt: nowIso,
+    };
+    if (i === firstIdx) updatedPrimary = nextConv;
+    return nextConv;
+  });
+  saveUnifiedBotConversations(nextList);
+  return updatedPrimary;
+}
+
+export function reconcileUnifiedConversationFromServer(
+  serverConv: ChatBotConversation
+): ChatBotConversation | null {
+  if (!serverConv || !serverConv.id) return null;
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, serverConv.id);
+  const serverPhone = getConvCanonicalPhone(serverConv);
+  if (serverPhone) {
+    selector.canonicalPhone = selector.canonicalPhone || serverPhone;
+    for (const c of list) {
+      if (getConvCanonicalPhone(c) === serverPhone) {
+        selector.targetIds.add(c.id);
+      }
+    }
+  }
+  const serverMs = Date.parse(serverConv.updatedAt || serverConv.createdAt || '') || 0;
+  let found = false;
+  const nextList = list.map((c) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    found = true;
+    const localMs = Date.parse(c.updatedAt || c.createdAt || '') || 0;
+    const preferLocalHumanState = localMs > serverMs;
+    const mergedMessages = dedupeConversationMessages([
+      ...(c.messages || []),
+      ...(serverConv.messages || []),
+    ]);
+    return {
+      ...c,
+      ...serverConv,
+      id: c.id === serverConv.id ? serverConv.id : c.id,
+      humanTakeover: preferLocalHumanState ? Boolean(c.humanTakeover) : Boolean(serverConv.humanTakeover),
+      humanRequested: preferLocalHumanState ? Boolean(c.humanRequested) : Boolean(serverConv.humanRequested),
+      aiEnabled: preferLocalHumanState ? c.aiEnabled : serverConv.aiEnabled,
+      takenOverBy: preferLocalHumanState ? c.takenOverBy : serverConv.takenOverBy,
+      takenOverAt: preferLocalHumanState ? c.takenOverAt : serverConv.takenOverAt,
+      messages: mergedMessages.slice(-80),
+      updatedAt:
+        serverMs >= localMs && serverConv.updatedAt
+          ? serverConv.updatedAt
+          : c.updatedAt || serverConv.updatedAt,
+    };
+  });
+  const merged = mergeDuplicateCustomerThreads(found ? nextList : [serverConv, ...nextList]);
+  saveUnifiedBotConversations(merged);
+  return (
+    merged.find(
+      (c) =>
+        c.id === serverConv.id ||
+        (Array.isArray(c.mergedIds) && c.mergedIds.includes(serverConv.id)) ||
+        (serverPhone && getConvCanonicalPhone(c) === serverPhone)
+    ) || null
+  );
 }
 
 export function getUnifiedConversationById(convId: string): ChatBotConversation | null {
@@ -843,6 +1018,18 @@ export function normalizeSearchText(input?: string | null): string {
   return String(input || '').normalize('NFC').toLowerCase().trim();
 }
 
+function isOptimisticClientMessageId(id?: string): boolean {
+  const s = String(id || '').trim();
+  return /^(?:staff-|msg-u-|msg-b-|ai-u-|ai-b-|ai-handoff-|ai-err-)/.test(s);
+}
+
+function isCanonicalServerMessage(m: ChatBotMessage & { eventId?: string }): boolean {
+  const s = String(m.id || '').trim();
+  if (/^(?:m-c-|m-b-|m-s-|u-|b-|xdk-)/.test(s)) return true;
+  if (m.externalMessageId || m.eventId) return true;
+  return Boolean(s && !isOptimisticClientMessageId(s));
+}
+
 export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
   const out: ChatBotMessage[] = [];
   const seenIds = new Set<string>();
@@ -872,7 +1059,6 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
       if (nextNorm) {
         const pairKey = `${mNorm}\u0000${nextNorm}`;
         if (seenPairs.has(pairKey)) {
-          // Skip both replayed customer and bot messages
           keys.forEach((k) => seenIds.add(k));
           getMsgKeys(nextMsg).forEach((k) => seenIds.add(k));
           i += 1;
@@ -887,9 +1073,7 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
       const shorter = a.length <= b.length ? a : b;
       const longer = a.length > b.length ? a : b;
       if (shorter.length < 4) return false;
-      // Match stripped Bangla parenthetical tail, e.g. "ডেলিভারি চার্জ কত? (sync test 4)" vs "sync test 4"
       if (longer.includes(`(${shorter})`)) return true;
-      // Match trailing stripped ASCII/tail fragment only when separated cleanly at a word/paren boundary
       const idx = longer.lastIndexOf(shorter);
       if (idx > 0 && idx + shorter.length === longer.length) {
         const beforeChar = longer[idx - 1];
@@ -909,19 +1093,50 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           const eMs = Date.parse(existing.timestamp || '') || 0;
           if (!mMs || !eMs) return true;
           const diff = Math.abs(mMs - eMs);
-          // Same-exchange replay window (2 min exact/tail; 60 min for truncated parenthetical tail match)
           if (diff <= 120_000) return true;
           if (isSub && diff <= 3_600_000) return true;
+          // Skew-resilient match: if one copy is a client optimistic message and the other is
+          // a canonical server record (e.g. -51min local clock vs server UTC), merge within 3.3 hours!
+          const existingOpt = isOptimisticClientMessageId(existing.id);
+          const mOpt = isOptimisticClientMessageId(m.id);
+          const existingServer = isCanonicalServerMessage(existing as ChatBotMessage & { eventId?: string });
+          const mServer = isCanonicalServerMessage(m as ChatBotMessage & { eventId?: string });
+          if ((existingOpt && mServer) || (mOpt && existingServer)) {
+            return diff <= 12_000_000;
+          }
           return false;
         })
       : -1;
 
     if (dupIdx >= 0) {
-      // Always keep the fuller Bangla/UTF-8 text
       const existing = out[dupIdx];
-      if (mNorm.length > norm(existing.text).length) {
-        out[dupIdx] = { ...existing, ...m, text: m.text };
-      }
+      const existingOpt = isOptimisticClientMessageId(existing.id);
+      const mServer = isCanonicalServerMessage(m as ChatBotMessage & { eventId?: string });
+      const keepMText = mNorm.length >= norm(existing.text).length;
+      const preferServerMeta = existingOpt && mServer;
+      const eMs = Date.parse(existing.timestamp || '') || 0;
+      const chosenTimestamp = preferServerMeta
+        ? m.timestamp || existing.timestamp
+        : isOptimisticClientMessageId(m.id) && !existingOpt
+          ? existing.timestamp
+          : Math.max(eMs, mMs) > 0 && Math.abs(mMs - eMs) <= 12_000_000
+            ? existing.timestamp
+            : m.timestamp || existing.timestamp;
+      out[dupIdx] = {
+        ...existing,
+        ...(preferServerMeta ? m : {}),
+        id: preferServerMeta ? m.id : existing.id,
+        externalMessageId: m.externalMessageId || existing.externalMessageId,
+        text: keepMText ? m.text : existing.text,
+        timestamp: chosenTimestamp,
+        staffName: m.staffName || existing.staffName,
+        imageUrl: m.imageUrl || existing.imageUrl,
+        sourceBot: m.sourceBot === 'xadik_human' ? 'xadik_human' : m.sourceBot || existing.sourceBot,
+        sourceBotLabel:
+          String(m.sourceBotLabel || '').includes('মানুষ · XADIK') || m.sourceBot === 'xadik_human'
+            ? 'মানুষ · XADIK'
+            : m.sourceBotLabel || existing.sourceBotLabel,
+      };
       keys.forEach((k) => seenIds.add(k));
       continue;
     }
@@ -929,7 +1144,12 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
     keys.forEach((k) => seenIds.add(k));
     out.push(m);
   }
-  return out;
+  return out.sort((a, b) => {
+    const tDiff = (Date.parse(a.timestamp || '') || 0) - (Date.parse(b.timestamp || '') || 0);
+    if (tDiff !== 0) return tDiff;
+    const rank = (s?: string) => (s === 'customer' ? 0 : 1);
+    return rank(a.sender) - rank(b.sender);
+  });
 }
 
 function dedupeMessagesList(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
@@ -949,11 +1169,15 @@ export function isConversationHumanActiveOrNeeded(c: ChatBotConversation): boole
 
 export function computeInboxFilterCounts(convs: ChatBotConversation[]): ChatInboxFilterCounts {
   const humanTakeoverCount = convs.filter((c) => Boolean(c.humanTakeover)).length;
+  const humanNeededCount = convs.filter(isConversationHumanNeeded).length;
+  const aiActiveCount = convs.filter(
+    (c) => !isConversationHumanActiveOrNeeded(c) && c.aiEnabled !== false
+  ).length;
   return {
     all: convs.length,
     unread: convs.filter((c) => (c.unreadCount || 0) > 0).length,
-    human_needed: convs.filter(isConversationHumanNeeded).length,
-    ai_active: convs.length - humanTakeoverCount,
+    human_needed: humanNeededCount,
+    ai_active: aiActiveCount,
     human_takeover: humanTakeoverCount,
   };
 }
@@ -975,7 +1199,7 @@ export function filterAndSearchConversations(
   } else if (params.filter === 'human_needed') {
     list = list.filter(isConversationHumanNeeded);
   } else if (params.filter === 'ai_active') {
-    list = list.filter((c) => !c.humanTakeover);
+    list = list.filter((c) => !isConversationHumanActiveOrNeeded(c) && c.aiEnabled !== false);
   }
 
   if (params.outcome && params.outcome !== 'all') {
@@ -1098,27 +1322,39 @@ export function mergeConversationsWithUnified(
   for (const item of serverItems || []) {
     if (!item?.id) continue;
     const prev = map.get(item.id);
-    if (!prev || (item.messages?.length || 0) >= (prev.messages?.length || 0)) {
-      const mergedMessages = mergeMessagesPreservingFullText(prev?.messages || [], item.messages || []);
+    if (!prev) {
       map.set(item.id, {
-        ...prev,
         ...item,
-        messages: mergedMessages,
-        sourceBot: item.sourceBot || prev?.sourceBot,
-        sourceBotLabel: item.sourceBotLabel || prev?.sourceBotLabel,
-        unreadCount: item.unreadCount ?? prev?.unreadCount ?? 0,
-        humanRequested: item.humanRequested ?? prev?.humanRequested ?? false,
-        customerBlocked: item.customerBlocked ?? prev?.customerBlocked ?? false,
+        messages: mergeMessagesPreservingFullText([], item.messages || []),
       });
-    } else if (prev) {
-      map.set(item.id, {
-        ...prev,
-        messages: mergeMessagesPreservingFullText(prev.messages || [], prev.messages || []),
-        unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
-        humanRequested: item.humanRequested ?? prev.humanRequested ?? false,
-        customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,
-      });
+      continue;
     }
+    const prevUpdMs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+    const itemUpdMs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+    const preferLocalHumanState = prevUpdMs > itemUpdMs;
+    const mergedMessages = mergeMessagesPreservingFullText(prev.messages || [], item.messages || []);
+    const fallbackCombined =
+      (prev.messages?.length || 0) > mergedMessages.length
+        ? dedupeMessagesList([...(prev.messages || []), ...(item.messages || [])])
+        : mergedMessages;
+    map.set(item.id, {
+      ...prev,
+      ...item,
+      messages: fallbackCombined,
+      sourceBot: item.sourceBot || prev.sourceBot,
+      sourceBotLabel: item.sourceBotLabel || prev.sourceBotLabel,
+      humanTakeover: preferLocalHumanState ? Boolean(prev.humanTakeover) : Boolean(item.humanTakeover),
+      humanRequested: preferLocalHumanState
+        ? Boolean(prev.humanRequested)
+        : (item.humanRequested ?? prev.humanRequested ?? false),
+      aiEnabled: preferLocalHumanState ? prev.aiEnabled : item.aiEnabled,
+      takenOverBy: preferLocalHumanState ? prev.takenOverBy : item.takenOverBy,
+      takenOverAt: preferLocalHumanState ? prev.takenOverAt : item.takenOverAt,
+      unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
+      customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,
+      updatedAt:
+        itemUpdMs >= prevUpdMs && item.updatedAt ? item.updatedAt : prev.updatedAt || item.updatedAt,
+    });
   }
 
   // Only collapse a local sf-conv-* into a matching server thread when:
@@ -1323,8 +1559,8 @@ export function buildUnifiedBotOverviewFallback(params: {
       createdAt:
         runtimeSnapshot?.updatedAt ||
         siteSettings.aiBotPromptLastSavedAt ||
-        new Date().toISOString(),
-      updatedAt: siteSettings.aiBotPromptLastSavedAt || new Date().toISOString(),
+        getCalibratedNowIso(),
+      updatedAt: siteSettings.aiBotPromptLastSavedAt || getCalibratedNowIso(),
     });
   } else if (botEnabled) {
     brains = brains.map((b) =>
@@ -1388,7 +1624,7 @@ export function buildUnifiedBotOverviewFallback(params: {
     if (conv.outcome === 'agent_handoff') botBucket.agentHandoffs += 1;
     byBotMap.set(bId, botBucket);
 
-    const dateKey = String(conv.createdAt || new Date().toISOString()).slice(0, 10);
+    const dateKey = String(conv.createdAt || getCalibratedNowIso()).slice(0, 10);
     const dailyKey = `${dateKey}__${bId}`;
     const dayBucket = dailyMap.get(dailyKey) || {
       date: dateKey,
@@ -1465,7 +1701,7 @@ export async function runClientStorefrontBotProbe(params: {
   activeBrain: AiBrainConfig;
 }): Promise<{ ok: boolean; message: string; updatedBrain: AiBrainConfig }> {
   const { siteSettings, products, activeBrain } = params;
-  const nowIso = new Date().toISOString();
+  const nowIso = getCalibratedNowIso();
 
   if (siteSettings.aiBotEnabled === false) {
     const failedBrain: AiBrainConfig = {

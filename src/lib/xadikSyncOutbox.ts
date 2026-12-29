@@ -1,6 +1,7 @@
 import { APP_ENV, buildBackendApiUrl } from './appEnv.ts';
 import { getEnvApiHeaders } from '../utils/envHelper.ts';
 import { canonicalizeBdPhone } from '../utils/phoneUtils.ts';
+import { getCalibratedNowIso, getCalibratedNowMs } from '../utils/formatters.ts';
 import type { ChatBotConversation, ChatBotCustomerMemory } from '../types/index.ts';
 import type { ChatBotKnowledgeItem } from './chatBotApiClient.ts';
 
@@ -276,7 +277,7 @@ export function recordXadikWidgetVisit(ctx: XadikRoutingContext): void {
   const env = ctx.env || APP_ENV;
   const store = loadStore(widgetId, env);
   if (!store.widgetVisitedAt) {
-    store.widgetVisitedAt = new Date().toISOString();
+    store.widgetVisitedAt = getCalibratedNowIso();
     saveStore(store, env);
   }
 }
@@ -303,7 +304,7 @@ export function enqueueXadikSyncEvent(
     return { queued: false, duplicate: true, event: existing };
   }
 
-  const nowIso = new Date().toISOString();
+  const nowIso = getCalibratedNowIso();
   const status: XadikSyncEventStatus = input.initialStatus || 'pending';
   const canonPhone = canonicalizeBdPhone(String(input.payload?.customerPhone || ''));
   const normalizedPayload = canonPhone
@@ -325,7 +326,7 @@ export function enqueueXadikSyncEvent(
     payload: normalizedPayload,
     status,
     attempts: status === 'synced' ? 1 : 0,
-    nextRetryAt: status === 'synced' ? 0 : Date.now(),
+    nextRetryAt: status === 'synced' ? 0 : getCalibratedNowMs(),
     lastError: input.initialError,
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -370,7 +371,7 @@ export function reconcileXadikSyncEventResult(
   if (idx < 0) return null;
 
   const ev = store.events[idx];
-  const nowIso = new Date().toISOString();
+  const nowIso = getCalibratedNowIso();
   const confirmed = Boolean(result?.synced === true || (result?.ok === true && result?.skipped !== true));
 
   if (confirmed) {
@@ -387,6 +388,7 @@ export function reconcileXadikSyncEventResult(
     store.lastSuccessPushAt = maxIsoTimestamp(store.lastSuccessPushAt, nowIso);
     store.lastError = '';
     saveStore(store, env);
+    persistMaxLastConfirmedAt(widgetId, store.lastSuccessPushAt, env);
     return updated;
   }
 
@@ -401,7 +403,7 @@ export function reconcileXadikSyncEventResult(
     ...ev,
     status: isTerminal ? 'failed' : 'retrying',
     attempts: nextAttempts,
-    nextRetryAt: isTerminal ? 0 : Date.now() + delayMs,
+    nextRetryAt: isTerminal ? 0 : getCalibratedNowMs() + delayMs,
     lastError: errMsg,
     updatedAt: nowIso,
   };

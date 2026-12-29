@@ -166,13 +166,13 @@ async function run() {
     all: 3,
     unread: 2,
     human_needed: 1,
-    ai_active: 2,
+    ai_active: 1,
     human_takeover: 1,
   });
   assert.equal(filterAndSearchConversations(sampleConvs, { filter: 'all' }).length, 3);
   assert.equal(filterAndSearchConversations(sampleConvs, { filter: 'unread' }).length, 2);
   assert.equal(filterAndSearchConversations(sampleConvs, { filter: 'human_needed' }).length, 1);
-  assert.equal(filterAndSearchConversations(sampleConvs, { filter: 'ai_active' }).length, 2);
+  assert.equal(filterAndSearchConversations(sampleConvs, { filter: 'ai_active' }).length, 1);
   // Counts object itself never changes when filtering
   assert.deepEqual(computeInboxFilterCounts(sampleConvs), counts);
 

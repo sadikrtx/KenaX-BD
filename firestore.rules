@@ -1507,6 +1507,12 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && isValidId(docId);
     }
 
+    // Inbound XADIK merchant/human sync events (TEST environment read for staff; admin SDK writes)
+    match /storeSyncEvents/{eventId} {
+      allow read: if isModeratorOrAbove();
+      allow write: if false;
+    }
+
     // Connectivity health-check document (read-only single doc)
     match /test/connection {
       allow get: if true;

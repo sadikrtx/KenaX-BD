@@ -1,6 +1,12 @@
 import { buildStaffAuthHeaders } from './firebase';
-import { getEnvApiHeaders } from '../utils/envHelper'; import { buildBackendApiUrl } from './appEnv.ts';
+import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
+import { buildBackendApiUrl } from './appEnv.ts';
 import { runClientIntegrationTest } from './integrationHealthTester';
+import {
+  calibrateServerClock,
+  getCalibratedNowIso,
+  getCalibratedNowMs,
+} from '../utils/formatters';
 import {
   addUnifiedStaffReply,
   cacheInboxSnapshot,
@@ -8,15 +14,24 @@ import {
   deleteUnifiedBotConversation,
   deleteUnifiedBotConversationsByPhone,
   flagUnifiedHumanRequest,
+  getUnifiedConversationById,
   isJsonContentResponse,
   markUnifiedConversationRead,
   mergeConversationsWithUnified,
   mergeDuplicateCustomerMemories,
   purgeUnifiedBotTestConversations,
+  reconcileUnifiedConversationFromServer,
+  recordUnifiedMerchantReply,
   setUnifiedCustomerBlocked,
   setUnifiedHumanTakeover,
   type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
+import {
+  maxIsoTimestamp,
+  persistMaxLastConfirmedAt,
+  XADIK_SYNC_STATUS_EVENT,
+} from './xadikSyncOutbox';
+import { readXadikHandshakeSnapshot } from './aiStatusSnapshot';
 import { canonicalizeBdPhone } from '../utils/phoneUtils';
 import type {
   AiBrainConfig,
@@ -38,6 +53,56 @@ import type {
 export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated';
 
 export const DEFAULT_CHATBOT_FETCH_TIMEOUT_MS = 10_000;
+
+let clockCalibrationPromise: Promise<number> | null = null;
+let lastClockCalibrationAt = 0;
+
+export async function ensureServerClockCalibrated(force = false): Promise<number> {
+  if (typeof window === 'undefined') return 0;
+  const now = Date.now();
+  if (!force && lastClockCalibrationAt > 0 && now - lastClockCalibrationAt < 60_000) {
+    return 0;
+  }
+  if (clockCalibrationPromise) return clockCalibrationPromise;
+  clockCalibrationPromise = (async () => {
+    try {
+      const res = await fetch(buildBackendApiUrl('/api/health'), {
+        cache: 'no-store',
+        headers: { Accept: 'application/json', ...getEnvApiHeaders() },
+      });
+      const dateHeader = res.headers.get('date');
+      if (dateHeader) calibrateServerClock(dateHeader);
+      if (res.ok && isJsonContentResponse(res)) {
+        const data = await res.json().catch(() => null);
+        if (data?.serverTime || data?.timestamp) {
+          calibrateServerClock(data.serverTime || data.timestamp);
+        }
+      }
+      lastClockCalibrationAt = Date.now();
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      clockCalibrationPromise = null;
+    }
+    return 0;
+  })();
+  return clockCalibrationPromise;
+}
+
+function calibrateFromResponse(res: Response, jsonBody?: any): void {
+  try {
+    if (jsonBody?.serverTime || jsonBody?.timestamp) {
+      calibrateServerClock(jsonBody.serverTime || jsonBody.timestamp);
+      return;
+    }
+    const dateHdr = res.headers.get('date');
+    if (dateHdr) {
+      calibrateServerClock(dateHdr);
+    }
+  } catch {
+    // Ignore invalid headers
+  }
+}
 
 function ensureUtf8JsonHeaders(init?: RequestInit): Headers | undefined {
   if (!init?.headers && typeof init?.body !== 'string') return undefined;
@@ -68,11 +133,13 @@ const backendFetch = async (
       : null;
   const headers = ensureUtf8JsonHeaders(init);
   try {
-    return await fetch(url, {
+    const res = await fetch(url, {
       ...init,
       ...(headers ? { headers } : {}),
       ...(controller && !init?.signal ? { signal: controller.signal } : {}),
     });
+    calibrateFromResponse(res);
+    return res;
   } catch (err: any) {
     if (err?.name === 'AbortError') {
       throw new Error('সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে (টাইমআউট)। আবার চেষ্টা করুন।');
@@ -96,12 +163,15 @@ async function parseJsonResponseSafe<T>(res: Response, errMsg: string): Promise<
     if (isJsonContentResponse(res)) {
       try {
         const j = await res.json();
+        calibrateFromResponse(res, j);
         serverErr = j?.error || j?.message || '';
       } catch {}
     }
     throw new Error(serverErr || errMsg);
   }
-  return res.json();
+  const data = await res.json();
+  calibrateFromResponse(res, data);
+  return data;
 }
 
 export interface ActiveEngineInfo {
@@ -342,6 +412,7 @@ export async function fetchChatBotConversations(params: {
     const res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
+      calibrateFromResponse(res, serverData);
       const serverItems = Array.isArray(serverData.items) ? serverData.items : [];
       const merged = mergeConversationsWithUnified(serverItems, params);
       if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
@@ -363,35 +434,97 @@ export async function fetchSingleChatBotConversation(
     `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}`,
     { headers }
   );
-  if (!res.ok) throw new Error('চ্যাট লোড ব্যর্থ');
-  return res.json();
+  return parseJsonResponseSafe<{ conversation: ChatBotConversation | null; deleted: boolean }>(
+    res,
+    'চ্যাট লোড ব্যর্থ'
+  );
+}
+
+function resolveAllServerSiblingIds(conversationId: string, mergedIds?: string[]): string[] {
+  const localConv = getUnifiedConversationById(conversationId);
+  const candidates = [
+    conversationId,
+    ...(Array.isArray(mergedIds) ? mergedIds : []),
+    ...(Array.isArray(localConv?.mergedIds) ? localConv.mergedIds : []),
+  ];
+  const unique = Array.from(
+    new Set(candidates.map((id) => String(id || '').trim()).filter((id) => id && !id.startsWith('sf-conv-')))
+  );
+  if (unique.length === 0 && conversationId) return [conversationId];
+  return unique;
 }
 
 export async function sendStaffHumanReply(
   conversationId: string,
   text: string,
-  options?: { staffName?: string; imageUrl?: string }
+  options?: {
+    staffName?: string;
+    imageUrl?: string;
+    messageId?: string;
+    timestamp?: string;
+    mergedIds?: string[];
+  }
 ): Promise<ChatBotConversation> {
+  const msgId =
+    options?.messageId || `staff-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 5)}`;
+  const msgTs = options?.timestamp || getCalibratedNowIso();
   const localUpdated = addUnifiedStaffReply(
     conversationId,
     text,
     options?.staffName || 'Staff',
-    options?.imageUrl
+    options?.imageUrl,
+    { messageId: msgId, timestamp: msgTs }
   );
+  const targetIds = resolveAllServerSiblingIds(conversationId, options?.mergedIds);
+  const primaryTargetId = targetIds[0] || conversationId;
+  const siblingIds = targetIds.slice(1);
   try {
     const headers = await buildStaffAuthHeaders();
     const res = await backendFetch(
-      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/staff-reply`,
+      `/api/admin/chatbot/conversations/${encodeURIComponent(primaryTargetId)}/staff-reply`,
       {
         method: 'POST',
         headers,
-        body: JSON.stringify({ text, imageUrl: options?.imageUrl }),
+        body: JSON.stringify({
+          text,
+          imageUrl: options?.imageUrl,
+          messageId: msgId,
+          timestamp: msgTs,
+        }),
       },
       5_000
     );
+    // Keep all sibling threads paused under humanTakeover on the backend as well
+    if (siblingIds.length > 0) {
+      void Promise.allSettled(
+        siblingIds.map((sid) =>
+          backendFetch(
+            `/api/admin/chatbot/conversations/${encodeURIComponent(sid)}/takeover`,
+            { method: 'POST', headers },
+            4_000
+          )
+        )
+      );
+    }
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => ({}));
-      if (data?.conversation) return data.conversation;
+      calibrateFromResponse(res, data);
+      const snap = readXadikHandshakeSnapshot();
+      const confirmedIso = maxIsoTimestamp(
+        data?.serverTime,
+        data?.xadikSync?.syncedAt,
+        getCalibratedNowIso()
+      );
+      if (snap?.widgetId || data?.xadikSync?.synced) {
+        persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+        }
+      }
+      if (data?.conversation) {
+        const reconciled = reconcileUnifiedConversationFromServer(data.conversation);
+        return reconciled || localUpdated || data.conversation;
+      }
     } else if (!localUpdated) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || 'রিপ্লাই পাঠানো ব্যর্থ');
@@ -405,19 +538,34 @@ export async function sendStaffHumanReply(
 
 export async function takeoverConversation(
   conversationId: string,
-  staffName = 'Staff'
+  staffName = 'Staff',
+  mergedIds?: string[]
 ): Promise<ChatBotConversation | null> {
   const localUpdated = setUnifiedHumanTakeover(conversationId, true, staffName);
+  const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await backendFetch(
-      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/takeover`,
-      { method: 'POST', headers }
+    const results = await Promise.allSettled(
+      targetIds.map(async (tid) => {
+        const res = await backendFetch(
+          `/api/admin/chatbot/conversations/${encodeURIComponent(tid)}/takeover`,
+          { method: 'POST', headers }
+        );
+        if (res.ok && isJsonContentResponse(res)) {
+          const data = await res.json().catch(() => ({}));
+          calibrateFromResponse(res, data);
+          if (data?.conversation) return data.conversation as ChatBotConversation;
+        }
+        return null;
+      })
     );
-    if (res.ok && isJsonContentResponse(res)) {
-      const data = await res.json().catch(() => ({}));
-      if (data?.conversation) return data.conversation;
+    let latestServerConv: ChatBotConversation | null = null;
+    for (const r of results) {
+      if (r.status === 'fulfilled' && r.value) {
+        latestServerConv = reconcileUnifiedConversationFromServer(r.value) || r.value;
+      }
     }
+    if (latestServerConv) return localUpdated || latestServerConv;
   } catch {}
   return localUpdated;
 }
@@ -434,6 +582,7 @@ export async function markConversationRead(
     );
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => ({}));
+      calibrateFromResponse(res, data);
       if (data?.conversation) return data.conversation;
     }
   } catch {}
@@ -457,6 +606,7 @@ export async function blockConversationCustomer(
     );
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => ({}));
+      calibrateFromResponse(res, data);
       if (data?.conversation) return data.conversation;
     }
   } catch {}
@@ -470,35 +620,49 @@ export async function flagConversationHumanRequest(
 ): Promise<void> {
   flagUnifiedHumanRequest(conversationId);
   try {
-    await fetch(buildBackendApiUrl('/api/chatbot/human-request'), {
+    const res = await fetch(buildBackendApiUrl('/api/chatbot/human-request'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
       body: JSON.stringify({ conversationId, customerName, customerPhone }),
     });
+    calibrateFromResponse(res);
   } catch {}
 }
 
 export async function releaseConversationToBot(
-  conversationId: string
+  conversationId: string,
+  mergedIds?: string[]
 ): Promise<ChatBotConversation> {
   const localUpdated = setUnifiedHumanTakeover(conversationId, false);
+  const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
   try {
     const headers = await buildStaffAuthHeaders();
-    const res = await backendFetch(
-      `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}/release`,
-      {
-        method: 'POST',
-        headers,
-      },
-      5_000
+    const results = await Promise.allSettled(
+      targetIds.map(async (tid) => {
+        const res = await backendFetch(
+          `/api/admin/chatbot/conversations/${encodeURIComponent(tid)}/release`,
+          {
+            method: 'POST',
+            headers,
+          },
+          5_000
+        );
+        if (res.ok && isJsonContentResponse(res)) {
+          const data = await res.json().catch(() => ({}));
+          calibrateFromResponse(res, data);
+          return data?.conversation as ChatBotConversation | null;
+        }
+        return null;
+      })
     );
-    if (res.ok && isJsonContentResponse(res)) {
-      const data = await res.json().catch(() => ({}));
-      if (data?.conversation) return data.conversation;
-    } else if (!localUpdated) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'রিলিজ ব্যর্থ');
+    let reconciledConv: ChatBotConversation | null = null;
+    for (const r of results) {
+      if (r.status === 'fulfilled' && r.value) {
+        reconciledConv = reconcileUnifiedConversationFromServer(r.value) || r.value;
+      }
     }
+    if (reconciledConv) return reconciledConv;
+    if (!localUpdated) throw new Error('রিলিজ ব্যর্থ');
   } catch (err) {
     if (!localUpdated) throw err;
   }
@@ -698,6 +862,8 @@ export async function logStorefrontChatExchangeToBackend(payload: {
   outcome?: string;
   orderId?: string;
   isTest?: boolean;
+  customerMessageId?: string;
+  botMessageId?: string;
 }): Promise<string | null> {
   try {
     const canonPhone = canonicalizeBdPhone(payload.customerPhone || '');
@@ -721,6 +887,19 @@ export async function logStorefrontChatExchangeToBackend(payload: {
     });
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => null);
+      calibrateFromResponse(res, data);
+      if (data?.xadikSync?.synced === true) {
+        const snap = readXadikHandshakeSnapshot();
+        const confirmedIso = maxIsoTimestamp(
+          data?.xadikSync?.syncedAt,
+          data?.serverTime,
+          getCalibratedNowIso()
+        );
+        persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+        }
+      }
       return typeof data?.conversationId === 'string' ? data.conversationId : null;
     }
   } catch {}
@@ -1296,4 +1475,108 @@ export async function triggerXadikServerBackfill(): Promise<
     skipped: Boolean(data?.skipped),
     reason: data?.reason,
   };
+}
+
+export interface InboundXadikSyncEvent {
+  eventId: string;
+  eventType: 'merchant_reply' | 'human_reply';
+  conversationId: string;
+  customerPhone?: string;
+  text: string;
+  staffName?: string;
+  timestamp?: string;
+  widgetId?: string;
+}
+
+const CONSUMED_XADIK_EVENTS_KEY = 'kenax_xadik_consumed_sync_events_v1';
+
+function readConsumedXadikEventIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage?.getItem(CONSUMED_XADIK_EVENTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function markConsumedXadikEventIds(ids: string[]): void {
+  if (typeof window === 'undefined' || ids.length === 0) return;
+  try {
+    const set = readConsumedXadikEventIds();
+    for (const id of ids) if (id) set.add(id);
+    window.localStorage?.setItem(
+      CONSUMED_XADIK_EVENTS_KEY,
+      JSON.stringify(Array.from(set).slice(-300))
+    );
+  } catch {}
+}
+
+/**
+ * TEST-only inbound merchant_reply / human_reply poller reading XADIK `storeSyncEvents`.
+ * Applies each event idempotently once into the unified store (setting humanTakeover=true
+ * and rendering on the shop/staff side with badge "মানুষ · XADIK").
+ */
+export async function syncInboundXadikMerchantEvents(params?: {
+  widgetId?: string;
+  conversationId?: string;
+  phone?: string;
+}): Promise<{ ok: boolean; appliedCount: number; events: InboundXadikSyncEvent[] }> {
+  if (typeof window === 'undefined' || !isPreviewEnvironment()) {
+    return { ok: true, appliedCount: 0, events: [] };
+  }
+  try {
+    const qs = new URLSearchParams();
+    qs.set('env', 'test');
+    if (params?.widgetId) qs.set('widgetId', params.widgetId);
+    if (params?.conversationId) qs.set('conversationId', params.conversationId);
+    const canonPhone = canonicalizeBdPhone(params?.phone || '');
+    if (canonPhone) qs.set('phone', canonPhone);
+
+    const res = await fetch(`/api/chatbot/xadik/store-sync-events?${qs.toString()}`, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json', ...getEnvApiHeaders() },
+    });
+    if (!res.ok || !isJsonContentResponse(res)) {
+      return { ok: false, appliedCount: 0, events: [] };
+    }
+    const data = await res.json().catch(() => ({}));
+    calibrateFromResponse(res, data);
+    const rawEvents: InboundXadikSyncEvent[] = Array.isArray(data?.events) ? data.events : [];
+    const consumed = readConsumedXadikEventIds();
+    const newlyAppliedIds: string[] = [];
+    let appliedCount = 0;
+
+    for (const ev of rawEvents) {
+      if (!ev?.eventId || !ev?.text) continue;
+      if (ev.eventType !== 'merchant_reply' && ev.eventType !== 'human_reply') continue;
+      if (consumed.has(ev.eventId)) continue;
+      const updated = recordUnifiedMerchantReply({
+        conversationId: ev.conversationId,
+        customerPhone: ev.customerPhone,
+        text: ev.text,
+        eventId: ev.eventId,
+        eventType: ev.eventType,
+        staffName: ev.staffName || 'XADIK',
+        timestamp: ev.timestamp,
+      });
+      if (updated) {
+        appliedCount += 1;
+        newlyAppliedIds.push(ev.eventId);
+      }
+    }
+
+    if (newlyAppliedIds.length > 0) {
+      markConsumedXadikEventIds(newlyAppliedIds);
+      const snap = readXadikHandshakeSnapshot();
+      const confirmedIso = maxIsoTimestamp(data?.serverTime, getCalibratedNowIso());
+      persistMaxLastConfirmedAt(params?.widgetId || snap?.widgetId || 'default', confirmedIso);
+      window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+    }
+    return { ok: true, appliedCount, events: rawEvents };
+  } catch {
+    return { ok: false, appliedCount: 0, events: [] };
+  }
 }

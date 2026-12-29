@@ -466,6 +466,7 @@ async function startServer() {
       "Access-Control-Allow-Headers",
       "Content-Type, Authorization, X-Requested-With, x-app-env, X-API-Key, x-api-key, x-staff-role, x-staff-name, x-staff-email, x-staff-id, Accept"
     );
+    res.setHeader("Access-Control-Expose-Headers", "Date");
     if (req.method === "OPTIONS") {
       return res.status(200).end();
     }
@@ -5308,6 +5309,34 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
       const isTestTurn = Boolean((req.body as any)?.isTest === true || isEnvPreview);
       const storefrontChannels = resolveStoreProfileChannels(botSettings);
 
+      // Pause AI auto-reply completely when Human Takeover is active on this conversation or phone
+      const checkPhoneForTakeover = normalizePhoneNumber(orderContext?.customerMobile || '') || '';
+      const existingStoreConv =
+        (reqConvId ? chatBotStore.getConversation(reqConvId).conversation : null) ||
+        (checkPhoneForTakeover ? chatBotStore.getConversation(`cust-${checkPhoneForTakeover}`).conversation : null);
+      if (existingStoreConv?.humanTakeover) {
+        const nowPauseIso = new Date().toISOString();
+        const updatedConv = chatBotStore.appendConversationTurn({
+          conversationId: existingStoreConv.id,
+          visitorIp: reqClientIp,
+          botId: activeBotId,
+          botName: activeBotName,
+          customerMessage: { id: `u-${Date.now()}`, sender: 'customer', text: userText, timestamp: nowPauseIso },
+          customerPhone: checkPhoneForTakeover || existingStoreConv.customerPhone,
+          customerName: orderContext?.customerName || existingStoreConv.customerName,
+          isTest: isTestTurn,
+        });
+        return res.json({
+          reply: '',
+          humanTakeover: true,
+          conversationId: updatedConv.id,
+          botId: activeBotId,
+          botName: activeBotName,
+          source: 'human-takeover-paused',
+          serverTime: nowPauseIso,
+        });
+      }
+
       const guardrailCheck = detectGuardrailProbe(userText);
       if (guardrailCheck.triggered) {
         const refusal = buildGuardrailRefusalReply(storefrontChannels);
@@ -6334,6 +6363,7 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
           categoryChips: [],
           detectedOrder: instantResult.detectedOrder,
           source: "instant-deterministic-fastpath",
+          serverTime: new Date().toISOString(),
         });
       }
 
@@ -6796,6 +6826,7 @@ DELIVERY & PRICING:
         botId: activeBotId,
         botName: activeBotName,
         source: successfulModel || "gemini",
+        serverTime: new Date().toISOString(),
       });
     } catch (err: any) {
       console.error("Gemini API handler error:", err);
