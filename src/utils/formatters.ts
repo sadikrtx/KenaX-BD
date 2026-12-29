@@ -42,3 +42,30 @@ export function formatTaka(
   return isBn ? `৳${toBanglaDigits(formatted)}` : `৳${formatted}`;
 }
 
+/**
+ * Formats an ISO string, Date, or timestamp strictly in Asia/Dhaka (UTC+6).
+ * Preserves already-formatted short clock strings (e.g. "09:04 PM") unchanged.
+ */
+export function formatDhakaTime(input?: string | number | Date | null): string {
+  if (input === null || input === undefined || input === '') {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Dhaka',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date());
+  }
+  if (typeof input === 'string' && /^\d{1,2}:\d{2}(\s?[AP]M)?$/i.test(input.trim())) {
+    return input.trim();
+  }
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) {
+    return typeof input === 'string' ? input : '';
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Dhaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(d);
+}

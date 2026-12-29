@@ -46,14 +46,16 @@ import {
 } from '../../../lib/chatBotApiClient';
 import {
   CHATBOT_UNIFIED_UPDATED_EVENT,
+  addUnifiedStaffReply,
   computeInboxFilterCounts,
   dedupeConversationMessages,
   filterAndSearchConversations,
   mergeConversationsWithUnified,
   mergeDuplicateCustomerThreads,
   readCachedInboxSnapshot,
+  setUnifiedHumanTakeover,
 } from '../../../lib/chatBotUnifiedSync';
-import { toBanglaDigits } from '../../../utils/formatters';
+import { formatDhakaTime, toBanglaDigits } from '../../../utils/formatters';
 import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
@@ -61,6 +63,9 @@ import {
   XADIK_SYNC_STATUS_EVENT,
   flushXadikSyncOutbox,
   getXadikSyncStatusSnapshot,
+  maxIsoTimestamp,
+  persistMaxLastConfirmedAt,
+  readPersistedLastConfirmedAt,
   type XadikSyncStatusSnapshot,
 } from '../../../lib/xadikSyncOutbox';
 import {
@@ -81,20 +86,14 @@ interface ChatBotConversationsPanelProps {
   onCreateOrderFromChat?: (customer: { name?: string; phone?: string; conversationId: string }) => void;
 }
 
-type InboxFilterKey = 'all' | 'unread' | 'human_needed' | 'ai_active';
+type InboxFilterKey = 'all' | 'unread' | 'human' | 'ai_active';
 
 const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 
 function formatShortTime(iso?: string): string {
   if (!iso) return '';
   try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
+    return formatDhakaTime(iso);
   } catch {
     return iso;
   }
@@ -287,11 +286,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     if (!isXadikActiveEngine) return;
     try {
       const st = await fetchXadikServerOutboxStatus();
+      const bestServerConfirmed = maxIsoTimestamp(st?.lastConfirmedAt, st?.lastSyncedAt);
+      if (bestServerConfirmed) {
+        persistMaxLastConfirmedAt(xadikSnap?.widgetId || 'default', bestServerConfirmed);
+      }
       setServerOutbox(st);
     } catch {
       // Keep last known server status snapshot on transient network error
     }
-  }, [isXadikActiveEngine]);
+  }, [isXadikActiveEngine, xadikSnap?.widgetId]);
 
   const loadList = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -620,61 +623,95 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     reader.readAsDataURL(file);
   };
 
-  const handleSendReply = async (e: React.FormEvent) => {
+  const handleSendReply = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeConv || sendingReply) return;
     const text = staffReplyText.trim();
-    if (!text && !attachedImage) return;
-    setSendingReply(true);
-    try {
-      const updated = await sendStaffHumanReply(activeConv.id, text, {
-        staffName: currentStaffName,
-        imageUrl: attachedImage || undefined,
-      });
+    const imgToSend = attachedImage || undefined;
+    if (!text && !imgToSend) return;
+
+    const targetConvId = activeConv.id;
+    const nowIso = new Date().toISOString();
+    // Instant optimistic update (<100ms): append reply, clear input, stop spinner immediately
+    const optimistic = addUnifiedStaffReply(targetConvId, text, currentStaffName, imgToSend, {
+      timestamp: nowIso,
+    });
+    if (optimistic) {
       setAllConvsById((prev) => {
         const next = new Map(prev);
-        next.set(updated.id, { ...(prev.get(updated.id) || updated), ...updated });
+        next.set(optimistic.id, { ...(prev.get(optimistic.id) || optimistic), ...optimistic });
         return next;
       });
-      setStaffReplyText('');
-      setAttachedImage(null);
-      setShowEmojiPicker(false);
-      showToast('ok', 'রিপ্লাই পাঠানো হয়েছে — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ করা হয়েছে');
-    } catch (err: any) {
-      showToast('err', err?.message || 'রিপ্লাই পাঠানো ব্যর্থ হয়েছে');
-    } finally {
-      setSendingReply(false);
     }
+    setStaffReplyText('');
+    setAttachedImage(null);
+    setShowEmojiPicker(false);
+    setSendingReply(false);
+    showToast('ok', 'রিপ্লাই পাঠানো হয়েছে — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ করা হয়েছে');
+
+    // Sync to backend in background without blocking the composer spinner
+    void sendStaffHumanReply(targetConvId, text, {
+      staffName: currentStaffName,
+      imageUrl: imgToSend,
+    })
+      .then((updated) => {
+        const confirmedIso = new Date().toISOString();
+        const widgetId = xadikSnap?.widgetId || 'default';
+        persistMaxLastConfirmedAt(widgetId, confirmedIso);
+        setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
+        if (updated) {
+          setAllConvsById((prev) => {
+            const cur = prev.get(updated.id) || prev.get(targetConvId);
+            const next = new Map(prev);
+            next.set(updated.id, {
+              ...(cur || updated),
+              ...updated,
+              humanTakeover: true,
+              messages: dedupeConversationMessages([
+                ...(cur?.messages || []),
+                ...(updated.messages || []),
+              ]),
+            });
+            return next;
+          });
+        }
+      })
+      .catch((err: any) => {
+        showToast('err', err?.message || 'সার্ভারে রিপ্লাই সিঙ্ক হয়নি — পরে পুনরায় চেষ্টা করুন');
+      });
   };
 
   const handleTakeOver = async () => {
     if (!activeConv) return;
     setShowActionMenu(false);
-    const updated = await takeoverConversation(activeConv.id, currentStaffName);
-    if (updated) {
+    const localUpdated = setUnifiedHumanTakeover(activeConv.id, true, currentStaffName);
+    if (localUpdated) {
       setAllConvsById((prev) => {
         const next = new Map(prev);
-        next.set(updated.id, { ...(prev.get(updated.id) || updated), ...updated });
+        next.set(localUpdated.id, { ...(prev.get(localUpdated.id) || localUpdated), ...localUpdated });
         return next;
       });
       showToast('ok', 'চ্যাটটি আপনার অধীনে নেওয়া হয়েছে — AI অটো-রিপ্লাই বন্ধ');
     }
+    void takeoverConversation(activeConv.id, currentStaffName);
   };
 
-  const handleReleaseToBot = async () => {
+  const handleReleaseToBot = () => {
     if (!activeConv) return;
     setShowActionMenu(false);
-    try {
-      const updated = await releaseConversationToBot(activeConv.id);
+    const targetId = activeConv.id;
+    const localUpdated = setUnifiedHumanTakeover(targetId, false);
+    if (localUpdated) {
       setAllConvsById((prev) => {
         const next = new Map(prev);
-        next.set(updated.id, { ...(prev.get(updated.id) || updated), ...updated });
+        next.set(localUpdated.id, { ...(prev.get(localUpdated.id) || localUpdated), ...localUpdated });
         return next;
       });
       showToast('ok', 'AI অটো-রিপ্লাই পুনরায় চালু করা হয়েছে');
-    } catch (err: any) {
-      showToast('err', err?.message || 'AI চালু করা যায়নি');
     }
+    void releaseConversationToBot(targetId).catch((err: any) => {
+      showToast('err', err?.message || 'সার্ভারে AI চালু সিঙ্ক হয়নি');
+    });
   };
 
   const handleToggleBlockCustomer = async () => {
@@ -722,7 +759,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const filterTabs: Array<{ key: InboxFilterKey; label: string; count: number }> = [
     { key: 'all', label: 'All', count: filterCounts.all },
     { key: 'unread', label: 'Unread', count: filterCounts.unread },
-    { key: 'human_needed', label: 'Human', count: filterCounts.human_needed },
+    {
+      key: 'human',
+      label: 'Human',
+      count: filterCounts.human_needed + filterCounts.human_takeover,
+    },
     { key: 'ai_active', label: 'AI Active', count: filterCounts.ai_active },
   ];
 
@@ -756,11 +797,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         const mergedPending =
           (serverOutbox?.pendingCount || 0) + syncStatus.pendingCount + syncStatus.retryingCount;
         const mergedFailed = Math.max(serverOutbox?.failedCount || 0, syncStatus.failedCount);
-        const lastConfirmed =
-          serverOutbox?.lastConfirmedAt ||
-          serverOutbox?.lastSyncedAt ||
-          syncStatus.lastSuccessPushAt ||
-          null;
+        const lastConfirmed = maxIsoTimestamp(
+          serverOutbox?.lastConfirmedAt,
+          serverOutbox?.lastSyncedAt,
+          syncStatus.lastSuccessPushAt,
+          readPersistedLastConfirmedAt(xadikSnap?.widgetId || 'default')
+        );
         const rawErr =
           syncErrorOverride !== null
             ? syncErrorOverride
@@ -903,8 +945,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     ? `AI চালু (${filterCounts.ai_active}) + মানব সক্রিয় (${filterCounts.human_takeover}) = সব (${filterCounts.all})`
                     : tab.key === 'unread'
                       ? 'অপঠিত চ্যাট (AI/মানব উভয়ের মধ্যে)'
-                      : tab.key === 'human_needed'
-                        ? 'মানব সহায়তা চাওয়া হয়েছে (এখনো takeover হয়নি)'
+                      : tab.key === 'human'
+                        ? `মানব সক্রিয় (${filterCounts.human_takeover}) + সহায়তা চাওয়া (${filterCounts.human_needed})`
                         : 'মোট কথোপকথন';
                 return (
                   <button
@@ -1364,16 +1406,26 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               >
                 {dedupeConversationMessages(activeConv.messages || []).map((msg) => {
                   const isCustomer = msg.sender === 'customer';
-                  const isStaff = msg.sender === 'staff';
+                  const anyMsg = msg as ChatBotMessage & { eventType?: string };
+                  const isXadikMerchantHuman =
+                    anyMsg.eventType === 'human_reply' ||
+                    anyMsg.eventType === 'merchant_reply' ||
+                    msg.sourceBot === 'xadik_human' ||
+                    String(msg.sourceBotLabel || '').includes('মানুষ · XADIK');
+                  const isStaff = msg.sender === 'staff' || isXadikMerchantHuman;
                   const msgSourceKey = isStaff
-                    ? 'human'
+                    ? isXadikMerchantHuman
+                      ? 'xadik_human'
+                      : 'human'
                     : msg.sourceBot || activeConv.sourceBot || activeConv.botId || 'kenax';
-                  const msgMeta = getEngineMeta(msgSourceKey);
-                  const msgLabel = isStaff
-                    ? `Human${msg.staffName ? ` · ${msg.staffName}` : ''}`
-                    : isXadikActiveEngine && msgMeta.key === 'xadik_ai'
-                      ? xadikDisplayBotName
-                      : getSourceBotBadgeLabel(msgSourceKey, msg.sourceBotLabel || activeConv.sourceBotLabel);
+                  const msgMeta = getEngineMeta(isXadikMerchantHuman ? 'xadik_ai' : msgSourceKey);
+                  const msgLabel = isXadikMerchantHuman
+                    ? 'মানুষ · XADIK'
+                    : isStaff
+                      ? `Human${msg.staffName ? ` · ${msg.staffName}` : ''}`
+                      : isXadikActiveEngine && msgMeta.key === 'xadik_ai'
+                        ? xadikDisplayBotName
+                        : getSourceBotBadgeLabel(msgSourceKey, msg.sourceBotLabel || activeConv.sourceBotLabel);
                   return (
                     <div
                       key={msg.id}

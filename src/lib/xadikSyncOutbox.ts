@@ -19,9 +19,27 @@ import type { ChatBotKnowledgeItem } from './chatBotApiClient.ts';
 export const XADIK_SYNC_STATUS_EVENT = 'kenax-xadik-sync-status-updated';
 const OUTBOX_STORAGE_PREFIX = 'kenax_xadik_sync_outbox_v1';
 const BACKFILL_IDS_PREFIX = 'kenax_xadik_backfilled_ids_v1';
+const LAST_CONFIRMED_PREFIX = 'kenax_xadik_last_confirmed_v1';
 const MAX_OUTBOX_ITEMS = 250;
 const MAX_ATTEMPTS = 5;
 const BACKOFF_SCHEDULE_MS = [5_000, 15_000, 45_000, 120_000, 300_000];
+
+export function maxIsoTimestamp(
+  ...candidates: Array<string | null | undefined>
+): string | null {
+  let bestIso: string | null = null;
+  let bestMs = -Infinity;
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const ms = Date.parse(raw);
+    if (Number.isNaN(ms)) continue;
+    if (ms > bestMs) {
+      bestMs = ms;
+      bestIso = raw;
+    }
+  }
+  return bestIso;
+}
 
 export type XadikSyncEventKind =
   | 'message'
@@ -104,6 +122,42 @@ function getBackfillKey(widgetId: string, env: string = APP_ENV): string {
   return `${BACKFILL_IDS_PREFIX}:${safeEnv}:${safeWidget}`;
 }
 
+function getLastConfirmedKey(widgetId: string, env: string = APP_ENV): string {
+  const safeWidget = String(widgetId || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60) || 'default';
+  const safeEnv = env === 'production' ? 'production' : 'test';
+  return `${LAST_CONFIRMED_PREFIX}:${safeEnv}:${safeWidget}`;
+}
+
+export function readPersistedLastConfirmedAt(
+  widgetId = 'default',
+  env: string = APP_ENV
+): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(getLastConfirmedKey(widgetId, env));
+    return val && !Number.isNaN(Date.parse(val)) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function persistMaxLastConfirmedAt(
+  widgetId = 'default',
+  candidateIso?: string | null,
+  env: string = APP_ENV
+): string | null {
+  const prev = readPersistedLastConfirmedAt(widgetId, env);
+  const best = maxIsoTimestamp(prev, candidateIso);
+  if (typeof window !== 'undefined' && best && best !== prev) {
+    try {
+      window.localStorage.setItem(getLastConfirmedKey(widgetId, env), best);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return best;
+}
+
 function defaultStore(widgetId: string): OutboxStoreFile {
   return {
     widgetId: String(widgetId || ''),
@@ -119,13 +173,27 @@ function defaultStore(widgetId: string): OutboxStoreFile {
 function loadStore(widgetId: string, env: string = APP_ENV): OutboxStoreFile {
   if (typeof window === 'undefined') return defaultStore(widgetId);
   try {
+    const persistedMax = readPersistedLastConfirmedAt(widgetId, env);
     const raw = window.localStorage.getItem(getStoreKey(widgetId, env));
-    if (!raw) return defaultStore(widgetId);
+    if (!raw) {
+      return {
+        ...defaultStore(widgetId),
+        lastSuccessPushAt: persistedMax,
+      };
+    }
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return defaultStore(widgetId);
+    if (!parsed || typeof parsed !== 'object') {
+      return {
+        ...defaultStore(widgetId),
+        lastSuccessPushAt: persistedMax,
+      };
+    }
     return {
       widgetId: String(parsed.widgetId || widgetId || ''),
-      lastSuccessPushAt: typeof parsed.lastSuccessPushAt === 'string' ? parsed.lastSuccessPushAt : null,
+      lastSuccessPushAt: maxIsoTimestamp(
+        typeof parsed.lastSuccessPushAt === 'string' ? parsed.lastSuccessPushAt : null,
+        persistedMax
+      ),
       lastEventAt: typeof parsed.lastEventAt === 'string' ? parsed.lastEventAt : null,
       lastError: typeof parsed.lastError === 'string' ? parsed.lastError : '',
       widgetVisitedAt: typeof parsed.widgetVisitedAt === 'string' ? parsed.widgetVisitedAt : null,
@@ -141,8 +209,14 @@ function loadStore(widgetId: string, env: string = APP_ENV): OutboxStoreFile {
 function saveStore(store: OutboxStoreFile, env: string = APP_ENV): void {
   if (typeof window === 'undefined') return;
   try {
+    const monotonicConfirmed = persistMaxLastConfirmedAt(
+      store.widgetId,
+      store.lastSuccessPushAt,
+      env
+    );
     const trimmed: OutboxStoreFile = {
       ...store,
+      lastSuccessPushAt: monotonicConfirmed,
       events: store.events.slice(-MAX_OUTBOX_ITEMS),
     };
     window.localStorage.setItem(getStoreKey(store.widgetId, env), JSON.stringify(trimmed));
@@ -176,7 +250,10 @@ export function getXadikSyncStatusSnapshot(
     retryingCount,
     failedCount,
     syncedCount,
-    lastSuccessPushAt: store.lastSuccessPushAt,
+    lastSuccessPushAt: maxIsoTimestamp(
+      store.lastSuccessPushAt,
+      readPersistedLastConfirmedAt(widgetId, env)
+    ),
     lastEventAt: store.lastEventAt,
     lastError: store.lastError,
     widgetVisitedAt: store.widgetVisitedAt,
@@ -258,7 +335,7 @@ export function enqueueXadikSyncEvent(
   store.events.push(event);
   store.lastEventAt = nowIso;
   if (status === 'synced') {
-    store.lastSuccessPushAt = nowIso;
+    store.lastSuccessPushAt = maxIsoTimestamp(store.lastSuccessPushAt, nowIso);
     store.lastError = '';
   } else if (input.initialError) {
     store.lastError = input.initialError;
@@ -307,7 +384,7 @@ export function reconcileXadikSyncEventResult(
       syncedAt: nowIso,
     };
     store.events[idx] = updated;
-    store.lastSuccessPushAt = nowIso;
+    store.lastSuccessPushAt = maxIsoTimestamp(store.lastSuccessPushAt, nowIso);
     store.lastError = '';
     saveStore(store, env);
     return updated;

@@ -315,7 +315,7 @@ export async function fetchChatBotConversations(params: {
   limit?: number;
   search?: string;
   outcome?: string;
-  filter?: 'all' | 'unread' | 'human_needed' | 'ai_active';
+  filter?: 'all' | 'unread' | 'human' | 'human_needed' | 'ai_active';
   botId?: string;
   includeTest?: boolean;
   onlyTest?: boolean;
@@ -343,10 +343,11 @@ export async function fetchChatBotConversations(params: {
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
       const serverItems = Array.isArray(serverData.items) ? serverData.items : [];
+      const merged = mergeConversationsWithUnified(serverItems, params);
       if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
-        cacheInboxSnapshot(serverItems);
+        cacheInboxSnapshot(merged.items);
       }
-      return mergeConversationsWithUnified(serverItems, params);
+      return merged;
     }
   } catch {
     // Fall back to unified storefront conversations
@@ -385,7 +386,8 @@ export async function sendStaffHumanReply(
         method: 'POST',
         headers,
         body: JSON.stringify({ text, imageUrl: options?.imageUrl }),
-      }
+      },
+      5_000
     );
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => ({}));
@@ -487,7 +489,8 @@ export async function releaseConversationToBot(
       {
         method: 'POST',
         headers,
-      }
+      },
+      5_000
     );
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => ({}));

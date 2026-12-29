@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { chatBotStore, ChatBotServerStore } from '../db/chatBotStore.ts';
 import {
   buildGuardrailRefusalReply,
@@ -103,7 +103,7 @@ async function callAiBrainProvider(params: {
       },
     });
     const modelCandidates = Array.from(
-      new Set([brain.model || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+      new Set([brain.model || 'gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite'])
     );
     const contents = [
       ...messages.slice(-8).map((m) => ({
@@ -115,21 +115,47 @@ async function callAiBrainProvider(params: {
 
     let lastErr = '';
     for (const modelName of modelCandidates) {
+      const controller = new AbortController();
+      const timeoutMs = modelName === 'gemini-4-hydrogen' ? 25000 : 12000;
+      let timerId: ReturnType<typeof setTimeout> | undefined;
       try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents,
-          config: {
-            systemInstruction,
-            temperature: 0.3,
-          },
+        const isGemini4Family = modelName.startsWith('gemini-4-') || modelName === 'gemini-helium';
+        const supportsMinimalThinking = modelName === 'gemini-helium' || modelName === 'gemini-3.5-flash-lite';
+        const thinkingLevel = supportsMinimalThinking ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+
+        const config: Record<string, any> = {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel },
+          maxOutputTokens: 700,
+          abortSignal: controller.signal,
+        };
+        if (!isGemini4Family) {
+          config.temperature = 0.3;
+        }
+
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timerId = setTimeout(() => {
+            controller.abort();
+            reject(new Error(`Timeout after ${timeoutMs}ms`));
+          }, timeoutMs);
         });
+
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model: modelName,
+            contents,
+            config,
+          }),
+          timeoutPromise,
+        ]);
         const text = (response.text || '').trim();
         if (text) {
           return { ok: true, text, modelUsed: modelName };
         }
       } catch (err: any) {
         lastErr = err?.message || String(err);
+      } finally {
+        if (timerId !== undefined) clearTimeout(timerId);
       }
     }
     return { ok: false, error: lastErr || 'Gemini রেসপন্স পাওয়া যায়নি' };
@@ -218,11 +244,27 @@ export async function runLiveBrainConnectionTest(
           },
         },
       });
-      const response = await ai.models.generateContent({
-        model: brain.model || 'gemini-4-hydrogen',
-        contents: 'Reply with OK only.',
-      });
-      const txt = (response.text || '').trim();
+      const targetModel = brain.model || 'gemini-4-hydrogen';
+      const supportsMinimalThinking = targetModel === 'gemini-helium' || targetModel === 'gemini-3.5-flash-lite';
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      let response: any;
+      try {
+        response = await ai.models.generateContent({
+          model: targetModel,
+          contents: 'Reply with OK only.',
+          config: {
+            thinkingConfig: {
+              thinkingLevel: supportsMinimalThinking ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+            },
+            maxOutputTokens: 24,
+            abortSignal: controller.signal,
+          },
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+      const txt = (response?.text || '').trim();
       if (!txt) {
         return {
           ok: false,
@@ -1408,21 +1450,30 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         const resp = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': activeKey },
+          signal: AbortSignal.timeout(15000),
           body: JSON.stringify({
             ...(params.systemPrompt
               ? { systemInstruction: { parts: [{ text: params.systemPrompt }] } }
               : {}),
             contents: [{ role: 'user', parts: [{ text: params.promptText || 'Reply with OK' }] }],
-            generationConfig: { maxOutputTokens: params.maxTokens || 256 },
+            generationConfig: {
+              maxOutputTokens: params.maxTokens || 256,
+              thinkingConfig: {
+                thinkingLevel:
+                  modelName === 'gemini-helium' || modelName === 'gemini-3.5-flash-lite'
+                    ? 'MINIMAL'
+                    : 'LOW',
+              },
+            },
           }),
         });
         const data: any = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           const msg =
             resp.status === 429
-              ? 'Gemini rate limit reached (HTTP 429). Wait a moment or try gemini-4-helium.'
+              ? 'Gemini rate limit reached (HTTP 429). Wait a moment or try gemini-helium.'
               : resp.status === 404
-                ? `Gemini model "${modelName}" is unavailable (HTTP 404). Choose gemini-4-hydrogen or gemini-4-helium.`
+                ? `Gemini model "${modelName}" is unavailable (HTTP 404). Choose gemini-4-hydrogen or gemini-helium.`
                 : data?.error?.message || `HTTP ${resp.status} from Gemini API`;
           return {
             ok: false,
@@ -1454,21 +1505,30 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         const resp = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': params.apiKey },
+          signal: AbortSignal.timeout(15000),
           body: JSON.stringify({
             ...(params.systemPrompt
               ? { systemInstruction: { parts: [{ text: params.systemPrompt }] } }
               : {}),
             contents: [{ role: 'user', parts: [{ text: params.promptText || 'Reply with OK' }] }],
-            generationConfig: { maxOutputTokens: params.maxTokens || 256 },
+            generationConfig: {
+              maxOutputTokens: params.maxTokens || 256,
+              thinkingConfig: {
+                thinkingLevel:
+                  modelName === 'gemini-helium' || modelName === 'gemini-3.5-flash-lite'
+                    ? 'MINIMAL'
+                    : 'LOW',
+              },
+            },
           }),
         });
         const data: any = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           const msg =
             resp.status === 429
-              ? 'Gemini rate limit reached (HTTP 429). Wait a moment or try gemini-4-helium.'
+              ? 'Gemini rate limit reached (HTTP 429). Wait a moment or try gemini-helium.'
               : resp.status === 404
-                ? `Gemini model "${modelName}" is unavailable (HTTP 404). Choose gemini-4-hydrogen or gemini-4-helium.`
+                ? `Gemini model "${modelName}" is unavailable (HTTP 404). Choose gemini-4-hydrogen or gemini-helium.`
                 : data?.error?.message || `HTTP ${resp.status}`;
           return { ok: false, message: msg, latencyMs: Date.now() - start, engineLabel };
         }

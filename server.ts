@@ -6347,8 +6347,8 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
         },
       });
       const candidateModels = mode === "deep"
-        ? ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]
-        : ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+        ? ["gemini-4-hydrogen", "gemini-helium", "gemini-3.5-flash-lite"]
+        : ["gemini-4-hydrogen", "gemini-helium", "gemini-3.5-flash-lite"];
 
       const detailedProductIds = new Set<string>(
         [
@@ -6357,15 +6357,22 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
         ].filter(Boolean).map(String)
       );
 
-      const productsBrief = cleanCatalog.map((p: any) => {
+      // Prioritize matched/featured products and cap prompt catalog size so Gemini responds quickly
+      const prioritizedCatalog = [
+        ...cleanCatalog.filter((p: any) => detailedProductIds.has(String(p.id))),
+        ...cleanCatalog.filter((p: any) => !detailedProductIds.has(String(p.id)) && p.isFeatured),
+        ...cleanCatalog.filter((p: any) => !detailedProductIds.has(String(p.id)) && !p.isFeatured),
+      ].slice(0, 40);
+
+      const productsBrief = prioritizedCatalog.map((p: any) => {
         const colList = (p.colors || []).map((c: any) => (typeof c === 'string' ? c : c.name || '')).filter(Boolean).join(', ');
         const szList = (p.sizes || []).map((s: any) => (typeof s === 'string' ? s : s.name || '')).filter(Boolean).join(', ');
         const varStocksList = Array.isArray(p.variants) && p.variants.length > 0
           ? p.variants.map((v: any) => `${v.name || v.id}:${Math.max(0, Number(v.stock ?? 0))}`).join(', ')
           : '';
         const hasVar = Boolean(colList || szList || varStocksList);
-        const includeDesc = detailedProductIds.has(String(p.id)) || cleanCatalog.length <= 12;
-        const originalDesc = includeDesc ? (p.description || p.longDescription || '').trim().slice(0, 300) : '';
+        const includeDesc = detailedProductIds.has(String(p.id)) || prioritizedCatalog.length <= 12;
+        const originalDesc = includeDesc ? (p.description || p.longDescription || '').trim().slice(0, 260) : '';
         const favs = p.favoritesCount || 0;
         const carts = p.addToCartCount || 0;
         const buys = p.buyNowCount || 0;
@@ -6374,7 +6381,10 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
         return `- [ID: ${p.id}] ${p.name}${p.banglaName ? ` (${p.banglaName})` : ''}: ${hasVar ? `Base Price ৳${p.price}` : `৳${p.price}`}${p.originalPrice > p.price ? ` (Old: ৳${p.originalPrice})` : ''} | Cat: ${p.category} | Total Stock: ${p.stock}${varStocksList ? ` | Variants: [${varStocksList}]` : ''}${popMetrics}${colList ? ` | Colors: [${colList}]` : ''}${szList ? ` | Sizes: [${szList}]` : ''}${originalDesc ? ` | Original Description: "${originalDesc}"` : ''}`;
       }).join("\n");
 
-      const recentOrdersBrief = allStoreOrders.slice(0, 20).map((o: any) =>
+      const relevantOrdersForPrompt = (isOrderStatusQuery || extractedOrderId || extractedPhone)
+        ? allStoreOrders.slice(0, 10)
+        : allStoreOrders.slice(0, 5);
+      const recentOrdersBrief = relevantOrdersForPrompt.map((o: any) =>
         `- Order #${o.id} | Status: ${o.status || o.orderStatus || 'Pending'} | Customer: ${o.customerName} (${o.customerMobile}) | Total: ৳${o.totalAmount || o.total} | Area: ${o.division || 'Dhaka'}`
       ).join("\n");
 
@@ -6561,13 +6571,20 @@ DELIVERY & PRICING:
       let rawReply = "";
       let successfulModel = "";
 
-      // Timeout helper with cleanup to prevent leaked timers and premature aborts
-      const runWithTimeout = <T>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
+      // Timeout helper with AbortController cleanup to prevent leaked timers and hung sockets
+      const runWithTimeout = <T>(
+        fn: (abortSignal: AbortSignal) => Promise<T>,
+        timeoutMs: number
+      ): Promise<T> => {
+        const controller = new AbortController();
         let timerId: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<T>((_, reject) => {
-          timerId = setTimeout(() => reject(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
+          timerId = setTimeout(() => {
+            controller.abort();
+            reject(new Error(`Timeout after ${timeoutMs}ms`));
+          }, timeoutMs);
         });
-        return Promise.race([promise, timeoutPromise]).finally(() => {
+        return Promise.race([fn(controller.signal), timeoutPromise]).finally(() => {
           if (timerId !== undefined) clearTimeout(timerId);
         });
       };
@@ -6577,44 +6594,60 @@ DELIVERY & PRICING:
         { role: 'user', parts: [{ text: userText }] },
       ];
 
+      const attemptErrors: string[] = [];
       for (const modelToTry of candidateModels) {
         try {
-          const isGemini4 = modelToTry.startsWith("gemini-4-");
-          const thinkingLevel = isGemini4
-            ? (mode === "deep" ? ThinkingLevel.HIGH : ThinkingLevel.LOW)
-            : ThinkingLevel.MINIMAL;
+          const isGemini4Family = modelToTry.startsWith("gemini-4-") || modelToTry === "gemini-helium";
+          const supportsMinimalThinking = modelToTry === "gemini-helium" || modelToTry === "gemini-3.5-flash-lite";
+          const thinkingLevel = mode === "deep" && !supportsMinimalThinking
+            ? ThinkingLevel.HIGH
+            : supportsMinimalThinking
+              ? ThinkingLevel.MINIMAL
+              : ThinkingLevel.LOW;
 
-          const modelConfig: Record<string, any> = {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel },
-          };
-          if (!isGemini4) {
-            modelConfig.temperature = 0.6;
-          }
-
-          const timeoutMs = mode === "deep" ? 25000 : 15000;
+          const timeoutMs =
+            modelToTry === "gemini-4-hydrogen"
+              ? (mode === "deep" ? 35000 : 25000)
+              : 12000;
 
           const response = await runWithTimeout(
-            ai.models.generateContent({
-              model: modelToTry,
-              contents: fullContents,
-              config: modelConfig,
-            }),
+            (abortSignal) => {
+              const modelConfig: Record<string, any> = {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel },
+                maxOutputTokens: mode === "deep" ? 1400 : 750,
+                abortSignal,
+              };
+              if (!isGemini4Family) {
+                modelConfig.temperature = 0.6;
+              }
+              return ai.models.generateContent({
+                model: modelToTry,
+                contents: fullContents,
+                config: modelConfig,
+              });
+            },
             timeoutMs
           );
 
           if (response?.text && response.text.trim().length > 0) {
             rawReply = response.text;
             successfulModel = modelToTry;
+            if (attemptErrors.length > 0) {
+              console.info(`Gemini chat recovered with fallback model ${modelToTry} after: ${attemptErrors.join(' | ')}`);
+            }
             break;
           }
         } catch (modelErr: any) {
-          console.warn(`Gemini model ${modelToTry} attempt failed or timed out:`, modelErr?.message || modelErr);
+          attemptErrors.push(`${modelToTry}: ${modelErr?.message || modelErr}`);
           // Continue to next candidate model
         }
       }
 
       if (!rawReply) {
+        if (attemptErrors.length > 0) {
+          console.info(`Gemini chat using local intelligent fallback (${attemptErrors.join(' | ')})`);
+        }
         // All remote models were unavailable (503 / network spike) - fallback to smart local assistant
         const localResult = generateIntelligentLocalReply();
         return res.json({

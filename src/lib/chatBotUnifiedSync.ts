@@ -92,7 +92,22 @@ export function mergeDuplicateCustomerThreads(
     if (group.length === 1) {
       const only = group[0];
       const canonicalPhone = getConvCanonicalPhone(only);
-      const messages = dedupeConversationMessages(only.messages || []).sort(
+      const normalizedSingleMsgs = (only.messages || []).filter(Boolean).map((m) => {
+        const anyM = m as ChatBotMessage & { eventType?: string };
+        const isMerchantHuman =
+          anyM.eventType === 'human_reply' ||
+          anyM.eventType === 'merchant_reply' ||
+          m.sourceBot === 'xadik_human' ||
+          String(m.sourceBotLabel || '').includes('মানুষ · XADIK');
+        if (!isMerchantHuman) return m;
+        return {
+          ...m,
+          sender: 'staff' as const,
+          sourceBot: 'xadik_human',
+          sourceBotLabel: 'মানুষ · XADIK',
+        };
+      });
+      const messages = dedupeConversationMessages(normalizedSingleMsgs).sort(
         (a, b) => (Date.parse(a.timestamp || '') || 0) - (Date.parse(b.timestamp || '') || 0)
       );
       const srcSet = new Set<string>();
@@ -112,12 +127,17 @@ export function mergeDuplicateCustomerThreads(
       continue;
     }
 
-    // Sort threads oldest -> newest so latest state wins where appropriate
-    const sorted = [...group].sort(
-      (a, b) =>
+    // Sort threads oldest -> newest with deterministic tie-breakers so reload order never flips state
+    const sorted = [...group].sort((a, b) => {
+      const diff =
         (Date.parse(a.updatedAt || a.createdAt || '') || 0) -
-        (Date.parse(b.updatedAt || b.createdAt || '') || 0)
-    );
+        (Date.parse(b.updatedAt || b.createdAt || '') || 0);
+      if (diff !== 0) return diff;
+      const aLocal = String(a.id || '').startsWith('sf-conv-') ? 0 : 1;
+      const bLocal = String(b.id || '').startsWith('sf-conv-') ? 0 : 1;
+      if (aLocal !== bLocal) return aLocal - bLocal;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
     const newest = sorted[sorted.length - 1];
     // Prefer newest non-sf-conv-* server thread ID so backend API calls target a real server conversation
     const serverThreads = sorted.filter((c) => !String(c.id || '').startsWith('sf-conv-'));
@@ -135,6 +155,8 @@ export function mergeDuplicateCustomerThreads(
     let anyOrdered = false;
     let orderId: string | undefined;
     let mergedSessionMemory: ChatBotConversation['sessionMemory'] = {};
+    let latestTakeover = false;
+    let latestHumanRequested = false;
     let latestHumanReqAt = '';
     let visitorIp = primary.visitorIp || 'browser';
 
@@ -165,10 +187,29 @@ export function mergeDuplicateCustomerThreads(
         anyOrdered = true;
         if (c.orderId) orderId = c.orderId;
       }
-      if (c.humanRequested && !c.humanTakeover) {
-        const reqAt = c.humanRequestedAt || c.updatedAt || c.createdAt || '';
-        if (!latestHumanReqAt || Date.parse(reqAt) >= Date.parse(latestHumanReqAt)) {
-          latestHumanReqAt = reqAt;
+      // Track humanTakeover & humanRequested strictly in chronological order so stale threads never flip Human 0->1
+      if (c.humanTakeover === true) {
+        latestTakeover = true;
+        latestHumanRequested = false;
+        latestHumanReqAt = '';
+      } else if (c.humanTakeover === false) {
+        latestTakeover = false;
+      }
+      if (!latestTakeover) {
+        if (c.humanRequested === true) {
+          latestHumanRequested = true;
+          latestHumanReqAt = c.humanRequestedAt || c.updatedAt || c.createdAt || latestHumanReqAt;
+        } else if (c.humanRequested === false) {
+          latestHumanRequested = false;
+          latestHumanReqAt = '';
+        } else if (c.outcome !== 'agent_handoff') {
+          // A newer normal inquiry/order thread without explicit handoff clears an older stale request
+          const reqMs = Date.parse(latestHumanReqAt || '') || 0;
+          const cMs = Date.parse(c.updatedAt || c.createdAt || '') || 0;
+          if (reqMs && cMs > reqMs) {
+            latestHumanRequested = false;
+            latestHumanReqAt = '';
+          }
         }
       }
       if (c.visitorIp && c.visitorIp !== 'unknown' && c.visitorIp !== 'browser') {
@@ -179,21 +220,31 @@ export function mergeDuplicateCustomerThreads(
       }
       for (const m of c.messages || []) {
         if (!m) continue;
+        const anyM = m as ChatBotMessage & { eventType?: string };
+        const isMerchantHuman =
+          anyM.eventType === 'human_reply' ||
+          anyM.eventType === 'merchant_reply' ||
+          m.sourceBot === 'xadik_human' ||
+          String(m.sourceBotLabel || '').includes('মানুষ · XADIK');
+        const effectiveSender = isMerchantHuman ? ('staff' as const) : m.sender;
         // Preserve each message's exact sourceBot/sourceBotLabel from its original thread
-        const msgSourceBot =
-          m.sender === 'staff'
+        const msgSourceBot = isMerchantHuman
+          ? 'xadik_human'
+          : effectiveSender === 'staff'
             ? 'human'
-            : m.sender === 'customer'
+            : effectiveSender === 'customer'
               ? 'customer'
               : m.sourceBot || c.sourceBot || c.botId;
-        const msgSourceLabel =
-          m.sender === 'staff'
+        const msgSourceLabel = isMerchantHuman
+          ? 'মানুষ · XADIK'
+          : effectiveSender === 'staff'
             ? m.sourceBotLabel || 'Human'
-            : m.sender === 'customer'
+            : effectiveSender === 'customer'
               ? m.sourceBotLabel || 'Customer'
               : m.sourceBotLabel || c.sourceBotLabel;
         allMsgs.push({
           ...m,
+          sender: effectiveSender,
           sourceBot: msgSourceBot,
           sourceBotLabel: msgSourceLabel,
         });
@@ -219,9 +270,15 @@ export function mergeDuplicateCustomerThreads(
     }
 
     const canonicalPhone = getConvCanonicalPhone(newest) || key.replace(/^phone:/, '');
-    const latestTakeover = Boolean(newest.humanTakeover);
-    const humanRequested = !latestTakeover && Boolean(latestHumanReqAt);
+    const humanRequested = !latestTakeover && latestHumanRequested;
     const lastNonCustomerMsg = [...mergedMessages].reverse().find((m) => m.sender !== 'customer');
+    const resolvedOutcome = anyOrdered
+      ? 'ordered'
+      : humanRequested
+        ? 'agent_handoff'
+        : newest.outcome === 'agent_handoff' && !humanRequested
+          ? 'inquiry'
+          : newest.outcome || primary.outcome || 'inquiry';
 
     out.push({
       ...primary,
@@ -240,7 +297,7 @@ export function mergeDuplicateCustomerThreads(
         lastNonCustomerMsg && lastNonCustomerMsg.sender === 'bot'
           ? lastNonCustomerMsg.sourceBotLabel || newest.sourceBotLabel || primary.sourceBotLabel
           : newest.sourceBotLabel || primary.sourceBotLabel,
-      outcome: anyOrdered ? 'ordered' : humanRequested ? 'agent_handoff' : newest.outcome || primary.outcome || 'inquiry',
+      outcome: resolvedOutcome,
       orderId: orderId || primary.orderId,
       humanTakeover: latestTakeover,
       takenOverBy: latestTakeover ? newest.takenOverBy || primary.takenOverBy : undefined,
@@ -264,11 +321,13 @@ export function mergeDuplicateCustomerThreads(
     });
   }
 
-  return out.sort(
-    (a, b) =>
+  return out.sort((a, b) => {
+    const diff =
       (Date.parse(b.updatedAt || b.createdAt || '') || 0) -
-      (Date.parse(a.updatedAt || a.createdAt || '') || 0)
-  );
+      (Date.parse(a.updatedAt || a.createdAt || '') || 0);
+    if (diff !== 0) return diff;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
 }
 
 export function mergeDuplicateCustomerMemories(
@@ -346,9 +405,10 @@ const CHATBOT_RUNTIME_DOC_ID = 'chatBotRuntime';
 export function cacheInboxSnapshot(items: ChatBotConversation[]): void {
   if (typeof window === 'undefined' || !Array.isArray(items)) return;
   try {
+    const merged = mergeDuplicateCustomerThreads(items);
     localStorage.setItem(
       CHATBOT_INBOX_CACHE_STORAGE_KEY,
-      JSON.stringify({ updatedAt: new Date().toISOString(), items: items.slice(0, 120) })
+      JSON.stringify({ updatedAt: new Date().toISOString(), items: merged.slice(0, 120) })
     );
   } catch {
     // Ignore storage quota errors
@@ -362,7 +422,19 @@ export function readCachedInboxSnapshot(): ChatBotConversation[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
-    return list.filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string');
+    const valid = list.filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string');
+    const merged = mergeDuplicateCustomerThreads(valid);
+    if (merged.length < valid.length) {
+      try {
+        localStorage.setItem(
+          CHATBOT_INBOX_CACHE_STORAGE_KEY,
+          JSON.stringify({ updatedAt: new Date().toISOString(), items: merged.slice(0, 120) })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    return merged;
   } catch {
     return [];
   }
@@ -558,38 +630,87 @@ export function addUnifiedStaffReply(
   convId: string,
   text: string,
   staffName = 'Staff',
-  imageUrl?: string
+  imageUrl?: string,
+  options?: {
+    messageId?: string;
+    sourceBot?: string;
+    sourceBotLabel?: string;
+    eventType?: 'human_reply' | 'merchant_reply';
+    timestamp?: string;
+  }
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex((c) => c.id === convId);
+  const idx = list.findIndex(
+    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
+  );
   if (idx < 0) return null;
-  const nowIso = new Date().toISOString();
+  const nowIso =
+    options?.timestamp && !Number.isNaN(Date.parse(options.timestamp))
+      ? options.timestamp
+      : new Date().toISOString();
   const prev = list[idx];
+  const isMerchantXadik =
+    options?.eventType === 'human_reply' ||
+    options?.eventType === 'merchant_reply' ||
+    options?.sourceBot === 'xadik_human' ||
+    String(options?.sourceBotLabel || '').includes('মানুষ · XADIK');
+  const nextMsg: ChatBotMessage = {
+    id: options?.messageId || `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    externalMessageId: options?.messageId || undefined,
+    sender: 'staff' as const,
+    sourceBot: isMerchantXadik ? 'xadik_human' : options?.sourceBot || 'human',
+    sourceBotLabel: isMerchantXadik ? 'মানুষ · XADIK' : options?.sourceBotLabel || 'Human',
+    text: text.trim(),
+    staffName: isMerchantXadik ? staffName || 'XADIK' : staffName,
+    imageUrl: imageUrl || undefined,
+    readStatus: 'read' as const,
+    timestamp: nowIso,
+  };
+  const mergedMessages = dedupeConversationMessages([...(prev.messages || []), nextMsg]).slice(-80);
   const updated: ChatBotConversation = {
     ...prev,
     humanTakeover: true,
     humanRequested: false,
     unreadCount: 0,
-    takenOverBy: staffName,
+    takenOverBy: isMerchantXadik ? staffName || 'XADIK' : staffName,
     takenOverAt: prev.takenOverAt || nowIso,
-    messages: [
-      ...(prev.messages || []),
-      {
-        id: `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        sender: 'staff' as const,
-        sourceBot: 'human',
-        sourceBotLabel: 'Human',
-        text: text.trim(),
-        staffName,
-        imageUrl: imageUrl || undefined,
-        readStatus: 'read' as const,
-        timestamp: nowIso,
-      },
-    ].slice(-80),
+    messages: mergedMessages,
     updatedAt: nowIso,
   };
   saveUnifiedBotConversations(list.map((c, i) => (i === idx ? updated : c)));
   return updated;
+}
+
+export function recordUnifiedMerchantReply(params: {
+  conversationId?: string;
+  customerPhone?: string;
+  text: string;
+  eventId?: string;
+  eventType?: 'human_reply' | 'merchant_reply';
+  staffName?: string;
+  timestamp?: string;
+}): ChatBotConversation | null {
+  const cleanText = String(params.text || '').trim();
+  if (!cleanText) return null;
+  const list = loadUnifiedBotConversations();
+  const canon = canonicalizeBdPhone(params.customerPhone);
+  const target =
+    (params.conversationId
+      ? list.find(
+          (c) =>
+            c.id === params.conversationId ||
+            (Array.isArray(c.mergedIds) && c.mergedIds.includes(params.conversationId!))
+        )
+      : undefined) ||
+    (canon ? list.find((c) => getConvCanonicalPhone(c) === canon) : undefined);
+  if (!target) return null;
+  return addUnifiedStaffReply(target.id, cleanText, params.staffName || 'XADIK', undefined, {
+    messageId: params.eventId || undefined,
+    sourceBot: 'xadik_human',
+    sourceBotLabel: 'মানুষ · XADIK',
+    eventType: params.eventType || 'merchant_reply',
+    timestamp: params.timestamp,
+  });
 }
 
 export function setUnifiedHumanTakeover(
@@ -598,7 +719,9 @@ export function setUnifiedHumanTakeover(
   staffName = 'Staff'
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex((c) => c.id === convId);
+  const idx = list.findIndex(
+    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
+  );
   if (idx < 0) return null;
   const nowIso = new Date().toISOString();
   const prev = list[idx];
@@ -617,7 +740,9 @@ export function setUnifiedHumanTakeover(
 
 export function markUnifiedConversationRead(convId: string): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex((c) => c.id === convId);
+  const idx = list.findIndex(
+    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
+  );
   if (idx < 0) return null;
   const prev = list[idx];
   if (!prev.unreadCount) return prev;
@@ -628,7 +753,9 @@ export function markUnifiedConversationRead(convId: string): ChatBotConversation
 
 export function flagUnifiedHumanRequest(convId: string): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const idx = list.findIndex((c) => c.id === convId);
+  const idx = list.findIndex(
+    (c) => c.id === convId || (Array.isArray(c.mergedIds) && c.mergedIds.includes(convId))
+  );
   if (idx < 0) return null;
   const nowIso = new Date().toISOString();
   const prev = list[idx];
@@ -816,6 +943,10 @@ export function isConversationHumanNeeded(c: ChatBotConversation): boolean {
   );
 }
 
+export function isConversationHumanActiveOrNeeded(c: ChatBotConversation): boolean {
+  return Boolean(c.humanTakeover) || isConversationHumanNeeded(c);
+}
+
 export function computeInboxFilterCounts(convs: ChatBotConversation[]): ChatInboxFilterCounts {
   const humanTakeoverCount = convs.filter((c) => Boolean(c.humanTakeover)).length;
   return {
@@ -839,6 +970,8 @@ export function filterAndSearchConversations(
   let list = convs;
   if (params.filter === 'unread') {
     list = list.filter((c) => (c.unreadCount || 0) > 0);
+  } else if (params.filter === 'human') {
+    list = list.filter(isConversationHumanActiveOrNeeded);
   } else if (params.filter === 'human_needed') {
     list = list.filter(isConversationHumanNeeded);
   } else if (params.filter === 'ai_active') {
@@ -901,6 +1034,10 @@ function mergeMessagesPreservingFullText(
         ...pm,
         ...nm,
         text: keepPrevText ? prevText : nextText,
+        timestamp:
+          nm.timestamp && !Number.isNaN(Date.parse(nm.timestamp))
+            ? nm.timestamp
+            : pm.timestamp || nm.timestamp,
         sourceBot: nm.sourceBot || pm.sourceBot,
         sourceBotLabel: nm.sourceBotLabel || pm.sourceBotLabel,
       };
@@ -984,33 +1121,49 @@ export function mergeConversationsWithUnified(
     }
   }
 
-  // Collapse stale local sf-conv-* duplicates when a matching server conv-* exists with same customer message
+  // Only collapse a local sf-conv-* into a matching server thread when:
+  // - Its ID is explicitly listed in sc.mergedIds, OR
+  // - Both threads are anonymous (!canonicalPhone) and match exact sessionId OR exact first customer text within 60s.
+  // Never let a known-phone customer thread swallow an anonymous visitor thread!
   const serverValues = Array.from(map.values()).filter((c) => !String(c.id || '').startsWith('sf-conv-'));
   const normTxt = (s?: string) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const baseMergedRaw = Array.from(map.values()).filter((c) => {
     if (!String(c.id || '').startsWith('sf-conv-') || serverValues.length === 0) return true;
+    const cPhone = getConvCanonicalPhone(c);
+    const explicitlyMerged = serverValues.some(
+      (sc) => Array.isArray(sc.mergedIds) && sc.mergedIds.includes(c.id)
+    );
+    if (explicitlyMerged) return false;
+    // Known-phone local threads are merged cleanly by mergeDuplicateCustomerThreads below
+    if (cPhone) return true;
     const cFirstCust = normTxt((c.messages || []).find((m) => m.sender === 'customer')?.text);
     const cMs = Date.parse(c.createdAt || c.updatedAt || '') || 0;
-    if (!cFirstCust) return true;
-    const matchedServer = serverValues.some((sc) => {
+    const matchedAnonServer = serverValues.some((sc) => {
+      if (getConvCanonicalPhone(sc)) return false;
+      if (c.sessionId && sc.sessionId && c.sessionId === sc.sessionId) return true;
+      if (!cFirstCust) return false;
       const scMs = Date.parse(sc.createdAt || sc.updatedAt || '') || 0;
-      if (cMs && scMs && Math.abs(cMs - scMs) > 120_000) return false;
-      return (sc.messages || []).some((m) => m.sender === 'customer' && normTxt(m.text).includes(cFirstCust));
+      if (!cMs || !scMs || Math.abs(cMs - scMs) > 60_000) return false;
+      return (sc.messages || []).some((m) => m.sender === 'customer' && normTxt(m.text) === cFirstCust);
     });
-    return !matchedServer;
+    return !matchedAnonServer;
   });
   let baseMerged = mergeDuplicateCustomerThreads(baseMergedRaw);
 
-  // Persist merged local copy when duplicates existed in localStorage (idempotent)
-  if (typeof window !== 'undefined' && unified.length > 0 && baseMerged.length < unified.length) {
-    try {
-      const nextLocal = mergeDuplicateCustomerThreads([
-        ...unified,
-        ...(serverItems || []),
-      ]).slice(0, 150);
-      localStorage.setItem(CHATBOT_CONVS_STORAGE_KEY, JSON.stringify(nextLocal));
-    } catch {
-      // Ignore storage quota errors
+  // Persist merged local copy whenever duplicates were collapsed or server returned merged threads
+  // (Always preserves local-only anonymous visitor threads via mergeDuplicateCustomerThreads!)
+  if (typeof window !== 'undefined') {
+    const serverHadDups = Array.isArray(serverItems) && mergeDuplicateCustomerThreads(serverItems).length < serverItems.length;
+    if (baseMerged.length < unified.length || serverHadDups) {
+      try {
+        const nextLocal = mergeDuplicateCustomerThreads([
+          ...unified,
+          ...(serverItems || []),
+        ]).slice(0, 150);
+        localStorage.setItem(CHATBOT_CONVS_STORAGE_KEY, JSON.stringify(nextLocal));
+      } catch {
+        // Ignore storage quota errors
+      }
     }
   }
 

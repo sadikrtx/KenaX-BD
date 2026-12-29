@@ -45,6 +45,7 @@ import {
   recordStorefrontChatExchange,
 } from '../lib/chatBotUnifiedSync';
 import { canonicalizeBdPhone } from '../utils/phoneUtils';
+import { formatDhakaTime } from '../utils/formatters';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
 import {
@@ -522,20 +523,25 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const [serverConversationId, setServerConversationIdState] = useState<string | undefined>(() => {
     if (typeof window === 'undefined') return undefined;
     try {
-      const saved = window.sessionStorage.getItem('kenax_chat_session_conv_id_v1');
-      return saved && saved.trim() ? saved.trim() : undefined;
-    } catch {
-      return undefined;
-    }
+      const saved =
+        window.sessionStorage.getItem('kenax_chat_session_conv_id_v1') ||
+        window.localStorage.getItem('kenax_chat_session_conv_id_v1');
+      if (saved && saved.trim()) return saved.trim();
+    } catch {}
+    return undefined;
   });
+  const [isHumanTakeoverActive, setIsHumanTakeoverActive] = useState(false);
   const setServerConversationId = (nextId: string | undefined) => {
     setServerConversationIdState(nextId);
     if (typeof window === 'undefined') return;
     try {
       if (nextId && nextId.trim()) {
-        window.sessionStorage.setItem('kenax_chat_session_conv_id_v1', nextId.trim());
+        const clean = nextId.trim();
+        window.sessionStorage.setItem('kenax_chat_session_conv_id_v1', clean);
+        window.localStorage.setItem('kenax_chat_session_conv_id_v1', clean);
       } else {
         window.sessionStorage.removeItem('kenax_chat_session_conv_id_v1');
+        window.localStorage.removeItem('kenax_chat_session_conv_id_v1');
       }
     } catch {}
   };
@@ -571,36 +577,93 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     }));
   }, [siteSettings.aiBotActiveBrainId, botName]);
 
-  // Live sync staff takeover replies from Admin Inbox (local event + server poll)
-  useEffect(() => {
-    if (!serverConversationId) return;
+  // Resolve customer thread by session ID or canonical phone so reload restores full history incl. human/merchant replies
+  const widgetCustomerPhone =
+    currentCustomer?.mobile || currentCustomer?.phone || '';
 
-    const appendNewStaffMessages = (messages: any[]) => {
+  useEffect(() => {
+    const canon = canonicalizeBdPhone(widgetCustomerPhone);
+    if (!canon) return;
+    const match = getUnifiedConversationByPhone(canon);
+    if (match?.id && match.id !== serverConversationId) {
+      setServerConversationId(match.id);
+    }
+  }, [widgetCustomerPhone, serverConversationId]);
+
+  // Live sync FULL thread history (customer, bot, staff & XADIK merchant replies) from local unified store + server poll
+  useEffect(() => {
+    const resolvedId =
+      serverConversationId ||
+      (widgetCustomerPhone ? getUnifiedConversationByPhone(widgetCustomerPhone)?.id : undefined);
+    if (!resolvedId) return;
+
+    const mapThreadMsgToWidget = (m: any): ChatMessage | null => {
+      if (!m || !m.id) return null;
+      const isMerchantHuman =
+        m.eventType === 'human_reply' ||
+        m.eventType === 'merchant_reply' ||
+        m.sourceBot === 'xadik_human' ||
+        String(m.sourceBotLabel || '').includes('মানুষ · XADIK');
+      const isStaff = m.sender === 'staff' || isMerchantHuman;
+      const sender: ChatMessage['sender'] = isStaff
+        ? 'support'
+        : m.sender === 'customer'
+          ? 'customer'
+          : 'bot';
+      return {
+        id: m.id,
+        sender,
+        text: String(m.text || ''),
+        sourceBot: isMerchantHuman ? 'xadik_human' : isStaff ? 'human' : m.sourceBot,
+        sourceBotLabel: isMerchantHuman
+          ? 'মানুষ · XADIK'
+          : isStaff
+            ? m.staffName
+              ? `Human · ${m.staffName}`
+              : 'Human'
+            : m.sourceBotLabel,
+        staffName: m.staffName,
+        timestamp: formatDhakaTime(m.timestamp || Date.now()),
+        status: 'read',
+      };
+    };
+
+    const mergeThreadMessages = (messages: any[], isPoll = false) => {
       if (!Array.isArray(messages) || messages.length === 0) return;
-      const fresh: ChatMessage[] = [];
-      for (const m of messages) {
-        if (!m || m.sender !== 'staff' || !m.id) continue;
-        if (seenStaffMsgIdsRef.current.has(m.id)) continue;
-        seenStaffMsgIdsRef.current.add(m.id);
-        fresh.push({
-          id: m.id,
-          sender: 'support',
-          text: m.text || '',
-          sourceBot: 'human',
-          sourceBotLabel: m.staffName ? `Human · ${m.staffName}` : 'Human',
-          staffName: m.staffName,
-          timestamp: m.timestamp
-            ? new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          status: 'read',
-        });
+      const mapped = messages
+        .map(mapThreadMsgToWidget)
+        .filter((x): x is ChatMessage => Boolean(x && x.text.trim()));
+      if (mapped.length === 0) return;
+
+      let newlyAddedStaff = false;
+      for (const m of mapped) {
+        if (m.sender === 'support' && !seenStaffMsgIdsRef.current.has(m.id)) {
+          seenStaffMsgIdsRef.current.add(m.id);
+          newlyAddedStaff = true;
+        }
       }
-      if (fresh.length > 0) {
-        setAiMessages((prev) => {
-          const existingIds = new Set(prev.map((p) => p.id));
-          const unique = fresh.filter((f) => !existingIds.has(f.id));
-          return unique.length > 0 ? [...prev, ...unique] : prev;
+
+      setAiMessages((prev) => {
+        const hasOnlyWelcome =
+          prev.length === 1 && prev[0]?.id?.startsWith('welcome-');
+        if (hasOnlyWelcome) {
+          return mapped;
+        }
+        const existingIds = new Set(prev.map((p) => p.id));
+        const existingSigs = new Set(
+          prev.map((p) => `${p.sender}\u0000${String(p.text || '').normalize('NFC').replace(/\s+/g, ' ').trim()}`)
+        );
+        const uniqueNew = mapped.filter((m) => {
+          if (existingIds.has(m.id)) return false;
+          const sig = `${m.sender}\u0000${String(m.text || '').normalize('NFC').replace(/\s+/g, ' ').trim()}`;
+          if (existingSigs.has(sig)) return false;
+          return true;
         });
+        if (uniqueNew.length === 0) return prev;
+        return [...prev, ...uniqueNew];
+      });
+
+      if (newlyAddedStaff && isPoll) {
         if (activeChatModal === 'none' && widgetUnreadEnabled) {
           setHasUnread(true);
         }
@@ -609,8 +672,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     };
 
     const syncFromUnified = () => {
-      const conv = getUnifiedConversationById(serverConversationId);
-      if (conv?.messages) appendNewStaffMessages(conv.messages);
+      const conv =
+        getUnifiedConversationById(resolvedId) ||
+        (widgetCustomerPhone ? getUnifiedConversationByPhone(widgetCustomerPhone) : null);
+      if (conv) {
+        setIsHumanTakeoverActive(Boolean(conv.humanTakeover));
+        if (conv.messages?.length) mergeThreadMessages(conv.messages, true);
+      }
     };
 
     syncFromUnified();
@@ -625,13 +693,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     const pollServer = async () => {
       try {
         const res = await fetch(
-          buildBackendApiUrl(`/api/chatbot/conversation/${encodeURIComponent(serverConversationId)}/poll`),
+          buildBackendApiUrl(`/api/chatbot/conversation/${encodeURIComponent(resolvedId)}/poll`),
           { cache: 'no-store', headers: { Accept: 'application/json', ...getEnvApiHeaders() } }
         );
         if (!res.ok || !isJsonContentResponse(res)) return;
         const payload = await res.json();
+        if (typeof payload?.humanTakeover === 'boolean') {
+          setIsHumanTakeoverActive(payload.humanTakeover);
+        }
         if (payload?.found && Array.isArray(payload.messages)) {
-          appendNewStaffMessages(payload.messages);
+          mergeThreadMessages(payload.messages, true);
         }
       } catch {}
     };
@@ -640,7 +711,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     };
     if (activeChatModal === 'ai_bot') {
       void pollServer();
-      pollTimer = window.setInterval(pollServer, 5000);
+      pollTimer = window.setInterval(pollServer, 4000);
       window.addEventListener('focus', onFocusPoll);
     }
 
@@ -650,7 +721,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       window.removeEventListener('focus', onFocusPoll);
       if (pollTimer) window.clearInterval(pollTimer);
     };
-  }, [serverConversationId, activeChatModal, widgetUnreadEnabled, widgetSoundEnabled]);
+  }, [serverConversationId, widgetCustomerPhone, activeChatModal, widgetUnreadEnabled, widgetSoundEnabled]);
 
   // Delivery Charges & Free Delivery Threshold (always live from siteSettings — Shop Memory)
   const liveDeliverySettings = useMemo(() => getUnifiedDeliverySettings(siteSettings), [siteSettings]);
@@ -792,7 +863,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         sourceBot: effectiveProviderKey,
         sourceBotLabel: effectiveSourceLabel,
         text: initialWelcomeText,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: formatDhakaTime(),
         status: 'read',
       },
     ];
@@ -807,8 +878,23 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         ? `আসসালামু আলাইকুম স্যার! **${resolvedXadikBotName}**-তে আপনাকে স্বাগতম।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের কালেকশন দেখতে চান?`
         : customWelcome ||
           `আসসালামু আলাইকুম স্যার! **${siteSettings.siteName || 'KenaX BD'}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
-      if (prev[0].text === nextWelcomeText && prev[0].sourceBot === effectiveProviderKey) return prev;
-      return [{ ...prev[0], text: nextWelcomeText, sourceBot: effectiveProviderKey, sourceBotLabel: effectiveSourceLabel }];
+      const nowTime = formatDhakaTime();
+      if (
+        prev[0].text === nextWelcomeText &&
+        prev[0].sourceBot === effectiveProviderKey &&
+        prev[0].timestamp === nowTime
+      ) {
+        return prev;
+      }
+      return [
+        {
+          ...prev[0],
+          text: nextWelcomeText,
+          sourceBot: effectiveProviderKey,
+          sourceBotLabel: effectiveSourceLabel,
+          timestamp: nowTime,
+        },
+      ];
     });
   }, [isXadikActive, resolvedXadikBotName, botName, effectiveProviderKey, effectiveSourceLabel, siteSettings.siteName, siteSettings.aiAssistantSettings?.welcomeMessage]);
 
@@ -1226,7 +1312,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       id: `ai-u-sel-${Date.now()}`,
       sender: 'customer',
       text: `আমি "${pName}" কার্টে/অর্ডারে যোগ করতে চাই।`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      timestamp: formatDhakaTime(),
       status: 'sent',
     };
 
@@ -1244,7 +1330,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       id: `ai-b-sel-${Date.now()}`,
       sender: 'bot',
       text: `✨ চমৎকার পছন্দ! **${pName}** আপনার অর্ডার কার্টে যুক্ত করা হয়েছে (প্রোডাক্টের মূল্য: ৳${unitPrice.toLocaleString()})।${variationGuide}\n\nঅর্ডার কনফার্মেশন ফর্মটি নিচে শুরু থেকে খোলা হয়েছে — নাম, মোবাইল নম্বর ও ঠিকানা দিয়ে **'অর্ডার কনফার্ম করুন'** বাটনে চাপ দিন।`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      timestamp: formatDhakaTime(),
       quickReplies: [
         { label: '💵 Cash on Delivery', text: 'Cash on Delivery-তে নিতে চাই' },
         { label: '🚚 ডেলিভারি চার্জ অগ্রিম', text: 'শুধু ডেলিভারি চার্জ অগ্রিম দেব' },
@@ -1345,7 +1431,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           id: `ai-track-res-${Date.now()}`,
           sender: 'bot',
           text: `📦 **আপনার অর্ডার ট্র্যাকিং রিপোর্ট:**\n\n🔹 **অর্ডার আইডি:** #${ord.id}\n🔹 **গ্রাহকের নাম:** ${ord.customerName || ord.deliveryName || 'সম্মানিত গ্রাহক'}\n🔹 **মোবাইল নম্বর:** ${ord.customerMobile || ord.deliveryMobile}\n\n🟢 **অর্ডারের বর্তমান অবস্থা:** ${stDetails.badge}\n📝 **স্ট্যাটাস বিবরণ:** ${stDetails.description}\n\n📍 **ডেলিভারি ঠিকানা:** ${ord.deliveryAddress || ord.fullAddress || 'N/A'}\n💰 **মোট পরিশোধযোগ্য (বকেয়া):** ৳${Number(ord.dueAmount ?? (ord.totalAmount || ord.total || 0)).toLocaleString()}`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatDhakaTime(),
           trackedOrder: ord,
           suggestedProducts: [], // Strictly NO suggested products shown on order tracking
         };
@@ -1357,7 +1443,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           id: `ai-track-mismatch-${Date.now()}`,
           sender: 'bot',
           text: `❌ **অর্ডারের তথ্যে গরমিল রয়েছে!**\n\nআপনার এই নাম্বারে কোন অর্ডার নাই কিংবা এই অর্ডার আইডিতে ভুল। আপনি সঠিক নাম্বার কিংবা সঠিক অর্ডার আইডি দিয়ে পুনরায় চেষ্টা করুন।`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatDhakaTime(),
           isTrackForm: true, // Re-open tracking form card
           suggestedProducts: [], // Strictly NO products shown
         };
@@ -1368,7 +1454,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           id: `ai-track-notfound-${Date.now()}`,
           sender: 'bot',
           text: `❌ **কোনো অর্ডার পাওয়া যায়নি!**\n\nআপনার প্রদত্ত অর্ডার আইডি বা মোবাইল নম্বর দিয়ে কোনো অর্ডার রেকর্ড পাওয়া যায়নি। অনুগ্রহ করে সঠিক তথ্য দিয়ে পুনরায় চেষ্টা করুন:`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatDhakaTime(),
           isTrackForm: true,
           suggestedProducts: [],
         };
@@ -1432,7 +1518,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         id: `ai-u-${Date.now()}`,
         sender: 'customer',
         text: textToSend,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: formatDhakaTime(),
         status: 'sent',
       };
 
@@ -1440,7 +1526,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         id: `ai-track-form-${Date.now()}`,
         sender: 'bot',
         text: `🔍 **অর্ডার ট্র্যাকিং সিস্টেম**\n\nআপনার অর্ডারের সঠিক বর্তমান অবস্থা জানতে নিচে আপনার **অর্ডার আইডি** এবং **১১ ডিজিটের মোবাইল নম্বর** দিন:`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: formatDhakaTime(),
         isTrackForm: true,
         suggestedProducts: [], // CRITICAL: NO PRODUCTS OR CATEGORIES SHOWN AT THIS STAGE
       };
@@ -1493,7 +1579,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       id: userMsgId,
       sender: 'customer',
       text: textToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      timestamp: formatDhakaTime(),
       status: 'sent',
     };
 
@@ -1501,13 +1587,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     setAiInput('');
     setIsAiThinking(true);
 
-    // If staff has taken over this conversation, pause AI auto-reply and forward message to Inbox
-    const activeUnifiedConv = serverConversationId
-      ? getUnifiedConversationById(serverConversationId)
-      : null;
-    if (activeUnifiedConv?.humanTakeover) {
+    // If staff/merchant has taken over this conversation, pause AI auto-reply and forward message to Inbox
+    const rawCheckPhone = currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || '';
+    const activeUnifiedConv =
+      (serverConversationId ? getUnifiedConversationById(serverConversationId) : null) ||
+      (rawCheckPhone ? getUnifiedConversationByPhone(rawCheckPhone) : null);
+    if (isHumanTakeoverActive || activeUnifiedConv?.humanTakeover) {
+      const targetId = activeUnifiedConv?.id || serverConversationId;
       const savedId = recordStorefrontChatExchange({
-        conversationId: serverConversationId,
+        conversationId: targetId,
         customerText: textToSend,
         botReplyText: '',
         botId: activeEngineMeta.brainId,
@@ -1515,12 +1603,24 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         sourceBot: effectiveProviderKey,
         sourceBotLabel: effectiveSourceLabel,
         customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
-        customerPhone:
-          currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+        customerPhone: canonicalizeBdPhone(rawCheckPhone) || rawCheckPhone || undefined,
         outcome: 'agent_handoff',
         isTest: isPreviewEnvironment(),
       });
       if (!serverConversationId && savedId) setServerConversationId(savedId);
+      void logStorefrontChatExchangeToBackend({
+        conversationId: savedId || targetId,
+        customerText: textToSend,
+        botReplyText: '',
+        botId: activeEngineMeta.brainId,
+        botName: activeServerBot.name || botName,
+        sourceBot: effectiveProviderKey,
+        sourceBotLabel: effectiveSourceLabel,
+        customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
+        customerPhone: canonicalizeBdPhone(rawCheckPhone) || rawCheckPhone || undefined,
+        outcome: 'agent_handoff',
+        isTest: isPreviewEnvironment(),
+      }).catch(() => {});
       setIsAiThinking(false);
       return;
     }
@@ -1567,7 +1667,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           id: `ai-handoff-${Date.now()}`,
           sender: 'bot',
           text: handoffReply,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatDhakaTime(),
           status: 'read',
         },
       ]);
@@ -1621,7 +1721,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           id: `ai-b-${Date.now()}`,
           sender: 'bot',
           text: ruleMatch.replyText,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatDhakaTime(),
           actionLinks: actionLinks.length > 0 ? actionLinks : undefined,
           suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
         };
@@ -2292,7 +2392,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         sourceBot: msgSourceBot,
         sourceBotLabel: msgSourceLabel,
         text: botReply,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: formatDhakaTime(),
         status: 'read',
         suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
         productSectionTitle: productSectionTitle || (suggestedProds.length > 0 ? (currentLang === 'en' ? 'Featured Products:' : 'পণ্যসমূহ:') : undefined),
@@ -2423,7 +2523,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           id: `ai-err-${Date.now()}`,
           sender: 'bot',
           text: `KenaX BD-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          timestamp: formatDhakaTime(),
         },
       ]);
     } finally {
@@ -2731,7 +2831,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         id: `ai-ord-confirm-${Date.now()}`,
         sender: 'bot',
         text: `🎉 **ধন্যবাদ ${orderCustomerName}! আপনার অর্ডারটি সফলভাবে 'Pending' (অপেক্ষমাণ) হিসেবে গ্রহণ করা হয়েছে।**\n\nঅর্ডার আইডি: **#${orderId}**।\nঅর্ডারকৃত পণ্য: **${mainProductName}**\nঠিকানা: **${fullComputedAddress}**\nমোট বিল: **৳${totalAmount.toLocaleString()}**\n${orderCreateAccount ? `🔐 **আপনার নামে নতুন কাস্টমার অ্যাকাউন্ট তৈরি সম্পন্ন হয়েছে!** (ইমেইল: ${orderCustomerEmail.trim()})\n` : ''}আমাদের প্রতিনিধি শীঘ্রই কল দিয়ে অর্ডারটি কনফার্ম করবেন।`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: formatDhakaTime(),
         status: 'read',
         orderData: {
           orderId,
@@ -2918,14 +3018,18 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     >
                       <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={12} />
                       <span data-no-translate="true">
-                        {isXadikActive
+                        {isHumanTakeoverActive
                           ? selectedLanguage === 'en'
-                            ? `${resolvedXadikBotName} • Online Support`
-                            : `${resolvedXadikBotName} • অনলাইন সাপোর্ট`
-                          : widgetHeaderSubtitle ||
-                            (selectedLanguage === 'en'
-                              ? `${effectiveSourceLabel} • Online`
-                              : `${effectiveSourceLabel} • ২৪/৭ সাপোর্ট`)}
+                            ? 'Human Active • Live Support'
+                            : 'মানুষ যুক্ত আছেন • লাইভ সাপোর্ট'
+                          : isXadikActive
+                            ? selectedLanguage === 'en'
+                              ? `${resolvedXadikBotName} • Online Support`
+                              : `${resolvedXadikBotName} • অনলাইন সাপোর্ট`
+                            : widgetHeaderSubtitle ||
+                              (selectedLanguage === 'en'
+                                ? `${effectiveSourceLabel} • Online`
+                                : `${effectiveSourceLabel} • ২৪/৭ সাপোর্ট`)}
                       </span>
                     </div>
                   </div>
@@ -3051,6 +3155,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       ref={isLatestBotMsg ? latestBotMsgRef : undefined}
                       className={`flex flex-col scroll-mt-3 ${msg.sender === 'customer' ? 'items-end' : 'items-start'}`}
                     >
+                    {msg.sender === 'support' && (
+                      <span
+                        data-no-translate="true"
+                        className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 mb-1 px-1"
+                      >
+                        {msg.sourceBotLabel || 'Human'}
+                      </span>
+                    )}
                     <div
                       className={`max-w-[90%] p-3 rounded-2xl text-xs leading-relaxed ${
                         msg.sender === 'customer'
@@ -4541,7 +4653,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                           text: selectedLanguage === 'en'
                             ? `Sir, the order details form for **${prodToOpen.name || prodToOpen.title}** is opened.`
                             : `স্যার, আপনার নির্বাচন করা **${prodToOpen.name || prodToOpen.title}** এর অর্ডার ফর্মটি আবার অন করা হয়েছে।`,
-                          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                          timestamp: formatDhakaTime(),
                         };
                         setAiMessages((prev) => [...prev, promptMsg]);
                       } else {
@@ -4551,7 +4663,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                           text: selectedLanguage === 'en'
                             ? `Sir, please select a product or tell me which product you want to order!`
                             : `স্যার, পছন্দমতো যেকোনো প্রোডাক্ট সিলেক্ট করুন অথবা যে পণ্যটি অর্ডার করতে চান তার নাম লিখে জানান!`,
-                          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                          timestamp: formatDhakaTime(),
                         };
                         setAiMessages((prev) => [...prev, promptMsg]);
                       }
