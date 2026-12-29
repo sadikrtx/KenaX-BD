@@ -350,12 +350,46 @@ export function normalizeSearchText(input?: string | null): string {
   return String(input || '').normalize('NFC').toLowerCase().trim();
 }
 
+function dedupeMessagesList(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
+  const out: ChatBotMessage[] = [];
+  const seenIds = new Set<string>();
+  const norm = (s?: string) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  for (const m of msgs) {
+    if (!m) continue;
+    const keyId = String(m.externalMessageId || m.id || '').trim();
+    if (keyId && seenIds.has(keyId)) continue;
+    const mNorm = norm(m.text);
+    const mMs = Date.parse(m.timestamp || '') || 0;
+    const dupIdx = mNorm
+      ? out.findIndex((existing) => {
+          if (existing.sender !== m.sender) return false;
+          const eNorm = norm(existing.text);
+          if (eNorm !== mNorm && !eNorm.includes(mNorm) && !mNorm.includes(eNorm)) return false;
+          const eMs = Date.parse(existing.timestamp || '') || 0;
+          return !mMs || !eMs || Math.abs(mMs - eMs) <= 120_000;
+        })
+      : -1;
+    if (dupIdx >= 0) {
+      // Always keep the fuller Bangla/UTF-8 text
+      const existing = out[dupIdx];
+      if (mNorm.length > norm(existing.text).length) {
+        out[dupIdx] = { ...existing, ...m, text: m.text };
+      }
+      if (keyId) seenIds.add(keyId);
+      continue;
+    }
+    if (keyId) seenIds.add(keyId);
+    out.push(m);
+  }
+  return out;
+}
+
 function mergeMessagesPreservingFullText(
   prevMsgs: ChatBotMessage[] = [],
   nextMsgs: ChatBotMessage[] = []
 ): ChatBotMessage[] {
-  if (!prevMsgs.length) return nextMsgs;
-  if (!nextMsgs.length) return prevMsgs;
+  if (!prevMsgs.length) return dedupeMessagesList(nextMsgs);
+  if (!nextMsgs.length) return dedupeMessagesList(prevMsgs);
   const prevById = new Map<string, ChatBotMessage>();
   for (const m of prevMsgs) {
     if (m?.id) prevById.set(m.id, m);
@@ -387,7 +421,7 @@ function mergeMessagesPreservingFullText(
         const tDiff = Math.abs(
           new Date(pmItem.timestamp || 0).getTime() - new Date(nm.timestamp || 0).getTime()
         );
-        return Number.isFinite(tDiff) && tDiff <= 60_000;
+        return Number.isFinite(tDiff) && tDiff <= 120_000;
       });
       if (fullerMatch) {
         return {
@@ -400,7 +434,7 @@ function mergeMessagesPreservingFullText(
     }
     return nm;
   });
-  return result;
+  return dedupeMessagesList(result);
 }
 
 export function mergeConversationsWithUnified(
@@ -456,7 +490,22 @@ export function mergeConversationsWithUnified(
     }
   }
 
-  let baseMerged = Array.from(map.values());
+  // Collapse stale local sf-conv-* duplicates when a matching server conv-* exists with same customer message
+  const serverValues = Array.from(map.values()).filter((c) => !String(c.id || '').startsWith('sf-conv-'));
+  const normTxt = (s?: string) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const baseMergedRaw = Array.from(map.values()).filter((c) => {
+    if (!String(c.id || '').startsWith('sf-conv-') || serverValues.length === 0) return true;
+    const cFirstCust = normTxt((c.messages || []).find((m) => m.sender === 'customer')?.text);
+    const cMs = Date.parse(c.createdAt || c.updatedAt || '') || 0;
+    if (!cFirstCust) return true;
+    const matchedServer = serverValues.some((sc) => {
+      const scMs = Date.parse(sc.createdAt || sc.updatedAt || '') || 0;
+      if (cMs && scMs && Math.abs(cMs - scMs) > 120_000) return false;
+      return (sc.messages || []).some((m) => m.sender === 'customer' && normTxt(m.text).includes(cFirstCust));
+    });
+    return !matchedServer;
+  });
+  let baseMerged = baseMergedRaw.map((c) => ({ ...c, messages: dedupeMessagesList(c.messages || []) }));
 
   const includeTest = params.includeTest ?? isPreviewEnvironment();
   if (params.onlyTest) {

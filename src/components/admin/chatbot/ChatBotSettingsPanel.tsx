@@ -124,6 +124,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
 }) => {
   const storeChannels = useMemo(() => resolveStoreProfileChannels(siteSettings), [siteSettings]);
   const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
+  const [confirmResetTabOpen, setConfirmResetTabOpen] = useState(false);
 
   // Merge exact 8-engine list with live backend status + key statuses
   const allEightEngines: AiBrainConfig[] = useMemo(() => {
@@ -480,12 +481,10 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
     ? Number(siteSettings.deliverySettings?.freeDeliveryThreshold || 0)
     : 0;
 
-  // Compute current selected tab template text + whether customised
+  // Compute current selected tab template text
   const currentTabText =
     selectedProfile.templateTabs?.[activeInstructionTab] ??
     DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab];
-  const isTabCustomised =
-    currentTabText.trim() !== DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab].trim();
 
   const renderDetailEditorContent = (isModalView: boolean) => {
     if (!selectedEngine) return null;
@@ -907,21 +906,9 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!isTabCustomised}
-                    onClick={() =>
-                      updateSelectedProfile({
-                        templateTabs: {
-                          ...(selectedProfile.templateTabs || {}),
-                          [activeInstructionTab]:
-                            DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab],
-                        },
-                      })
-                    }
-                    className={`h-7 px-2.5 rounded-md border inline-flex items-center gap-1 text-[11.5px] font-semibold transition-colors ${
-                      isTabCustomised
-                        ? 'border-[#0F766E]/35 bg-[#0F766E]/5 text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 cursor-not-allowed'
-                    }`}
+                    data-testid="template-reset-btn"
+                    onClick={() => setConfirmResetTabOpen(true)}
+                    className="h-7 px-2.5 rounded-md border border-[#0F766E]/35 bg-[#0F766E]/5 text-[#0F766E] hover:bg-[#0F766E]/10 inline-flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>ডিফল্ট রিসেট</span>
@@ -1505,6 +1492,64 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 >
                   {purgingTestData && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>হ্যাঁ, {totalBotTestItems}টি চ্যাটবট ডেটা মুছুন</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmResetTabOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => setConfirmResetTabOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                টেমপ্লেট ডিফল্টে রিসেট করবেন?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmResetTabOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-[12.5px] text-slate-700 dark:text-slate-300">
+              <p>
+                এই ট্যাবের নির্দেশনা KenaX-এর নিরাপদ ডিফল্ট টেমপ্লেটে ফিরিয়ে আনা হবে। সংরক্ষণ করতে পরে Save বাটনে ক্লিক করুন।
+              </p>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetTabOpen(false)}
+                  className="min-h-[40px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateSelectedProfile({
+                      templateTabs: {
+                        ...(selectedProfile.templateTabs || {}),
+                        [activeInstructionTab]:
+                          DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab],
+                      },
+                    });
+                    setConfirmResetTabOpen(false);
+                  }}
+                  className="min-h-[40px] px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>হ্যাঁ, রিসেট করুন</span>
                 </button>
               </div>
             </div>

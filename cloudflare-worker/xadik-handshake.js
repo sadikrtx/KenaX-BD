@@ -169,6 +169,12 @@ export function resolveXadikEndpoints(env = {}, bucket = 'test') {
   const workerBaseRaw = String(env.KENAX_WORKER_PUBLIC_URL_TEST || TEST_WORKER_BASE_URL).trim().replace(/\/+$/, '');
   const storeBaseRaw = String(env.KENAX_STORE_BASE_URL_TEST || TEST_STORE_BASE_URL).trim().replace(/\/+$/, '');
 
+  const syncEventRaw =
+    String(env.XADIK_SYNC_EVENT_URL_TEST || '').trim() ||
+    `${baseRaw}/api/store-connection/sync/event`;
+  const seCheck = validateXadikRemoteUrl(syncEventRaw, env);
+  if (!seCheck.ok) return { ok: false, error: seCheck.error };
+
   return {
     ok: true,
     apiBaseUrl: baseRaw,
@@ -177,13 +183,14 @@ export function resolveXadikEndpoints(env = {}, bucket = 'test') {
     connectUrl: cCheck.url,
     statusUrl: sCheck.url,
     disconnectUrl: dCheck.url,
-    syncMessageUrl: `${baseRaw}/api/store-connection/sync/message`,
-    syncUnansweredUrl: `${baseRaw}/api/store-connection/sync/unanswered`,
-    syncSettingsUrl: `${baseRaw}/api/store-connection/sync/settings`,
-    syncTemplatesUrl: `${baseRaw}/api/store-connection/sync/templates`,
-    syncMemoryUrl: `${baseRaw}/api/store-connection/sync/memory`,
-    syncKnowledgeUrl: `${baseRaw}/api/store-connection/sync/knowledge`,
-    syncOrderUrl: `${baseRaw}/api/store-connection/sync/order`,
+    syncEventUrl: seCheck.url,
+    syncMessageUrl: seCheck.url,
+    syncUnansweredUrl: seCheck.url,
+    syncSettingsUrl: seCheck.url,
+    syncTemplatesUrl: seCheck.url,
+    syncMemoryUrl: seCheck.url,
+    syncKnowledgeUrl: seCheck.url,
+    syncOrderUrl: seCheck.url,
     healthEndpoint: `${workerBaseRaw}/api/integration/health`,
     permissionsEndpoint: `${workerBaseRaw}/api/integration/permissions`,
     confirmWebhookUrl: `${workerBaseRaw}/api/integration/xadik/confirm`,
@@ -556,11 +563,15 @@ function interpretXadikStatusPayload(data) {
 }
 
 function buildXadikHeaders(env, apiKey, hasBody = false) {
-  const headers = { Accept: 'application/json' };
+  const headers = {
+    Accept: 'application/json',
+    'X-KenaX-Env': 'test',
+  };
   if (hasBody) headers['Content-Type'] = 'application/json; charset=utf-8';
   if (apiKey) {
     headers['X-Store-API-Key'] = apiKey;
     headers['X-API-Key'] = apiKey;
+    headers['Authorization'] = `Bearer ${apiKey}`;
   }
   const merchantSecret = String(env.XADIK_MERCHANT_SECRET_TEST || '').trim();
   if (merchantSecret) {
@@ -1373,6 +1384,19 @@ export async function replayWorkerXadikOutbox({
       if (res.remoteDisconnected) {
         break;
       }
+      // Circuit-breaker: stop hammering remaining events when the XADIK receiver route itself is missing (404 / non-JSON / unreachable)
+      const errCode = String(res.error || '').toLowerCase();
+      const errMsg = String(res.message || '').toLowerCase();
+      if (
+        errCode === 'xadik_endpoint_not_json' ||
+        errCode === 'xadik_http_404' ||
+        errCode === 'network_error' ||
+        errCode === 'timeout' ||
+        errMsg === 'not found' ||
+        errMsg.includes('http 404')
+      ) {
+        break;
+      }
     }
   }
 
@@ -1420,20 +1444,21 @@ export async function pushXadikSyncEvent({
     return { ok: false, synced: false, skipped: true, reason: endpoints.error };
   }
   const normalizedKind = String(kind || '').toLowerCase();
-  const urlMap = {
-    message: endpoints.syncMessageUrl,
-    conversation: endpoints.syncMessageUrl,
-    unanswered: endpoints.syncUnansweredUrl,
-    settings: endpoints.syncSettingsUrl,
-    templates: endpoints.syncTemplatesUrl,
-    memory: endpoints.syncMemoryUrl,
-    knowledge: endpoints.syncKnowledgeUrl,
-    order: endpoints.syncOrderUrl,
-  };
-  const targetUrl = urlMap[normalizedKind];
-  if (!targetUrl) {
+  const allowedKinds = new Set([
+    'message',
+    'conversation',
+    'unanswered',
+    'settings',
+    'templates',
+    'memory',
+    'knowledge',
+    'order',
+  ]);
+  if (!allowedKinds.has(normalizedKind)) {
     return { ok: false, synced: false, skipped: true, reason: 'invalid_sync_kind' };
   }
+  // Unified Prompt 70/70b contract: ALL event kinds go to POST /api/store-connection/sync/event
+  const targetUrl = endpoints.syncEventUrl;
   const urlCheck = validateXadikRemoteUrl(targetUrl, env);
   if (!urlCheck.ok) {
     return { ok: false, synced: false, skipped: true, reason: urlCheck.error };
@@ -1468,6 +1493,7 @@ export async function pushXadikSyncEvent({
     eventId,
     ...(threadId ? { threadId, conversationId: threadId } : {}),
     eventType,
+    kind: normalizedKind,
     widgetId: state.widgetId,
     storeId: state.widgetId,
     storeBaseUrl: endpoints.storeBaseUrl,

@@ -677,7 +677,31 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
     }
     if (route === '/products' || route === '/inventory') {
       const products = await listCollection(token, 'products', parseLimit(url, 200, 500));
-      return jsonResponse(request, 200, { ok: true, environment: 'test', count: products.length, products });
+      let draftCount = 0;
+      let archivedCount = 0;
+      let inactiveCount = 0;
+      for (const p of products) {
+        const st = String(p?.status || '').toLowerCase();
+        if (st === 'draft') draftCount += 1;
+        else if (st === 'archived' || st === 'deleted') archivedCount += 1;
+        else if (p?.isActive === false || p?.published === false) inactiveCount += 1;
+      }
+      const excludedCount = draftCount + archivedCount + inactiveCount;
+      const activeCount = Math.max(0, products.length - excludedCount);
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        count: products.length,
+        totalCount: products.length,
+        activeCount,
+        sellableCount: activeCount,
+        draftCount,
+        archivedCount,
+        inactiveCount,
+        excludedCount,
+        exclusionSummary: excludedCount > 0 ? { draft: draftCount, archived: archivedCount, inactive: inactiveCount } : null,
+        products,
+      });
     }
     if (route === '/activity') {
       const activity = sortByDateDesc(await listCollection(token, 'activityLogs', parseLimit(url, 50, 200)));

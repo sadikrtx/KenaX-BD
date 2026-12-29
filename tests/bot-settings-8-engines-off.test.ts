@@ -310,7 +310,7 @@ async function run() {
   });
   assert.equal(saveSettingsRes.status, 200);
   assert.ok(
-    xadikCalls.some((c) => c.url.includes('/sync/settings')),
+    xadikCalls.some((c) => c.url.includes('/sync/event') || c.url.includes('/sync/settings')),
     'Settings save while XADIK is active must push settings to XADIK'
   );
 

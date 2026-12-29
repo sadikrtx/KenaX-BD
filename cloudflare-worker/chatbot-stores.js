@@ -1378,13 +1378,22 @@ export function evaluateRulesOnWorker(message, rulesStore, productsList = []) {
     }
   }
 
-  // Order flow trigger check
+  // Order flow trigger check — NEVER hijack payment/advance/delivery/policy/tracking/price questions!
   const flow = rulesStore?.orderFlow;
   if (flow && flow.enabled !== false) {
+    const isPolicyOrQuestion =
+      /(\?|কি\s|কী\s|কত|কখন|কেন|কোথায়|কেমন|অগ্রিম|advance|এডভান্স|আগে\s*টাকা|টাকা\s*লাগবে|পেমেন্ট|payment|বিকাশ|bkash|নগদ|nagad|রকেট|rocket|cod|ক্যাশ\s*অন|cash\s*on|ডেলিভারি|delivery|চার্জ|charge|রিটার্ন|return|এক্সচেঞ্জ|exchange|পলিসি|policy|ট্র্যাক|track|স্ট্যাটাস|status|দাম|price|স্টক|stock|কিভাবে|কীভাবে|how)/i.test(
+        text
+      );
+    const hasExplicitOrderIntent =
+      /(অর্ডার\s*(করবো|করতে\s*চাই|দিতে\s*চাই|দিন|কনফার্ম|প্লেস)|আমি\s*অর্ডার|এখনই\s*অর্ডার|কিনবো|নিবো|কিনতে\s*চাই|নিতে\s*চাই|place\s*order|confirm\s*order|order\s*now|want\s*to\s*order|i\s*want\s*to\s*buy)/i.test(
+        text
+      );
     const flowKws = Array.isArray(flow.triggerKeywords)
       ? flow.triggerKeywords
       : ['order', 'অর্ডার', 'কিনবো', 'নিবো', 'buy'];
-    if (flowKws.some((kw) => kw && lower.includes(String(kw).toLowerCase()))) {
+    const kwHit = flowKws.some((kw) => kw && lower.includes(String(kw).toLowerCase()));
+    if (!isPolicyOrQuestion && (hasExplicitOrderIntent || (kwHit && text.trim().split(/\s+/).length <= 3))) {
       return {
         matched: true,
         isGuardrail: false,
@@ -1497,30 +1506,44 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
 
   const msgs = Array.isArray(conv.messages) ? conv.messages : [];
   const hasExternalId = (extId) => extId && msgs.some((m) => m.externalMessageId === extId || m.id === extId);
+  const normCmp = (s) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const hasRecentSameMessage = (sender, text, tsIso) => {
+    const normT = normCmp(text);
+    if (!normT) return false;
+    const refMs = Date.parse(tsIso || now) || Date.now();
+    return msgs.some((m) => {
+      if (m.sender !== sender) return false;
+      if (normCmp(m.text) !== normT) return false;
+      const mMs = Date.parse(m.timestamp || '') || 0;
+      return !mMs || Math.abs(refMs - mMs) <= 120_000;
+    });
+  };
 
   let appended = false;
   if (customerText) {
     const extId = payload.customerExternalMessageId || payload.externalMessageId || undefined;
-    if (!hasExternalId(extId)) {
+    const msgTs = payload.timestamp || now;
+    if (!hasExternalId(extId) && !hasRecentSameMessage('customer', customerText, msgTs)) {
       msgs.push({
         id: extId || `m-c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         externalMessageId: extId,
         sender: 'customer',
         sourceBot: 'customer',
         sourceBotLabel: 'Customer',
-        text: customerText,
-        timestamp: payload.timestamp || now,
+        text: customerText.normalize('NFC'),
+        timestamp: msgTs,
       });
       conv.unreadCount = (Number(conv.unreadCount) || 0) + 1;
-      conv.lastMessageText = customerText;
+      conv.lastMessageText = customerText.normalize('NFC');
       appended = true;
     }
   }
 
   if (payload.staffReplyText) {
-    const staffText = String(payload.staffReplyText).trim().slice(0, MAX_CHAT_TEXT_LENGTH);
+    const staffText = String(payload.staffReplyText).trim().slice(0, MAX_CHAT_TEXT_LENGTH).normalize('NFC');
     const extId = payload.staffExternalMessageId || undefined;
-    if (staffText && !hasExternalId(extId)) {
+    const msgTs = payload.timestamp || new Date(Date.now() + 1).toISOString();
+    if (staffText && !hasExternalId(extId) && !hasRecentSameMessage('staff', staffText, msgTs)) {
       msgs.push({
         id: extId || `m-s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         externalMessageId: extId,
@@ -1529,7 +1552,7 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
         sourceBot: 'human',
         sourceBotLabel: 'Human',
         text: staffText,
-        timestamp: payload.timestamp || new Date(Date.now() + 1).toISOString(),
+        timestamp: msgTs,
       });
       conv.humanTakeover = true;
       conv.unreadCount = 0;
@@ -1540,7 +1563,8 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
 
   if (botReplyText && (!conv.humanTakeover || payload.forceBotMessage)) {
     const extId = payload.botExternalMessageId || undefined;
-    if (!hasExternalId(extId)) {
+    const msgTs = payload.timestamp || new Date(Date.now() + 1).toISOString();
+    if (!hasExternalId(extId) && !hasRecentSameMessage('bot', botReplyText, msgTs)) {
       msgs.push({
         id: extId || `m-b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         externalMessageId: extId,
@@ -1550,10 +1574,10 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
         matchedRuleId: payload.matchedRuleId ? String(payload.matchedRuleId) : undefined,
         answerSource: payload.answerSource ? String(payload.answerSource).slice(0, 32) : undefined,
         answerSourceLabel: payload.answerSourceLabel ? String(payload.answerSourceLabel).slice(0, 64) : undefined,
-        text: botReplyText,
-        timestamp: payload.timestamp || new Date(Date.now() + 1).toISOString(),
+        text: botReplyText.normalize('NFC'),
+        timestamp: msgTs,
       });
-      conv.lastMessageText = botReplyText;
+      conv.lastMessageText = botReplyText.normalize('NFC');
       appended = true;
     }
   }

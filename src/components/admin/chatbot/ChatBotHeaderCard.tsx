@@ -11,6 +11,7 @@ import {
 import type { AiBrainConfig } from '../../../types';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { getEngineMeta } from '../../../lib/aiEngineRegistry';
+import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
 
 interface ChatBotHeaderCardProps {
   activeBrain: AiBrainConfig | null;
@@ -69,7 +70,9 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
           <div className="min-w-0 space-y-1.5">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-[18px] font-bold text-[#0F172A] dark:text-white tracking-tight">
-                {activeBrain?.name || engineMeta.labelBn}
+                {isXadik
+                  ? readXadikHandshakeSnapshot()?.botName || activeBrain?.name || engineMeta.labelBn
+                  : activeBrain?.name || engineMeta.labelBn}
               </h1>
 
               {isOff ? (

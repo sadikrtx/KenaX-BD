@@ -64,7 +64,7 @@ async function main() {
   assert.equal(emptyEnvEndpoints.ok, true);
   assert.equal(emptyEnvEndpoints.connectUrl, 'https://xadik-ai.mbnobab52.workers.dev/api/store-connection/connect');
   assert.equal(emptyEnvEndpoints.statusUrl, 'https://xadik-ai.mbnobab52.workers.dev/api/store-connection/status');
-  assert.equal(emptyEnvEndpoints.syncKnowledgeUrl, 'https://xadik-ai.mbnobab52.workers.dev/api/store-connection/sync/knowledge');
+  assert.equal(emptyEnvEndpoints.syncKnowledgeUrl, 'https://xadik-ai.mbnobab52.workers.dev/api/store-connection/sync/event');
 
   const env = {
     INTEGRATIONS_KV: createMemoryKv(),
@@ -182,7 +182,7 @@ async function main() {
   assert.equal(syncedKn.status, 200);
   assert.equal(syncedKn.data.item.syncStatus, 'synced');
   assert.equal(
-    xadikSyncCalls.some((c) => c.url === 'https://xadik-ai.mbnobab52.workers.dev/api/store-connection/sync/knowledge'),
+    xadikSyncCalls.some((c) => c.url === 'https://xadik-ai.mbnobab52.workers.dev/api/store-connection/sync/event'),
     true,
     'Knowledge MUST sync to XADIK when XADIK is active & connected'
   );

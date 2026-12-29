@@ -695,7 +695,7 @@ export async function logStorefrontChatExchangeToBackend(payload: {
   try {
     const res = await fetch(buildBackendApiUrl('/api/chatbot/log-exchange'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
       body: JSON.stringify(payload),
     });
     if (res.ok && isJsonContentResponse(res)) {

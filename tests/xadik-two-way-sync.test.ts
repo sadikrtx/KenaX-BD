@@ -255,11 +255,11 @@ async function run() {
   assert.equal(xadikChatTurn.data.sourceBot, 'xadik_ai');
   assert.equal(xadikChatTurn.data.sourceBotLabel, 'XADIK');
   assert.ok(
-    outboundCalls.some((c) => c.url.includes('/sync/message')),
+    outboundCalls.some((c) => c.url.includes('/sync/event') && c.body?.kind === 'message'),
     'When XADIK is active, new storefront turn pushes message to XADIK'
   );
   assert.ok(
-    outboundCalls.some((c) => c.url.includes('/sync/memory')),
+    outboundCalls.some((c) => c.url.includes('/sync/event') && c.body?.kind === 'memory'),
     'When XADIK is active, customer phone captured in chat also syncs memory to XADIK'
   );
 
@@ -272,7 +272,7 @@ async function run() {
   });
   assert.equal(xadikOrder.data.order.sourceBot, 'xadik_ai');
   assert.ok(
-    outboundCalls.some((c) => c.url.includes('/sync/order')),
+    outboundCalls.some((c) => c.url.includes('/sync/event') && c.body?.kind === 'order'),
     'Order under XADIK must sync to XADIK'
   );
 

@@ -1574,8 +1574,11 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     }
 
     try {
-      // Check if this is an order or product inquiry so it goes directly to Gemini AI
+      // Check if this is a genuine order or product inquiry (NEVER treat payment/advance/COD/policy questions as product search!)
+      const isPolicyOrPaymentQuestion =
+        /(অগ্রিম|advance|এডভান্স|আগে\s*টাকা|টাকা\s*লাগবে|পেমেন্ট|payment|বিকাশ|bkash|নগদ|nagad|রকেট|rocket|cod|ক্যাশ\s*অন|cash\s*on|রিটার্ন|return|এক্সচেঞ্জ|exchange|পলিসি|policy|ডেলিভারি\s*চার্জ|delivery\s*charge)/i.test(textToSend);
       const isOrderOrProductQuery =
+        !isPolicyOrPaymentQuestion &&
         /(?:order|অর্ডার|কিনতে|নিতে চাই|buy|বুকিং|পণ্য|প্রোডাক্ট|দাম|price|স্টক|stock|কালেকশন|লিস্ট|list|দেখান|dekhan)/i.test(textToSend);
 
       // Check Rule Matrix only for generic non-product queries
@@ -2083,14 +2086,22 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
       // Channel link guarantee & External link suppression rules
       const lower = textToSend.toLowerCase();
+      const isPolicyOrAdvanceQuery =
+        /(অগ্রিম|advance|এডভান্স|আগে\s*টাকা|টাকা\s*লাগবে|পেমেন্ট|payment|বিকাশ|bkash|নগদ|nagad|রকেট|rocket|cod|ক্যাশ\s*অন|cash\s*on|রিটার্ন|return|এক্সচেঞ্জ|exchange|পলিসি|policy)/i.test(textToSend);
       const isOrderIntent =
-        lower.includes('order') ||
-        lower.includes('অর্ডার') ||
-        lower.includes('কিনতে') ||
-        lower.includes('নিতে চাই') ||
-        lower.includes('buy') ||
-        lower.includes('বুকিং') ||
-        lower.includes('order korte chai');
+        !isPolicyOrAdvanceQuery &&
+        (lower.includes('order') ||
+          lower.includes('অর্ডার') ||
+          lower.includes('কিনতে') ||
+          lower.includes('নিতে চাই') ||
+          lower.includes('buy') ||
+          lower.includes('বুকিং') ||
+          lower.includes('order korte chai'));
+
+      if (isPolicyOrAdvanceQuery) {
+        suggestedProds = [];
+        productSectionTitle = undefined;
+      }
 
       // STRICT RULE: If ordering or inquiring about products, NEVER inject external social/messenger links!
       if (isOrderIntent || isProductRelatedQuery) {

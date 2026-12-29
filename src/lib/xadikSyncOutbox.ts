@@ -531,13 +531,15 @@ export async function flushXadikSyncOutbox(
           const res = await fetchFn(buildBackendApiUrl('/api/chatbot/log-exchange'), {
             method: 'POST',
             headers: {
-              'Content-Type': 'application/json',
+              'Content-Type': 'application/json; charset=utf-8',
               ...getEnvApiHeaders(),
               ...(options?.authHeaders || {}),
             },
             body: JSON.stringify({
               ...ev.payload,
               eventId: ev.eventId,
+              customerExternalMessageId: `${ev.eventId}-u`,
+              botExternalMessageId: `${ev.eventId}-b`,
               threadId: ev.threadId || ev.payload.conversationId,
               sourceBot: 'xadik_ai',
             }),

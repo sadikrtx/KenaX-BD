@@ -269,7 +269,7 @@ async function run() {
   });
   assert.equal(captureRes.status, 200);
   assert.equal(captureRes.data.memory.syncStatus, 'synced');
-  assert.ok(outboundCalls.some((c) => c.url.includes('/sync/memory')), 'Should push memory event to XADIK /sync/memory');
+  assert.ok(outboundCalls.some((c) => c.url.includes('/sync/event') || c.url.includes('/sync/memory')), 'Should push memory event to XADIK /sync/event');
 
   // Incoming XADIK remote edit & remote delete via /test/api/integration/xadik/sync-memory
   const storedKeyEnc = JSON.parse((await kv.get('test:xadik_ai_secret')) || '{}').encryptedSecret;

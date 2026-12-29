@@ -234,7 +234,11 @@ async function run() {
     const teachJson: any = await teachRes.json();
     assert.equal(teachJson.item?.engineKey, 'xadik_ai', 'taught knowledge under XADIK must be tagged xadik_ai');
     assert.ok(
-      outboundCalls.some((c) => c.url.includes('/sync/knowledge') || c.url.includes('knowledge')),
+      outboundCalls.some(
+        (c) =>
+          (c.url.includes('/sync/event') && c.body?.kind === 'knowledge') ||
+          c.url.includes('/sync/knowledge')
+      ),
       'knowledge teach under XADIK must push to XADIK sync endpoint'
     );
 
@@ -362,7 +366,11 @@ async function run() {
       'untaught question must be logged in chatbot_unanswered'
     );
     assert.ok(
-      outboundCalls.some((c) => c.url.includes('unanswered')),
+      outboundCalls.some(
+        (c) =>
+          (c.url.includes('/sync/event') && c.body?.kind === 'unanswered') ||
+          c.url.includes('unanswered')
+      ),
       'untaught question under XADIK must push to XADIK unanswered endpoint'
     );
 
@@ -529,7 +537,11 @@ async function run() {
     });
     assert.ok(forgetRes && forgetRes.status === 200);
     assert.ok(
-      outboundCalls.some((c) => c.url.includes('memory') && c.body?.action === 'delete'),
+      outboundCalls.some(
+        (c) =>
+          ((c.url.includes('/sync/event') && c.body?.kind === 'memory') || c.url.includes('memory')) &&
+          c.body?.action === 'delete'
+      ),
       'DELETE memory must push delete event to XADIK even when local cache has 0 rows'
     );
     const outbox = await getWorkerXadikOutboxStatus(env, 'test', mockFetch);

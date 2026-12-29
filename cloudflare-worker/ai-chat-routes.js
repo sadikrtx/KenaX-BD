@@ -1522,7 +1522,7 @@ export async function handleAiAndChatRoutes({
         const custMsg = [...msgs].reverse().find((m) => m.sender === 'customer');
         const botMsg = [...msgs].reverse().find((m) => m.sender === 'bot' || m.sender === 'staff');
         const evId = `bf-msg-${conv.id}-${msgs.length}`;
-        await enqueueWorkerXadikOutboxEvent(
+        const enq = await enqueueWorkerXadikOutboxEvent(
           env,
           bucket,
           {
@@ -1540,14 +1540,14 @@ export async function handleAiAndChatRoutes({
               humanTakeover: Boolean(conv.humanTakeover),
               customerName: conv.customerName || 'স্টোরফ্রন্ট ক্রেতা',
               customerPhone: conv.customerPhone || undefined,
-              customerText: String(custMsg?.text || conv.lastMessageText || ''),
-              botReplyText: String(botMsg?.text || ''),
+              customerText: String(custMsg?.text || conv.lastMessageText || '').normalize('NFC'),
+              botReplyText: String(botMsg?.text || '').normalize('NFC'),
               timestamp: conv.lastMessageAt || conv.updatedAt || new Date().toISOString(),
             },
           },
           fetchImpl
         );
-        queued += 1;
+        if (enq && enq.status !== 'synced') queued += 1;
       }
 
       if ((memStore.items || []).length > 0) {
@@ -2734,11 +2734,18 @@ export async function handleAiAndChatRoutes({
     const extractedPhones = customerText ? extractBdPhonesFromText(customerText) : [];
     const verifiedPhone = normalizeBdPhone11(body.customerPhone || extractedPhones[0]);
     const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+    const stableEventId = String(body.eventId || '').trim();
     const conv = await appendChatExchange(
       env,
       bucket,
       {
         ...body,
+        ...(stableEventId
+          ? {
+              customerExternalMessageId: body.customerExternalMessageId || `${stableEventId}-u`,
+              botExternalMessageId: body.botExternalMessageId || `${stableEventId}-b`,
+            }
+          : {}),
         ...(verifiedPhone ? { customerPhone: verifiedPhone } : {}),
         sourceBot,
         sourceBotLabel: body.sourceBotLabel || spec.shortLabel,
@@ -3507,7 +3514,7 @@ export async function handleAiAndChatRoutes({
         : [];
     const configuredReturnPolicy = String(shopMemory.returnPolicy || settings.returnPolicy || '').trim();
 
-    const isPaymentQuestion = /(পেমেন্ট|payment|বিকাশ|bkash|নগদ|nagad|রকেট|rocket|কার্ড|card|cod|ক্যাশ\s*অন)/i.test(question);
+    const isPaymentQuestion = /(অগ্রিম|advance|এডভান্স|আগে\s*টাকা|টাকা\s*লাগবে|পেমেন্ট|payment|বিকাশ|bkash|নগদ|nagad|রকেট|rocket|কার্ড|card|cod|ক্যাশ\s*অন|cash\s*on)/i.test(question);
     const isEnglishQuery = !/[\u0980-\u09FF]/.test(question) && /[a-zA-Z]{3,}/.test(question);
 
     let memoryPromptSection = '';
@@ -3663,9 +3670,23 @@ export async function handleAiAndChatRoutes({
         reply: shopReply,
         message: shopReply,
       };
-    } else if (isPaymentQuestion && configuredPaymentMethods.length > 0 && !knowledgeMatch) {
+    } else if (isPaymentQuestion && (configuredPaymentMethods.length > 0 || typeof shopMemory.codAvailable === 'boolean') && !knowledgeMatch) {
       answerSource = 'settings';
-      const payReply = `আমাদের চালু থাকা পেমেন্ট মাধ্যম: ${configuredPaymentMethods.join(', ')}। নিশ্চিত না হওয়া কোনো নম্বরে পেমেন্ট পাঠাবেন না।`;
+      const hasCod =
+        shopMemory.codAvailable === true ||
+        configuredPaymentMethods.some((m) => /cod|cash\s*on|ক্যাশ\s*অন/i.test(m));
+      let payReply = '';
+      if (hasCod) {
+        payReply = isEnglishQuery
+          ? `No advance payment is required for Cash on Delivery (COD) — you can pay when you receive your parcel.${configuredPaymentMethods.length > 0 ? ` Available payment methods: ${configuredPaymentMethods.join(', ')}.` : ''}`
+          : `অর্ডার করতে কোনো অগ্রিম টাকা লাগবে না — সারা বাংলাদেশে ক্যাশ অন ডেলিভারি (COD) চালু আছে, পণ্য হাতে পেয়ে টাকা পরিশোধ করতে পারবেন।${configuredPaymentMethods.length > 0 ? ` আমাদের চালু থাকা পেমেন্ট মাধ্যম: ${configuredPaymentMethods.join(', ')}।` : ''} নিশ্চিত না হওয়া কোনো নম্বরে পেমেন্ট পাঠাবেন না।`;
+      } else if (shopMemory.codAvailable === false) {
+        payReply = isEnglishQuery
+          ? `Cash on Delivery is currently disabled.${configuredPaymentMethods.length > 0 ? ` Available payment methods: ${configuredPaymentMethods.join(', ')}.` : ''}`
+          : `বর্তমানে ক্যাশ অন ডেলিভারি (COD) বন্ধ আছে।${configuredPaymentMethods.length > 0 ? ` আমাদের চালু থাকা পেমেন্ট মাধ্যম: ${configuredPaymentMethods.join(', ')}।` : ''} নিশ্চিত না হওয়া কোনো নম্বরে পেমেন্ট পাঠাবেন না।`;
+      } else {
+        payReply = `আমাদের চালু থাকা পেমেন্ট মাধ্যম: ${configuredPaymentMethods.join(', ')}। নিশ্চিত না হওয়া কোনো নম্বরে পেমেন্ট পাঠাবেন না।`;
+      }
       responsePayload = {
         ok: true,
         provider,
