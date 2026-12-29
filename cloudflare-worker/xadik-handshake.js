@@ -1336,12 +1336,17 @@ export async function replayWorkerXadikOutbox({
     };
   }
   const now = Date.now();
+  // Subrequest budget: each push reads state/secret + posts to XADIK, so a
+  // large replay exceeds the Worker subrequest limit ("Too many subrequests
+  // by single Worker invocation"). Cap at 3 events per invocation; the
+  // caller repeats sync-now until pending reaches 0. Nothing else changes.
+  const batchLimit = Math.max(1, Math.min(Number(maxItems) || 3, 3));
   const candidates = store.events.filter((e) => {
     if (e.status === 'synced') return false;
     if (!force && e.attempts >= XADIK_OUTBOX_MAX_ATTEMPTS) return false;
     if (!force && e.nextRetryAt && e.nextRetryAt > now) return false;
     return true;
-  }).slice(0, maxItems);
+  }).slice(0, batchLimit);
 
   let attempted = 0;
   let synced = 0;
@@ -1393,7 +1398,8 @@ export async function replayWorkerXadikOutbox({
         errCode === 'network_error' ||
         errCode === 'timeout' ||
         errMsg === 'not found' ||
-        errMsg.includes('http 404')
+        errMsg.includes('http 404') ||
+        errMsg.includes('too many subrequests')
       ) {
         break;
       }
