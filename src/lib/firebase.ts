@@ -4,6 +4,7 @@ import {
   getDoc,
   getDocFromServer,
   collection,
+  collectionGroup,
   getDocs,
   setDoc,
   updateDoc,
@@ -8140,6 +8141,7 @@ export interface FirestoreStoreSyncEventRecord {
   staffName: string;
   timestamp: string;
   widgetId: string;
+  storeKey?: string;
   humanTakeover?: boolean;
   aiEnabled?: boolean;
   direction?: string;
@@ -8148,20 +8150,108 @@ export interface FirestoreStoreSyncEventRecord {
 
 export async function fetchStoreSyncEventsFromFirestore(params?: {
   widgetId?: string;
+  storeKey?: string;
+  storeKeys?: string[];
   conversationId?: string;
   phone?: string;
 }): Promise<FirestoreStoreSyncEventRecord[]> {
   if (!isPreviewEnvironment() || !db) return [];
   try {
-    const q = query(collection(db, 'storeSyncEvents'), limit(100));
-    const snap = await getDocs(q);
     const widgetIdFilter = String(params?.widgetId || '').trim();
     const convIdFilter = String(params?.conversationId || '').trim();
     const phoneFilter = normalizeBDPhoneNumber(String(params?.phone || '')) || '';
     const nowIso = new Date().toISOString();
-    const out: FirestoreStoreSyncEventRecord[] = [];
 
-    for (const d of snap.docs) {
+    const candidateKeys = new Set<string>();
+    for (const k of [
+      params?.storeKey,
+      widgetIdFilter,
+      ...(Array.isArray(params?.storeKeys) ? params!.storeKeys : []),
+      'default',
+    ]) {
+      if (k && String(k).trim()) candidateKeys.add(String(k).trim());
+    }
+
+    const inboundTypes = [
+      'merchant_reply',
+      'human_reply',
+      'human_takeover',
+      'ai_resumed',
+      'human_release',
+      'ai_enabled',
+      'conversation_state',
+      'state_sync',
+    ];
+
+    const scannedDocs: Array<{ docSnap: any; pathStoreKey: string }> = [];
+    const seenPaths = new Set<string>();
+    const collectDocs = (docs: any[], requireNestedPath = false) => {
+      for (const d of docs || []) {
+        const path = String(d?.ref?.path || '');
+        if (!path || seenPaths.has(path)) continue;
+        if (requireNestedPath && !path.startsWith('storeSyncEvents/')) continue;
+        seenPaths.add(path);
+        const pathStoreKey = path.startsWith('storeSyncEvents/') && path.includes('/events/')
+          ? String(d?.ref?.parent?.parent?.id || '')
+          : '';
+        scannedDocs.push({ docSnap: d, pathStoreKey });
+      }
+    };
+
+    // 1. Read nested storeSyncEvents/{storeKey}/events for each known candidate key
+    for (const key of candidateKeys) {
+      try {
+        const qFiltered = query(
+          collection(db, 'storeSyncEvents', key, 'events'),
+          where('eventType', 'in', inboundTypes),
+          limit(150)
+        );
+        const snap = await getDocs(qFiltered);
+        collectDocs(snap.docs, true);
+      } catch {}
+      try {
+        const qAll = query(collection(db, 'storeSyncEvents', key, 'events'), limit(150));
+        const snap = await getDocs(qAll);
+        collectDocs(snap.docs, true);
+      } catch {}
+    }
+
+    // 2. Collection group fallback for any unknown {storeKey} subcollections
+    try {
+      const qGroup = query(collectionGroup(db, 'events'), limit(200));
+      const snapGroup = await getDocs(qGroup);
+      collectDocs(snapGroup.docs, true);
+    } catch {}
+
+    // 3. Legacy flat storeSyncEvents/{eventId} fallback
+    try {
+      const qFlat = query(collection(db, 'storeSyncEvents'), limit(120));
+      const snapFlat = await getDocs(qFlat);
+      collectDocs(snapFlat.docs, false);
+    } catch {}
+
+    const parseDocTimestamp = (data: Record<string, any>): string => {
+      const candidates = [data.timestamp, data.createdAt, data.updatedAt, data.sentAt];
+      for (const rawTs of candidates) {
+        if (typeof rawTs === 'string' && !Number.isNaN(Date.parse(rawTs))) {
+          return rawTs;
+        }
+        if (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0) {
+          return new Date(rawTs).toISOString();
+        }
+        if (rawTs && typeof rawTs.toDate === 'function') {
+          try {
+            return rawTs.toDate().toISOString();
+          } catch {}
+        }
+      }
+      return nowIso;
+    };
+
+    const out: FirestoreStoreSyncEventRecord[] = [];
+    const seenEventIds = new Set<string>();
+
+    for (const { docSnap: d, pathStoreKey } of scannedDocs) {
       const data = d.data() || {};
       const docEnv = String(data.environment || data.env || 'test').toLowerCase();
       if (docEnv === 'production' || docEnv === 'prod') continue;
@@ -8170,15 +8260,21 @@ export async function fetchStoreSyncEventsFromFirestore(params?: {
       const source = String(data.source || '').trim().toLowerCase();
       if (direction === 'kenax_to_xadik' || source === 'kenax') continue;
 
-      const rawType = String(data.eventType || '').trim().toLowerCase();
+      const rawType = String(data.eventType || data.type || data.kind || '')
+        .trim()
+        .toLowerCase();
       if (!rawType) continue;
 
-      const docWidgetId = String(data.widgetId || data.storeId || '').trim();
+      const docWidgetId = String(
+        data.widgetId || data.storeId || data.storeKey || pathStoreKey || ''
+      ).trim();
       if (widgetIdFilter && docWidgetId && docWidgetId !== widgetIdFilter) continue;
 
       const convId = String(data.conversationId || data.threadId || '').trim();
       const custPhone =
-        normalizeBDPhoneNumber(String(data.customerPhone || data.phone || '')) || '';
+        normalizeBDPhoneNumber(
+          String(data.customerPhone || data.phone || data.mobile || data.customerMobile || '')
+        ) || '';
       if (convIdFilter || phoneFilter) {
         const matchesConv = Boolean(convIdFilter && convId && convId === convIdFilter);
         const matchesPhone = Boolean(phoneFilter && custPhone && custPhone === phoneFilter);
@@ -8186,27 +8282,32 @@ export async function fetchStoreSyncEventsFromFirestore(params?: {
       }
 
       const text = String(
-        data.text || data.botReplyText || data.reply || data.message || ''
+        data.text ||
+          data.replyText ||
+          data.botReplyText ||
+          data.staffReplyText ||
+          data.reply ||
+          data.message ||
+          ''
       ).trim();
       if ((rawType === 'merchant_reply' || rawType === 'human_reply') && !text) continue;
 
-      const rawTs = data.timestamp ?? data.createdAt;
-      let tsIso = nowIso;
-      if (typeof rawTs === 'string' && !Number.isNaN(Date.parse(rawTs))) {
-        tsIso = rawTs;
-      } else if (rawTs && typeof rawTs.toDate === 'function') {
-        tsIso = rawTs.toDate().toISOString();
-      }
+      const evId = String(data.eventId || data.externalMessageId || d.id).trim();
+      if (!evId || seenEventIds.has(evId)) continue;
+      seenEventIds.add(evId);
+
+      const tsIso = parseDocTimestamp(data);
 
       out.push({
-        eventId: String(data.eventId || data.externalMessageId || d.id).trim(),
+        eventId: evId,
         eventType: rawType,
         conversationId: convId || (custPhone ? `cust-${custPhone}` : ''),
         customerPhone: custPhone,
         text,
-        staffName: String(data.staffName || data.senderName || 'XADIK').trim(),
+        staffName: String(data.staffName || data.senderName || data.agentName || 'XADIK').trim(),
         timestamp: tsIso,
         widgetId: docWidgetId,
+        ...(pathStoreKey ? { storeKey: pathStoreKey } : {}),
         ...(typeof data.humanTakeover === 'boolean' ? { humanTakeover: data.humanTakeover } : {}),
         ...(typeof data.aiEnabled === 'boolean' ? { aiEnabled: data.aiEnabled } : {}),
         direction: data.direction,

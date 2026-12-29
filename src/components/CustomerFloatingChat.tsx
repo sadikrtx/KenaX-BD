@@ -45,6 +45,7 @@ import {
   reconcileUnifiedConversationFromServer,
   recordStorefrontChatExchange,
   setUnifiedHumanTakeover,
+  sortChatBotMessagesChronologically,
   subscribeChatBotUnifiedSync,
 } from '../lib/chatBotUnifiedSync';
 import { canonicalizeBdPhone } from '../utils/phoneUtils';
@@ -111,6 +112,7 @@ interface ChatMessage {
   text: string;
   timestamp: string;
   rawTimestamp?: string;
+  seq?: number;
   status?: 'sent' | 'delivered' | 'read';
   sourceBot?: string;
   sourceBotLabel?: string;
@@ -561,6 +563,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     name: botName,
   });
   const seenStaffMsgIdsRef = useRef<Set<string>>(new Set());
+  const msgSeqRef = useRef<number>(1);
+  const nextMsgSeq = () => ++msgSeqRef.current;
+  const sortWidgetMessages = (list: ChatMessage[]): ChatMessage[] =>
+    sortChatBotMessagesChronologically(list);
 
   const playReplyChime = () => {
     if (!widgetSoundEnabled || typeof window === 'undefined') return;
@@ -603,10 +609,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
   // Live sync FULL thread history (customer, bot, staff & XADIK merchant replies) from local unified store + server poll
   useEffect(() => {
+    let sessionPhoneFallback = '';
+    try {
+      const savedProf = window.sessionStorage?.getItem('kenax_customer_chat_profile');
+      if (savedProf) sessionPhoneFallback = String(JSON.parse(savedProf)?.phone || '');
+    } catch {}
+    const effectivePhone = widgetCustomerPhone || sessionPhoneFallback;
+    const canonEffectivePhone = canonicalizeBdPhone(effectivePhone);
     const resolvedId =
       serverConversationId ||
-      (widgetCustomerPhone ? getUnifiedConversationByPhone(widgetCustomerPhone)?.id : undefined);
-    if (!resolvedId) return;
+      (canonEffectivePhone ? getUnifiedConversationByPhone(canonEffectivePhone)?.id : undefined);
 
     const isOptimisticWidgetMsgId = (id?: string) =>
       Boolean(
@@ -628,13 +640,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         m.eventType === 'merchant_reply' ||
         m.sourceBot === 'xadik_human' ||
         String(m.sourceBotLabel || '').includes('মানুষ · XADIK');
-      const isStaff = m.sender === 'staff' || isMerchantHuman;
+      const isStaff = m.sender === 'staff' || m.sender === 'support' || isMerchantHuman;
       const sender: ChatMessage['sender'] = isStaff
         ? 'support'
         : m.sender === 'customer'
           ? 'customer'
           : 'bot';
-      const rawTs = String(m.timestamp || getCalibratedNowIso());
+      const rawTs = String(m.rawTimestamp || m.timestamp || getCalibratedNowIso());
       return {
         id: m.id,
         sender,
@@ -649,6 +661,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             : m.sourceBotLabel,
         staffName: m.staffName,
         rawTimestamp: rawTs,
+        seq: typeof m.seq === 'number' ? m.seq : undefined,
         timestamp: formatDhakaTime(rawTs),
         status: 'read',
       };
@@ -673,7 +686,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         const hasOnlyWelcome =
           prev.length === 1 && prev[0]?.id?.startsWith('welcome-');
         if (hasOnlyWelcome) {
-          return mapped;
+          return sortWidgetMessages(mapped);
         }
         const next = [...prev];
         let changed = false;
@@ -717,17 +730,20 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               incoming.sourceBot === 'xadik_human'
                 ? 'মানুষ · XADIK'
                 : incoming.sourceBotLabel || existing.sourceBotLabel;
+            const nextSeq = existing.seq ?? incoming.seq;
             if (
               nextId !== existing.id ||
               nextFormattedTs !== existing.timestamp ||
               nextRawTs !== existing.rawTimestamp ||
-              nextSourceLabel !== existing.sourceBotLabel
+              nextSourceLabel !== existing.sourceBotLabel ||
+              nextSeq !== existing.seq
             ) {
               next[matchIdx] = {
                 ...existing,
                 id: nextId,
                 rawTimestamp: nextRawTs,
                 timestamp: nextFormattedTs,
+                seq: nextSeq,
                 sourceBot: incoming.sourceBot || existing.sourceBot,
                 sourceBotLabel: nextSourceLabel,
                 staffName: incoming.staffName || existing.staffName,
@@ -740,16 +756,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           }
         }
 
-        if (!changed) return prev;
-        return next.sort((a, b) => {
-          const aWelcome = a.id.startsWith('welcome-') ? 0 : 1;
-          const bWelcome = b.id.startsWith('welcome-') ? 0 : 1;
-          if (aWelcome !== bWelcome) return aWelcome - bWelcome;
-          const ta = Date.parse(a.rawTimestamp || '') || 0;
-          const tb = Date.parse(b.rawTimestamp || '') || 0;
-          if (ta && tb && ta !== tb) return ta - tb;
-          return 0;
-        });
+        const sorted = sortWidgetMessages(next);
+        const orderChanged =
+          sorted.length === prev.length &&
+          sorted.some((item, idx) => item.id !== prev[idx]?.id);
+        if (!changed && !orderChanged) return prev;
+        return sorted;
       });
 
       if (newlyAddedStaff && isPoll) {
@@ -762,15 +774,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
     const syncFromUnified = () => {
       const conv =
-        getUnifiedConversationById(resolvedId) ||
-        (widgetCustomerPhone ? getUnifiedConversationByPhone(widgetCustomerPhone) : null);
+        (resolvedId ? getUnifiedConversationById(resolvedId) : null) ||
+        (canonEffectivePhone ? getUnifiedConversationByPhone(canonEffectivePhone) : null);
       if (conv) {
         setIsHumanTakeoverActive(Boolean(conv.humanTakeover));
         if (conv.messages?.length) mergeThreadMessages(conv.messages, true);
       }
     };
 
-    syncFromUnified();
+    if (resolvedId || canonEffectivePhone) {
+      syncFromUnified();
+    }
 
     const unsubscribeUnified = subscribeChatBotUnifiedSync(syncFromUnified);
 
@@ -778,13 +792,43 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     const pollServer = async () => {
       try {
         if (isXadikActive && isPreviewEnvironment()) {
-          void syncInboundXadikMerchantEvents({
+          const syncRes = await syncInboundXadikMerchantEvents({
             widgetId: xadikWidgetState.widgetId || undefined,
-            conversationId: resolvedId,
-            phone: widgetCustomerPhone || undefined,
+            storeKey: xadikWidgetState.widgetId || undefined,
+            conversationId: resolvedId || undefined,
+            phone: canonEffectivePhone || undefined,
             propagateStateToWorker: false,
           });
+          const matchingReplyEvents = (syncRes.events || []).filter((ev) => {
+            const evType = String(ev?.eventType || '').toLowerCase();
+            if (evType !== 'merchant_reply' && evType !== 'human_reply') return false;
+            if (!String(ev?.text || '').trim()) return false;
+            const matchesConv = Boolean(resolvedId && ev.conversationId === resolvedId);
+            const evCanon = canonicalizeBdPhone(ev.customerPhone || '');
+            const matchesPhone = Boolean(canonEffectivePhone && evCanon && evCanon === canonEffectivePhone);
+            return matchesConv || matchesPhone;
+          });
+          if (matchingReplyEvents.length > 0) {
+            setIsHumanTakeoverActive(true);
+            mergeThreadMessages(
+              matchingReplyEvents.map((ev) => ({
+                id: ev.eventId,
+                sender: 'staff',
+                eventType: ev.eventType,
+                sourceBot: 'xadik_human',
+                sourceBotLabel: 'মানুষ · XADIK',
+                staffName: ev.staffName || 'XADIK',
+                text: ev.text,
+                timestamp: ev.timestamp || getCalibratedNowIso(),
+              })),
+              true
+            );
+            if (!resolvedId && matchingReplyEvents[0]?.conversationId) {
+              setServerConversationId(matchingReplyEvents[0].conversationId);
+            }
+          }
         }
+        if (!resolvedId) return;
         const res = await fetch(
           buildBackendApiUrl(`/api/chatbot/conversation/${encodeURIComponent(resolvedId)}/poll`),
           { cache: 'no-store', headers: { Accept: 'application/json', ...getEnvApiHeaders() } }
@@ -805,7 +849,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           }
           const existingLocal =
             getUnifiedConversationById(resolvedId) ||
-            (widgetCustomerPhone ? getUnifiedConversationByPhone(widgetCustomerPhone) : null);
+            (canonEffectivePhone ? getUnifiedConversationByPhone(canonEffectivePhone) : null);
           const serverHasHumanChange =
             typeof payload?.humanTakeover === 'boolean' &&
             existingLocal &&
@@ -821,7 +865,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               botName: existingLocal?.botName || botName,
               visitorIp: existingLocal?.visitorIp || 'browser',
               customerName: existingLocal?.customerName,
-              customerPhone: existingLocal?.customerPhone || widgetCustomerPhone || undefined,
+              customerPhone: existingLocal?.customerPhone || effectivePhone || undefined,
               outcome: existingLocal?.outcome || 'inquiry',
               humanTakeover:
                 typeof payload?.humanTakeover === 'boolean'
@@ -850,7 +894,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       void pollServer();
       pollTimer = window.setInterval(pollServer, 4000);
       window.addEventListener('focus', onFocusPoll);
-    } else if (isPreviewEnvironment()) {
+    } else if (isPreviewEnvironment() && (resolvedId || canonEffectivePhone)) {
       pollTimer = window.setInterval(pollServer, 12000);
       window.addEventListener('focus', onFocusPoll);
     }
@@ -996,7 +1040,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
           const cleaned = parsed.filter((m) => m && m.id !== 'ai-welcome-lang');
-          if (cleaned.length > 0) return cleaned;
+          if (cleaned.length > 0) return sortChatBotMessagesChronologically(cleaned);
         }
       }
     } catch {}
@@ -1005,6 +1049,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       ? `আসসালামু আলাইকুম স্যার! **${resolvedXadikBotName}**-তে আপনাকে স্বাগতম।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের কালেকশন দেখতে চান?`
       : customWelcome ||
         `আসসালামু আলাইকুম স্যার! **${siteSettings.siteName || 'KenaX BD'}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
+    const welcomeIso = getCalibratedNowIso();
     return [
       {
         id: `welcome-${Date.now()}`,
@@ -1012,7 +1057,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         sourceBot: effectiveProviderKey,
         sourceBotLabel: effectiveSourceLabel,
         text: initialWelcomeText,
-        timestamp: formatDhakaTime(),
+        rawTimestamp: welcomeIso,
+        seq: 0,
+        timestamp: formatDhakaTime(welcomeIso),
         status: 'read',
       },
     ];
@@ -1457,11 +1504,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       ];
     });
 
+    const selMs = getCalibratedNowMs();
+    const selUserIso = new Date(selMs).toISOString();
+    const selBotIso = new Date(selMs + 1).toISOString();
     const userSelectMsg: ChatMessage = {
-      id: `ai-u-sel-${Date.now()}`,
+      id: `ai-u-sel-${selMs}`,
       sender: 'customer',
       text: `আমি "${pName}" কার্টে/অর্ডারে যোগ করতে চাই।`,
-      timestamp: formatDhakaTime(),
+      rawTimestamp: selUserIso,
+      seq: nextMsgSeq(),
+      timestamp: formatDhakaTime(selUserIso),
       status: 'sent',
     };
 
@@ -1476,10 +1528,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     }
 
     const botGuideMsg: ChatMessage = {
-      id: `ai-b-sel-${Date.now()}`,
+      id: `ai-b-sel-${selMs + 1}`,
       sender: 'bot',
       text: `✨ চমৎকার পছন্দ! **${pName}** আপনার অর্ডার কার্টে যুক্ত করা হয়েছে (প্রোডাক্টের মূল্য: ৳${unitPrice.toLocaleString()})।${variationGuide}\n\nঅর্ডার কনফার্মেশন ফর্মটি নিচে শুরু থেকে খোলা হয়েছে — নাম, মোবাইল নম্বর ও ঠিকানা দিয়ে **'অর্ডার কনফার্ম করুন'** বাটনে চাপ দিন।`,
-      timestamp: formatDhakaTime(),
+      rawTimestamp: selBotIso,
+      seq: nextMsgSeq(),
+      timestamp: formatDhakaTime(selBotIso),
       quickReplies: [
         { label: '💵 Cash on Delivery', text: 'Cash on Delivery-তে নিতে চাই' },
         { label: '🚚 ডেলিভারি চার্জ অগ্রিম', text: 'শুধু ডেলিভারি চার্জ অগ্রিম দেব' },
@@ -1487,7 +1541,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       ],
     };
 
-    setAiMessages((prev) => [...prev, userSelectMsg, botGuideMsg]);
+    setAiMessages((prev) => sortWidgetMessages([...prev, userSelectMsg, botGuideMsg]));
 
     // Scroll to start of the order form
     shouldScrollToOrderFormTop.current = true;
@@ -1575,39 +1629,48 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         // EXACT MATCH FOUND!
         const ord = data.order;
         const stDetails = getStatusBanglaDetails(ord.status);
+        const trackResIso = getCalibratedNowIso();
 
         const botMsg: ChatMessage = {
           id: `ai-track-res-${Date.now()}`,
           sender: 'bot',
           text: `📦 **আপনার অর্ডার ট্র্যাকিং রিপোর্ট:**\n\n🔹 **অর্ডার আইডি:** #${ord.id}\n🔹 **গ্রাহকের নাম:** ${ord.customerName || ord.deliveryName || 'সম্মানিত গ্রাহক'}\n🔹 **মোবাইল নম্বর:** ${ord.customerMobile || ord.deliveryMobile}\n\n🟢 **অর্ডারের বর্তমান অবস্থা:** ${stDetails.badge}\n📝 **স্ট্যাটাস বিবরণ:** ${stDetails.description}\n\n📍 **ডেলিভারি ঠিকানা:** ${ord.deliveryAddress || ord.fullAddress || 'N/A'}\n💰 **মোট পরিশোধযোগ্য (বকেয়া):** ৳${Number(ord.dueAmount ?? (ord.totalAmount || ord.total || 0)).toLocaleString()}`,
-          timestamp: formatDhakaTime(),
+          rawTimestamp: trackResIso,
+          seq: nextMsgSeq(),
+          timestamp: formatDhakaTime(trackResIso),
           trackedOrder: ord,
           suggestedProducts: [], // Strictly NO suggested products shown on order tracking
         };
 
-        setAiMessages((prev) => [...prev, botMsg]);
+        setAiMessages((prev) => sortWidgetMessages([...prev, botMsg]));
       } else if (data.matchType === 'mismatch') {
         // MISMATCH SCENARIO
+        const mismatchIso = getCalibratedNowIso();
         const botMsg: ChatMessage = {
           id: `ai-track-mismatch-${Date.now()}`,
           sender: 'bot',
           text: `❌ **অর্ডারের তথ্যে গরমিল রয়েছে!**\n\nআপনার এই নাম্বারে কোন অর্ডার নাই কিংবা এই অর্ডার আইডিতে ভুল। আপনি সঠিক নাম্বার কিংবা সঠিক অর্ডার আইডি দিয়ে পুনরায় চেষ্টা করুন।`,
-          timestamp: formatDhakaTime(),
+          rawTimestamp: mismatchIso,
+          seq: nextMsgSeq(),
+          timestamp: formatDhakaTime(mismatchIso),
           isTrackForm: true, // Re-open tracking form card
           suggestedProducts: [], // Strictly NO products shown
         };
-        setAiMessages((prev) => [...prev, botMsg]);
+        setAiMessages((prev) => sortWidgetMessages([...prev, botMsg]));
       } else {
         // NO ORDER FOUND FOR THAT MOBILE / ORDER ID
+        const notFoundIso = getCalibratedNowIso();
         const botMsg: ChatMessage = {
           id: `ai-track-notfound-${Date.now()}`,
           sender: 'bot',
           text: `❌ **কোনো অর্ডার পাওয়া যায়নি!**\n\nআপনার প্রদত্ত অর্ডার আইডি বা মোবাইল নম্বর দিয়ে কোনো অর্ডার রেকর্ড পাওয়া যায়নি। অনুগ্রহ করে সঠিক তথ্য দিয়ে পুনরায় চেষ্টা করুন:`,
-          timestamp: formatDhakaTime(),
+          rawTimestamp: notFoundIso,
+          seq: nextMsgSeq(),
+          timestamp: formatDhakaTime(notFoundIso),
           isTrackForm: true,
           suggestedProducts: [],
         };
-        setAiMessages((prev) => [...prev, botMsg]);
+        setAiMessages((prev) => sortWidgetMessages([...prev, botMsg]));
       }
     } catch {
       setTrackErrorMsg('সার্ভারে যোগাযোগ করতে সমস্যা হয়েছে, অনুগ্রহ করে আবার চেষ্টা করুন।');
@@ -1663,24 +1726,31 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       }
       setIsOrderBoxMinimized(true);
 
+      const trackMs = getCalibratedNowMs();
+      const trackUserIso = new Date(trackMs).toISOString();
+      const trackBotIso = new Date(trackMs + 1).toISOString();
       const userMsg: ChatMessage = {
-        id: `ai-u-${Date.now()}`,
+        id: `ai-u-${trackMs}`,
         sender: 'customer',
         text: textToSend,
-        timestamp: formatDhakaTime(),
+        rawTimestamp: trackUserIso,
+        seq: nextMsgSeq(),
+        timestamp: formatDhakaTime(trackUserIso),
         status: 'sent',
       };
 
       const trackFormMsg: ChatMessage = {
-        id: `ai-track-form-${Date.now()}`,
+        id: `ai-track-form-${trackMs + 1}`,
         sender: 'bot',
         text: `🔍 **অর্ডার ট্র্যাকিং সিস্টেম**\n\nআপনার অর্ডারের সঠিক বর্তমান অবস্থা জানতে নিচে আপনার **অর্ডার আইডি** এবং **১১ ডিজিটের মোবাইল নম্বর** দিন:`,
-        timestamp: formatDhakaTime(),
+        rawTimestamp: trackBotIso,
+        seq: nextMsgSeq(),
+        timestamp: formatDhakaTime(trackBotIso),
         isTrackForm: true,
         suggestedProducts: [], // CRITICAL: NO PRODUCTS OR CATEGORIES SHOWN AT THIS STAGE
       };
 
-      setAiMessages((prev) => [...prev, userMsg, trackFormMsg]);
+      setAiMessages((prev) => sortWidgetMessages([...prev, userMsg, trackFormMsg]));
       setAiInput('');
       return;
     }
@@ -1730,18 +1800,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       ]);
     }
     const calibratedNowMs = getCalibratedNowMs();
-    const calibratedNowIso = getCalibratedNowIso();
+    const calibratedNowIso = new Date(calibratedNowMs).toISOString();
     const userMsgId = `ai-u-${calibratedNowMs}`;
     const userMsg: ChatMessage = {
       id: userMsgId,
       sender: 'customer',
       text: textToSend,
       rawTimestamp: calibratedNowIso,
+      seq: nextMsgSeq(),
       timestamp: formatDhakaTime(calibratedNowIso),
       status: 'sent',
     };
 
-    setAiMessages((prev) => [...prev, userMsg]);
+    setAiMessages((prev) => sortWidgetMessages([...prev, userMsg]));
     setAiInput('');
     setIsAiThinking(true);
 
@@ -1823,16 +1894,21 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined
       );
 
-      setAiMessages((prev) => [
-        ...prev,
-        {
-          id: `ai-handoff-${Date.now()}`,
-          sender: 'bot',
-          text: handoffReply,
-          timestamp: formatDhakaTime(),
-          status: 'read',
-        },
-      ]);
+      const handoffIso = new Date(Math.max(getCalibratedNowMs(), calibratedNowMs + 1)).toISOString();
+      setAiMessages((prev) =>
+        sortWidgetMessages([
+          ...prev,
+          {
+            id: `ai-handoff-${Date.now()}`,
+            sender: 'bot',
+            text: handoffReply,
+            rawTimestamp: handoffIso,
+            seq: nextMsgSeq(),
+            timestamp: formatDhakaTime(handoffIso),
+            status: 'read',
+          },
+        ])
+      );
       setIsAiThinking(false);
       return;
     }
@@ -1879,13 +1955,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           suggestedProds = getSortedPopularProducts(products || [], orders || [], wishlist || [], cart || [], 4);
         }
 
-        const botMsgId = `ai-b-${getCalibratedNowMs()}`;
-        const botMsgTsIso = getCalibratedNowIso();
+        const botMsgMs = Math.max(getCalibratedNowMs(), calibratedNowMs + 1);
+        const botMsgId = `ai-b-${botMsgMs}`;
+        const botMsgTsIso = new Date(botMsgMs).toISOString();
         const botMsg: ChatMessage = {
           id: botMsgId,
           sender: 'bot',
           text: ruleMatch.replyText,
           rawTimestamp: botMsgTsIso,
+          seq: nextMsgSeq(),
           timestamp: formatDhakaTime(botMsgTsIso),
           actionLinks: actionLinks.length > 0 ? actionLinks : undefined,
           suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
@@ -1901,7 +1979,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           botReplyText: ruleMatch.replyText,
           customerMessageId: userMsgId,
           botMessageId: botMsgId,
-          timestamp: botMsgTsIso,
+          timestamp: calibratedNowIso,
           botId: activeEngineMeta.brainId,
           botName: activeServerBot.name || botName,
           sourceBot: effectiveProviderKey,
@@ -1938,7 +2016,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           })
           .catch(() => {});
 
-        setAiMessages((prev) => [...prev, botMsg]);
+        setAiMessages((prev) => sortWidgetMessages([...prev, botMsg]));
         setIsAiThinking(false);
         return;
       }
@@ -2593,25 +2671,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const currentCalibratedMs = getCalibratedNowMs();
       const authReplyMs = Math.max(explicitServerMs, currentCalibratedMs);
       const userNeedsCorrection = Math.abs(authReplyMs - calibratedNowMs) > 10_000;
+      const correctedUserMs = userNeedsCorrection ? Math.max(1, authReplyMs - 200) : calibratedNowMs;
       const correctedUserIso = userNeedsCorrection
-        ? new Date(authReplyMs - 200).toISOString()
+        ? new Date(correctedUserMs).toISOString()
         : calibratedNowIso;
-      const exchangeTsIso = new Date(
-        Math.max(authReplyMs, (Date.parse(correctedUserIso) || 0) + 1)
-      ).toISOString();
+      const exchangeTsMs = Math.max(authReplyMs, correctedUserMs + 1);
+      const exchangeTsIso = new Date(exchangeTsMs).toISOString();
 
-      if (userNeedsCorrection) {
-        const formattedCorrectedUser = formatDhakaTime(correctedUserIso);
-        setAiMessages((prev) =>
-          prev.map((m) =>
-            m.id === userMsgId
-              ? { ...m, rawTimestamp: correctedUserIso, timestamp: formattedCorrectedUser }
-              : m
-          )
-        );
-      }
-
-      const botMsgId = `ai-b-${Date.parse(exchangeTsIso) || getCalibratedNowMs()}`;
+      const botMsgId = `ai-b-${exchangeTsMs}`;
       const botMsg: ChatMessage = {
         id: botMsgId,
         sender: 'bot',
@@ -2619,6 +2686,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         sourceBotLabel: msgSourceLabel,
         text: botReply,
         rawTimestamp: exchangeTsIso,
+        seq: nextMsgSeq(),
         timestamp: formatDhakaTime(exchangeTsIso),
         status: 'read',
         suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
@@ -2748,20 +2816,34 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         }).catch(() => {});
       }
 
-      setAiMessages((prev) => [...prev, botMsg]);
+      setAiMessages((prev) => {
+        const formattedCorrectedUser = userNeedsCorrection ? formatDhakaTime(correctedUserIso) : '';
+        const updated = userNeedsCorrection
+          ? prev.map((m) =>
+              m.id === userMsgId
+                ? { ...m, rawTimestamp: correctedUserIso, timestamp: formattedCorrectedUser }
+                : m
+            )
+          : prev;
+        return sortWidgetMessages([...updated, botMsg]);
+      });
     } catch {
       // Offline fallback
-      const fallbackTs = getCalibratedNowIso();
-      setAiMessages((prev) => [
-        ...prev,
-        {
-          id: `ai-err-${getCalibratedNowMs()}`,
-          sender: 'bot',
-          text: `KenaX BD-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`,
-          rawTimestamp: fallbackTs,
-          timestamp: formatDhakaTime(fallbackTs),
-        },
-      ]);
+      const fallbackMs = Math.max(getCalibratedNowMs(), calibratedNowMs + 1);
+      const fallbackTs = new Date(fallbackMs).toISOString();
+      setAiMessages((prev) =>
+        sortWidgetMessages([
+          ...prev,
+          {
+            id: `ai-err-${fallbackMs}`,
+            sender: 'bot',
+            text: `KenaX BD-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`,
+            rawTimestamp: fallbackTs,
+            seq: nextMsgSeq(),
+            timestamp: formatDhakaTime(fallbackTs),
+          },
+        ])
+      );
     } finally {
       setIsAiThinking(false);
     }
@@ -3067,6 +3149,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         id: `ai-ord-confirm-${Date.now()}`,
         sender: 'bot',
         text: `🎉 **ধন্যবাদ ${orderCustomerName}! আপনার অর্ডারটি সফলভাবে 'Pending' (অপেক্ষমাণ) হিসেবে গ্রহণ করা হয়েছে।**\n\nঅর্ডার আইডি: **#${orderId}**।\nঅর্ডারকৃত পণ্য: **${mainProductName}**\nঠিকানা: **${fullComputedAddress}**\nমোট বিল: **৳${totalAmount.toLocaleString()}**\n${orderCreateAccount ? `🔐 **আপনার নামে নতুন কাস্টমার অ্যাকাউন্ট তৈরি সম্পন্ন হয়েছে!** (ইমেইল: ${orderCustomerEmail.trim()})\n` : ''}আমাদের প্রতিনিধি শীঘ্রই কল দিয়ে অর্ডারটি কনফার্ম করবেন।`,
+        rawTimestamp: getCalibratedNowIso(),
+        seq: nextMsgSeq(),
         timestamp: formatDhakaTime(),
         status: 'read',
         orderData: {
@@ -3089,7 +3173,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         actionLinks: undefined,
       };
 
-      setAiMessages((prev) => [...prev, confirmMsg]);
+      setAiMessages((prev) => sortWidgetMessages([...prev, confirmMsg]));
       setOrderCartItems([]);
       setActiveOrderProduct(null);
       setIsOrderBoxMinimized(true);
@@ -4883,25 +4967,31 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                         setTimeout(() => {
                           orderFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                         }, 100);
+                        const reopenIso = getCalibratedNowIso();
                         const promptMsg: ChatMessage = {
                           id: `ai-reopen-input-${Date.now()}`,
                           sender: 'bot',
                           text: selectedLanguage === 'en'
                             ? `Sir, the order details form for **${prodToOpen.name || prodToOpen.title}** is opened.`
                             : `স্যার, আপনার নির্বাচন করা **${prodToOpen.name || prodToOpen.title}** এর অর্ডার ফর্মটি আবার অন করা হয়েছে।`,
-                          timestamp: formatDhakaTime(),
+                          rawTimestamp: reopenIso,
+                          seq: nextMsgSeq(),
+                          timestamp: formatDhakaTime(reopenIso),
                         };
-                        setAiMessages((prev) => [...prev, promptMsg]);
+                        setAiMessages((prev) => sortWidgetMessages([...prev, promptMsg]));
                       } else {
+                        const orderPromptIso = getCalibratedNowIso();
                         const promptMsg: ChatMessage = {
                           id: `ai-order-prompt-input-${Date.now()}`,
                           sender: 'bot',
                           text: selectedLanguage === 'en'
                             ? `Sir, please select a product or tell me which product you want to order!`
                             : `স্যার, পছন্দমতো যেকোনো প্রোডাক্ট সিলেক্ট করুন অথবা যে পণ্যটি অর্ডার করতে চান তার নাম লিখে জানান!`,
-                          timestamp: formatDhakaTime(),
+                          rawTimestamp: orderPromptIso,
+                          seq: nextMsgSeq(),
+                          timestamp: formatDhakaTime(orderPromptIso),
                         };
-                        setAiMessages((prev) => [...prev, promptMsg]);
+                        setAiMessages((prev) => sortWidgetMessages([...prev, promptMsg]));
                       }
                     }
                   }}

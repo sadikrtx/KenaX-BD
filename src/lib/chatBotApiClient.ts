@@ -1638,6 +1638,7 @@ export interface InboundXadikSyncEvent {
   staffName?: string;
   timestamp?: string;
   widgetId?: string;
+  storeKey?: string;
   humanTakeover?: boolean;
   aiEnabled?: boolean;
 }
@@ -1669,12 +1670,15 @@ function markConsumedXadikEventIds(ids: string[]): void {
 }
 
 /**
- * TEST-only inbound XADIK poller reading `storeSyncEvents` (Express endpoint or direct Firestore fallback).
+ * TEST-only inbound XADIK poller reading `storeSyncEvents/{storeKey}/events` and flat `storeSyncEvents`
+ * via Express endpoint AND direct Firestore fallback.
  * Applies merchant_reply/human_reply once on the shop side ("মানুষ · XADIK") AND propagates
  * bidirectional human_takeover / ai_resumed state transitions into KenaX unified store + Worker.
  */
 export async function syncInboundXadikMerchantEvents(params?: {
   widgetId?: string;
+  storeKey?: string;
+  storeKeys?: string[];
   conversationId?: string;
   phone?: string;
   propagateStateToWorker?: boolean;
@@ -1686,12 +1690,14 @@ export async function syncInboundXadikMerchantEvents(params?: {
     const qs = new URLSearchParams();
     qs.set('env', 'test');
     if (params?.widgetId) qs.set('widgetId', params.widgetId);
+    if (params?.storeKey) qs.set('storeKey', params.storeKey);
     if (params?.conversationId) qs.set('conversationId', params.conversationId);
     const canonPhone = canonicalizeBdPhone(params?.phone || '');
     if (canonPhone) qs.set('phone', canonPhone);
 
-    let rawEvents: InboundXadikSyncEvent[] = [];
+    const byEventId = new Map<string, InboundXadikSyncEvent>();
     let responseServerTime: string | undefined;
+    let expressSucceeded = false;
 
     const res = await fetch(`/api/chatbot/xadik/store-sync-events?${qs.toString()}`, {
       cache: 'no-store',
@@ -1702,15 +1708,33 @@ export async function syncInboundXadikMerchantEvents(params?: {
       const data = await res.json().catch(() => ({}));
       calibrateFromResponse(res, data);
       responseServerTime = data?.serverTime;
-      rawEvents = Array.isArray(data?.events) ? data.events : [];
-    } else {
-      // Firebase Hosting fallback: query Firestore `storeSyncEvents` directly when staff is authenticated
-      rawEvents = await fetchStoreSyncEventsFromFirestore({
+      if (data?.ok !== false && Array.isArray(data?.events)) {
+        expressSucceeded = true;
+        for (const ev of data.events) {
+          if (ev?.eventId) byEventId.set(String(ev.eventId), ev);
+        }
+      }
+    }
+
+    // Query direct Firestore fallback when Express failed, returned !ok, or returned 0 events
+    if (!expressSucceeded || byEventId.size === 0) {
+      const fsEvents = await fetchStoreSyncEventsFromFirestore({
         widgetId: params?.widgetId,
+        storeKey: params?.storeKey,
+        storeKeys: params?.storeKeys,
         conversationId: params?.conversationId,
         phone: canonPhone || params?.phone,
       });
+      for (const ev of fsEvents) {
+        if (ev?.eventId && !byEventId.has(ev.eventId)) {
+          byEventId.set(ev.eventId, ev);
+        }
+      }
     }
+
+    const rawEvents = Array.from(byEventId.values()).sort(
+      (a, b) => (Date.parse(a.timestamp || '') || 0) - (Date.parse(b.timestamp || '') || 0)
+    );
 
     const consumed = readConsumedXadikEventIds();
     const newlyAppliedIds: string[] = [];

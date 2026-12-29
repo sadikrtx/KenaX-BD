@@ -749,6 +749,7 @@ export function addUnifiedStaffReply(
     sender: 'staff' as const,
     sourceBot: isMerchantXadik ? 'xadik_human' : options?.sourceBot || 'human',
     sourceBotLabel: isMerchantXadik ? 'মানুষ · XADIK' : options?.sourceBotLabel || 'Human',
+    ...(options?.eventType ? { eventType: options.eventType } : {}),
     text: text.trim(),
     staffName: isMerchantXadik ? staffName || 'XADIK' : staffName,
     imageUrl: imageUrl || undefined,
@@ -783,6 +784,7 @@ export function addUnifiedStaffReply(
 export function recordUnifiedMerchantReply(params: {
   conversationId?: string;
   customerPhone?: string;
+  customerName?: string;
   text: string;
   eventId?: string;
   eventType?: 'human_reply' | 'merchant_reply';
@@ -791,9 +793,9 @@ export function recordUnifiedMerchantReply(params: {
 }): ChatBotConversation | null {
   const cleanText = String(params.text || '').trim();
   if (!cleanText) return null;
-  const list = loadUnifiedBotConversations();
+  let list = loadUnifiedBotConversations();
   const canon = canonicalizeBdPhone(params.customerPhone);
-  const target =
+  let target =
     (params.conversationId
       ? list.find(
           (c) =>
@@ -802,7 +804,45 @@ export function recordUnifiedMerchantReply(params: {
         )
       : undefined) ||
     (canon ? list.find((c) => getConvCanonicalPhone(c) === canon) : undefined);
-  if (!target) return null;
+
+  if (!target) {
+    if (!params.conversationId && !canon) return null;
+    const nowIso =
+      params.timestamp && !Number.isNaN(Date.parse(params.timestamp))
+        ? params.timestamp
+        : getCalibratedNowIso();
+    const fallbackId = params.conversationId || getCanonicalThreadId(canon);
+    const created: ChatBotConversation = {
+      id: fallbackId,
+      customerPhone: canon || 'ভিজিটর',
+      customerName: params.customerName || 'স্টোরফ্রন্ট ক্রেতা',
+      visitorIp: 'xadik-sync',
+      botId: 'brain-xadik_ai',
+      botName: 'XADIK AI',
+      sourceBot: 'xadik_ai',
+      sourceBotLabel: 'XADIK',
+      messages: [],
+      sessionMemory: canon ? { collectedPhone: canon } : {},
+      outcome: 'inquiry',
+      isTest: true,
+      humanTakeover: true,
+      aiEnabled: false,
+      takenOverBy: params.staffName || 'XADIK',
+      takenOverAt: nowIso,
+      unreadCount: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    list = mergeDuplicateCustomerThreads([created, ...list]);
+    saveUnifiedBotConversations(list);
+    target =
+      list.find(
+        (c) =>
+          c.id === fallbackId ||
+          (canon && getConvCanonicalPhone(c) === canon)
+      ) || created;
+  }
+
   return addUnifiedStaffReply(target.id, cleanText, params.staffName || 'XADIK', undefined, {
     messageId: params.eventId || undefined,
     sourceBot: 'xadik_human',
@@ -1283,12 +1323,61 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
       }
     }
   }
-  return out.sort((a, b) => {
-    const tDiff = (Date.parse(a.timestamp || '') || 0) - (Date.parse(b.timestamp || '') || 0);
-    if (tDiff !== 0) return tDiff;
-    const rank = (s?: string) => (s === 'customer' ? 0 : 1);
-    return rank(a.sender) - rank(b.sender);
+  return sortChatBotMessagesChronologically(out);
+}
+
+export function sortChatBotMessagesChronologically<
+  T extends {
+    id?: string;
+    sender?: string;
+    timestamp?: string;
+    rawTimestamp?: string;
+    seq?: number;
+  },
+>(msgs: T[]): T[] {
+  const senderRank = (s?: string) => (s === 'customer' ? 0 : s === 'bot' ? 1 : 2);
+  const items = msgs.map((m, origIdx) => {
+    const rawStr = m.rawTimestamp || m.timestamp || '';
+    let ms = Date.parse(rawStr) || 0;
+    if (!ms && m.id) {
+      const idMatch = String(m.id).match(/(\d{13})/);
+      if (idMatch) ms = Number(idMatch[1]) || 0;
+    }
+    return { m, origIdx, ms, seq: typeof m.seq === 'number' ? m.seq : null };
   });
+
+  // Normalize small clock recalibration skew (<= 15s) along explicit seq-ordered items before sorting
+  for (let i = 1; i < items.length; i++) {
+    const prev = items[i - 1];
+    const curr = items[i];
+    if (
+      prev.seq !== null &&
+      curr.seq !== null &&
+      curr.seq > prev.seq &&
+      curr.ms > 0 &&
+      prev.ms > 0 &&
+      curr.ms <= prev.ms &&
+      prev.ms - curr.ms <= 15_000
+    ) {
+      curr.ms = prev.ms + 1;
+    }
+  }
+
+  return items
+    .sort((a, b) => {
+      const aw = String(a.m.id || '').startsWith('welcome-') ? 0 : 1;
+      const bw = String(b.m.id || '').startsWith('welcome-') ? 0 : 1;
+      if (aw !== bw) return aw - bw;
+      if (a.ms > 0 && b.ms > 0 && a.ms !== b.ms) return a.ms - b.ms;
+      if (a.seq !== null && b.seq !== null && a.seq !== b.seq) return a.seq - b.seq;
+      if (a.ms === b.ms) {
+        const ra = senderRank(a.m.sender);
+        const rb = senderRank(b.m.sender);
+        if (ra !== rb) return ra - rb;
+      }
+      return a.origIdx - b.origIdx;
+    })
+    .map((x) => x.m);
 }
 
 function dedupeMessagesList(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
@@ -1428,7 +1517,7 @@ function mergeMessagesPreservingFullText(
     }
     return nm;
   });
-  return dedupeMessagesList(result);
+  return dedupeMessagesList([...result, ...prevMsgs]);
 }
 
 export function mergeConversationsWithUnified(
@@ -1470,12 +1559,26 @@ export function mergeConversationsWithUnified(
     }
     const prevUpdMs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
     const itemUpdMs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
-    const preferLocalHumanState = prevUpdMs > itemUpdMs;
     const mergedMessages = mergeMessagesPreservingFullText(prev.messages || [], item.messages || []);
     const fallbackCombined =
       (prev.messages?.length || 0) > mergedMessages.length
         ? dedupeMessagesList([...(item.messages || []), ...(prev.messages || [])])
         : mergedMessages;
+    const latestMerchantReplyMs = fallbackCombined.reduce((maxMs, m) => {
+      const isXadikStaff =
+        m.sender === 'staff' &&
+        (m.sourceBot === 'xadik_human' ||
+          m.eventType === 'merchant_reply' ||
+          m.eventType === 'human_reply' ||
+          String(m.sourceBotLabel || '').includes('মানুষ · XADIK'));
+      if (!isXadikStaff) return maxMs;
+      return Math.max(maxMs, Date.parse(m.timestamp || '') || 0);
+    }, 0);
+    const hasUnrefutedMerchantTakeover =
+      Boolean(prev.humanTakeover) &&
+      latestMerchantReplyMs > 0 &&
+      latestMerchantReplyMs >= itemUpdMs - 2_000;
+    const preferLocalHumanState = prevUpdMs > itemUpdMs || hasUnrefutedMerchantTakeover;
     map.set(item.id, {
       ...prev,
       ...item,

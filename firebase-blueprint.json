@@ -669,6 +669,27 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "entryKind", "sourceName", "amount", "date", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StoreSyncEvent": {
+      "title": "StoreSyncEvent",
+      "description": "Bidirectional XADIK sync event record for merchant replies and human/AI state transitions in TEST",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string" },
+        "eventType": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "threadId": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "text": { "type": "string" },
+        "staffName": { "type": "string" },
+        "widgetId": { "type": "string" },
+        "storeKey": { "type": "string" },
+        "humanTakeover": { "type": "boolean" },
+        "aiEnabled": { "type": "boolean" },
+        "timestamp": { "type": "string" },
+        "environment": { "type": "string" }
+      },
+      "required": ["eventId", "eventType", "timestamp"]
     }
   },
   "firestore": {
@@ -851,6 +872,14 @@
     "/staffSalaries/{docId}": {
       "schema": "StaffSalaryRecord",
       "description": "Super-Admin-only monthly salary, edit audit history, and manual deductions per staff member"
+    },
+    "/storeSyncEvents/{eventId}": {
+      "schema": "StoreSyncEvent",
+      "description": "Flat outbound/inbound XADIK sync events for TEST environment"
+    },
+    "/storeSyncEvents/{storeKey}/events/{eventId}": {
+      "schema": "StoreSyncEvent",
+      "description": "Per-store nested XADIK sync events including merchant_reply and state transitions for TEST environment"
     }
   }
 }

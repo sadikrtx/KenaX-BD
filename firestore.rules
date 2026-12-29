@@ -1513,6 +1513,16 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /storeSyncEvents/{storeKey}/events/{eventId} {
+      allow read: if isModeratorOrAbove();
+      allow write: if false;
+    }
+
+    match /{path=**}/events/{eventId} {
+      allow read: if isModeratorOrAbove();
+      allow write: if false;
+    }
+
     // Connectivity health-check document (read-only single doc)
     match /test/connection {
       allow get: if true;

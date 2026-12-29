@@ -356,17 +356,22 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     void loadList();
   }, [loadList]);
 
+  const effectiveXadikWidgetId =
+    serverOutbox?.widgetId || xadikSnap?.widgetId || '';
+
   useEffect(() => {
-    if (!isXadikActiveEngine) return;
     const snap = readXadikHandshakeSnapshot();
+    const resolvedWidgetId = effectiveXadikWidgetId || snap?.widgetId || '';
+    if (!isXadikActiveEngine && !resolvedWidgetId) return;
     setXadikSnap(snap);
-    void loadServerOutbox();
+    if (isXadikActiveEngine) void loadServerOutbox();
     let cancelled = false;
     const pullInboundMerchantEvents = async (alsoRefreshList = false) => {
       if (cancelled || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
       try {
         const res = await syncInboundXadikMerchantEvents({
-          widgetId: snap?.widgetId || undefined,
+          widgetId: resolvedWidgetId || undefined,
+          storeKey: resolvedWidgetId || undefined,
           propagateStateToWorker: true,
         });
         if (!cancelled && (res.appliedCount > 0 || alsoRefreshList)) {
@@ -383,7 +388,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isXadikActiveEngine, loadServerOutbox, loadList, onRefreshOverview]);
+  }, [isXadikActiveEngine, effectiveXadikWidgetId, loadServerOutbox, loadList, onRefreshOverview]);
 
   useEffect(() => {
     const onUpdated = () => {
@@ -546,14 +551,21 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         }
       }
 
-      // Step 3b: Also pull inbound merchant/human replies from XADIK storeSyncEvents
+      // Step 3b: Also pull inbound merchant/human replies from XADIK storeSyncEvents/{storeKey}/events
+      let inboundApplied = 0;
       if (!disconnected) {
         try {
-          await syncInboundXadikMerchantEvents({ widgetId });
+          const resolvedWId = serverOutbox?.widgetId || snap?.widgetId || (widgetId !== 'default' ? widgetId : '');
+          const inboundRes = await syncInboundXadikMerchantEvents({
+            widgetId: resolvedWId || undefined,
+            storeKey: resolvedWId || undefined,
+            propagateStateToWorker: true,
+          });
+          inboundApplied = inboundRes?.appliedCount || 0;
         } catch {}
       }
 
-      const totalConfirmed = totalServerSynced + clientSynced;
+      const totalConfirmed = totalServerSynced + clientSynced + inboundApplied;
       const remainingPending = Number(latestOutbox?.pendingCount || 0) + clientPending;
       const remainingFailed = Number(latestOutbox?.failedCount || 0) + clientFailed;
 

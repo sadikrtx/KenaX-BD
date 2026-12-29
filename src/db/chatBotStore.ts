@@ -600,9 +600,16 @@ export class ChatBotServerStore {
       this.bumpDailyAggregate(state, params.botId, params.botName, 'conversations', params.isTest);
     }
 
-    conv.messages.push(params.customerMessage);
+    const custMsg = { ...params.customerMessage };
+    const custMs = Date.parse(custMsg.timestamp || '') || 0;
+    conv.messages.push(custMsg);
     if (params.botMessage) {
-      conv.messages.push(params.botMessage);
+      const botMsg = { ...params.botMessage };
+      const botMs = Date.parse(botMsg.timestamp || '') || 0;
+      if (custMs > 0 && (botMs === 0 || botMs <= custMs)) {
+        botMsg.timestamp = new Date(custMs + 1).toISOString();
+      }
+      conv.messages.push(botMsg);
     }
     conv.unreadCount = (conv.unreadCount || 0) + 1;
     if (params.sessionMemory) {
@@ -674,19 +681,66 @@ export class ChatBotServerStore {
       sourceBot?: string;
       sourceBotLabel?: string;
       timestamp?: string;
+      eventType?: string;
+      seq?: number;
+      createIfMissing?: boolean;
+      customerPhone?: string;
+      customerName?: string;
+      botId?: string;
+      botName?: string;
+      isTest?: boolean;
     }
   ): ChatBotConversation | null {
     const state = this.readState();
-    const { primary: conv, siblings } = this.findConversationWithSiblings(
+    const canonPhone = normalizeBdPhone(options?.customerPhone || '');
+    const { primary: foundPrimary, siblings } = this.findConversationWithSiblings(
       state.conversations,
       conversationId
     );
-    if (!conv) return null;
+    let conv = foundPrimary;
+
+    if (!conv && canonPhone) {
+      const byPhone = state.conversations.find(
+        (c) => normalizeBdPhone(c.customerPhone || c.sessionMemory?.collectedPhone || '') === canonPhone
+      );
+      if (byPhone) {
+        conv = byPhone;
+        if (!siblings.includes(byPhone)) siblings.push(byPhone);
+      }
+    }
 
     const now =
       options?.timestamp && !Number.isNaN(Date.parse(options.timestamp))
         ? options.timestamp
         : new Date().toISOString();
+
+    if (!conv && options?.createIfMissing && (conversationId || canonPhone)) {
+      const newConv: ChatBotConversation = {
+        id: conversationId || `cust-${canonPhone}`,
+        visitorIp: 'xadik-sync',
+        botId: options.botId || 'brain-xadik_ai',
+        botName: options.botName || 'XADIK AI',
+        sourceBot: 'xadik_ai',
+        sourceBotLabel: 'XADIK',
+        customerPhone: canonPhone || 'ভিজিটর',
+        customerName: options.customerName || 'স্টোরফ্রন্ট ক্রেতা',
+        outcome: 'inquiry',
+        humanTakeover: true,
+        aiEnabled: false,
+        unreadCount: 0,
+        isTest: options.isTest ?? true,
+        messages: [],
+        sessionMemory: canonPhone ? { collectedPhone: canonPhone } : {},
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.conversations.unshift(newConv);
+      conv = newConv;
+      siblings.push(newConv);
+    }
+
+    if (!conv) return null;
+
     const cleanText = text.trim();
     const msgId =
       options?.messageId || `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
@@ -706,11 +760,20 @@ export class ChatBotServerStore {
         sender: 'staff',
         sourceBot: options?.sourceBot || 'human',
         sourceBotLabel: options?.sourceBotLabel || 'Human',
+        eventType: options?.eventType,
+        seq: options?.seq,
         text: cleanText,
         timestamp: now,
         staffName: staffName || 'Staff',
         imageUrl: imageUrl || undefined,
         readStatus: 'read',
+      });
+      conv.messages.sort((a, b) => {
+        const ta = Date.parse(a.timestamp || '') || 0;
+        const tb = Date.parse(b.timestamp || '') || 0;
+        if (ta !== tb) return ta - tb;
+        const rank = (s?: string) => (s === 'customer' ? 0 : s === 'bot' ? 1 : 2);
+        return rank(a.sender) - rank(b.sender);
       });
     }
     for (const s of siblings) {

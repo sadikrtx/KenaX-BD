@@ -1455,6 +1455,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     }
     try {
       const widgetIdFilter = typeof req.query.widgetId === 'string' ? req.query.widgetId.trim() : '';
+      const storeKeyQuery = typeof req.query.storeKey === 'string' ? req.query.storeKey.trim() : '';
       const convIdFilter = typeof req.query.conversationId === 'string' ? req.query.conversationId.trim() : '';
       const phoneFilter = normalizeBdPhone(
         typeof req.query.phone === 'string' ? req.query.phone : ''
@@ -1470,17 +1471,112 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         staffName: string;
         timestamp: string;
         widgetId: string;
+        storeKey?: string;
         humanTakeover?: boolean;
         aiEnabled?: boolean;
       }> = [];
 
-      if (adminDb) {
-        const snap = await adminDb
-          .collection('storeSyncEvents')
-          .limit(120)
-          .get();
+      const parseDocTimestamp = (data: Record<string, any>): string => {
+        const candidates = [data.timestamp, data.createdAt, data.updatedAt, data.sentAt];
+        for (const rawTs of candidates) {
+          if (typeof rawTs === 'string' && !Number.isNaN(Date.parse(rawTs))) {
+            return rawTs;
+          }
+          if (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0) {
+            return new Date(rawTs).toISOString();
+          }
+          if (rawTs && typeof rawTs.toDate === 'function') {
+            try {
+              return rawTs.toDate().toISOString();
+            } catch {}
+          }
+        }
+        return serverTime;
+      };
 
-        for (const docSnap of snap.docs) {
+      if (adminDb) {
+        const scannedDocs: Array<{
+          docSnap: FirebaseFirestore.QueryDocumentSnapshot<FirebaseFirestore.DocumentData>;
+          pathStoreKey: string;
+          isNested: boolean;
+        }> = [];
+        const seenDocPaths = new Set<string>();
+        const pushDocs = (
+          docs: FirebaseFirestore.QueryDocumentSnapshot<FirebaseFirestore.DocumentData>[],
+          isNested: boolean
+        ) => {
+          for (const d of docs) {
+            const path = d.ref.path;
+            if (!path || seenDocPaths.has(path)) continue;
+            if (isNested && !path.startsWith('storeSyncEvents/')) continue;
+            seenDocPaths.add(path);
+            const pathStoreKey = isNested ? String(d.ref.parent?.parent?.id || '') : '';
+            scannedDocs.push({ docSnap: d, pathStoreKey, isNested });
+          }
+        };
+
+        const target = await resolveXadikPushTarget(adminDb, widgetIdFilter);
+        const candidateKeys = new Set<string>();
+        for (const k of [widgetIdFilter, storeKeyQuery, target.widgetId, 'default']) {
+          if (k && k.trim()) candidateKeys.add(k.trim());
+        }
+
+        // Discover actual parent storeKey documents in storeSyncEvents (even when empty shell docs)
+        try {
+          const parentRefs = await adminDb.collection('storeSyncEvents').listDocuments();
+          for (const ref of parentRefs) {
+            if (ref?.id) candidateKeys.add(ref.id);
+          }
+        } catch {}
+
+        const inboundTypes = [
+          'merchant_reply',
+          'human_reply',
+          'human_takeover',
+          'ai_resumed',
+          'human_release',
+          'ai_enabled',
+          'conversation_state',
+          'state_sync',
+        ];
+
+        // 1. Read nested subcollections: storeSyncEvents/{storeKey}/events
+        for (const key of candidateKeys) {
+          try {
+            const filteredSnap = await adminDb
+              .collection('storeSyncEvents')
+              .doc(key)
+              .collection('events')
+              .where('eventType', 'in', inboundTypes)
+              .limit(150)
+              .get();
+            pushDocs(filteredSnap.docs, true);
+          } catch {}
+          try {
+            const subSnap = await adminDb
+              .collection('storeSyncEvents')
+              .doc(key)
+              .collection('events')
+              .limit(150)
+              .get();
+            pushDocs(subSnap.docs, true);
+          } catch {}
+        }
+
+        // 2. Collection group fallback across all storeSyncEvents/*/events
+        try {
+          const cgSnap = await adminDb.collectionGroup('events').limit(200).get();
+          pushDocs(cgSnap.docs, true);
+        } catch {}
+
+        // 3. Legacy flat storeSyncEvents/{eventId} fallback
+        try {
+          const flatSnap = await adminDb.collection('storeSyncEvents').limit(120).get();
+          pushDocs(flatSnap.docs, false);
+        } catch {}
+
+        const seenEventIds = new Set<string>();
+        for (const { docSnap, pathStoreKey } of scannedDocs) {
           const data = docSnap.data() || {};
           const docEnv = String(data.environment || data.env || 'test').toLowerCase();
           if (docEnv === 'production' || docEnv === 'prod') continue;
@@ -1490,10 +1586,14 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           const source = String(data.source || '').trim().toLowerCase();
           if (direction === 'kenax_to_xadik' || source === 'kenax') continue;
 
-          const docWidgetId = String(data.widgetId || data.storeId || '').trim();
+          const docWidgetId = String(
+            data.widgetId || data.storeId || data.storeKey || pathStoreKey || ''
+          ).trim();
           if (widgetIdFilter && docWidgetId && docWidgetId !== widgetIdFilter) continue;
 
-          const rawType = String(data.eventType || '').trim().toLowerCase();
+          const rawType = String(data.eventType || data.type || data.kind || '')
+            .trim()
+            .toLowerCase();
           const isReplyEvent = rawType === 'merchant_reply' || rawType === 'human_reply';
           const isTakeoverEvent =
             rawType === 'human_takeover' || rawType === 'takeover' || rawType === 'ai_paused';
@@ -1508,13 +1608,24 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           if (!isReplyEvent && !isTakeoverEvent && !isResumeEvent && !isStateSyncEvent) continue;
 
           const text = String(
-            data.text || data.botReplyText || data.reply || data.message || ''
+            data.text ||
+              data.replyText ||
+              data.botReplyText ||
+              data.staffReplyText ||
+              data.reply ||
+              data.message ||
+              ''
           ).trim();
           if (isReplyEvent && !text) continue;
 
           const evId = String(data.eventId || data.externalMessageId || docSnap.id).trim();
+          if (!evId || seenEventIds.has(evId)) continue;
+          seenEventIds.add(evId);
+
           const convId = String(data.conversationId || data.threadId || '').trim();
-          const custPhone = normalizeBdPhone(String(data.customerPhone || data.phone || ''));
+          const custPhone = normalizeBdPhone(
+            String(data.customerPhone || data.phone || data.mobile || data.customerMobile || '')
+          );
 
           if (convIdFilter || phoneFilter) {
             const matchesConv = convIdFilter && convId && convId === convIdFilter;
@@ -1522,13 +1633,10 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
             if (!matchesConv && !matchesPhone) continue;
           }
 
-          const ts =
-            typeof data.timestamp === 'string' && !Number.isNaN(Date.parse(data.timestamp))
-              ? data.timestamp
-              : typeof data.createdAt === 'string' && !Number.isNaN(Date.parse(data.createdAt))
-                ? data.createdAt
-                : serverTime;
-          const staffName = String(data.staffName || data.senderName || 'XADIK').trim();
+          const ts = parseDocTimestamp(data);
+          const staffName = String(
+            data.staffName || data.senderName || data.agentName || 'XADIK'
+          ).trim();
           const resolvedTakeover = isTakeoverEvent
             ? true
             : isResumeEvent
@@ -1540,34 +1648,43 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
                 : undefined;
 
           const targetId = convId || (custPhone ? `cust-${custPhone}` : '');
+          const normalizedEventType = isReplyEvent
+            ? rawType === 'human_reply'
+              ? 'human_reply'
+              : 'merchant_reply'
+            : rawType;
 
           events.push({
             eventId: evId,
-            eventType: isReplyEvent ? (rawType === 'human_reply' ? 'human_reply' : 'merchant_reply') : rawType,
+            eventType: normalizedEventType,
             conversationId: targetId,
             customerPhone: custPhone,
             text,
             staffName,
             timestamp: ts,
             widgetId: docWidgetId,
+            ...(pathStoreKey ? { storeKey: pathStoreKey } : {}),
             ...(typeof resolvedTakeover === 'boolean'
               ? { humanTakeover: resolvedTakeover, aiEnabled: !resolvedTakeover }
               : {}),
           });
 
           // Idempotently apply into server store so /poll and inbox stay consistent
-          if (targetId) {
+          if (targetId || custPhone) {
             if (isReplyEvent) {
               store.addStaffReply(targetId, text, staffName || 'XADIK', undefined, {
                 messageId: evId,
                 externalMessageId: evId,
                 sourceBot: 'xadik_human',
                 sourceBotLabel: 'মানুষ · XADIK',
+                eventType: normalizedEventType,
                 timestamp: ts,
+                createIfMissing: true,
+                customerPhone: custPhone,
               });
-            } else if (resolvedTakeover === true) {
+            } else if (resolvedTakeover === true && targetId) {
               store.takeoverConversation(targetId, staffName || 'XADIK');
-            } else if (resolvedTakeover === false) {
+            } else if (resolvedTakeover === false && targetId) {
               store.releaseHumanTakeover(targetId);
             }
           }

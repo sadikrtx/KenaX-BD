@@ -2681,6 +2681,8 @@ export interface ChatBotMessage {
   answerSource?: string;
   answerSourceLabel?: string;
   externalMessageId?: string;
+  eventType?: string;
+  seq?: number;
   syncStatus?: string;
   readStatus?: 'sent' | 'delivered' | 'read';
 }
