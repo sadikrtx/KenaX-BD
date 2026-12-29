@@ -2912,7 +2912,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     <h3 data-no-translate="true" className="font-extrabold text-sm text-slate-900 dark:text-white truncate leading-tight">
                       {widgetHeaderTitle}
                     </h3>
-                    <p
+                    <div
                       className="text-[11px] font-semibold truncate leading-tight mt-0.5 flex items-center gap-1"
                       style={{ color: isXadikActive ? '#0F766E' : widgetBubbleColor }}
                     >
@@ -2927,7 +2927,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                               ? `${effectiveSourceLabel} • Online`
                               : `${effectiveSourceLabel} • ২৪/৭ সাপোর্ট`)}
                       </span>
-                    </p>
+                    </div>
                   </div>
                 </div>
 
