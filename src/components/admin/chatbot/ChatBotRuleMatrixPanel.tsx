@@ -454,7 +454,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
       </div>
 
       {batchTestResults && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
               বট রুল টেস্ট ফলাফল: {batchTestResults.filter((r) => r.passed).length}/{batchTestResults.length} পাস
@@ -471,7 +471,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
             {batchTestResults.map((res) => (
               <div
                 key={res.ruleId}
-                className={`p-2.5 rounded-xl border text-xs space-y-1 ${
+                className={`p-2.5 rounded-2xl border text-xs space-y-1 ${
                   res.passed
                     ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
                     : 'bg-rose-50/70 border-rose-200 text-rose-950'
@@ -481,7 +481,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                   <span className="truncate">{res.ruleName}</span>
                   <span>{res.passed ? 'পাস' : 'ফেল'}</span>
                 </div>
-                <div className="text-[11px] opacity-80 truncate">
+                <div className="text-[12px] opacity-80 truncate">
                   কীওয়ার্ড: “{res.keyword}” → {res.replyPreview}
                 </div>
               </div>
@@ -492,7 +492,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
 
       {/* Honest notice if Discount rule has mismatched stored category */}
       {mismatchedDiscountRules.length > 0 && (
-        <div className="p-3.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/45 text-xs text-amber-950 flex items-center gap-2">
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#FFF9EC] border border-[#F2A007]/45 text-xs text-amber-950 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0" />
           <span>
             ডিসকাউন্ট রুল ({mismatchedDiscountRules.map((r) => r.nameBn || r.name).join(', ')}) ভিন্ন ক্যাটাগরিতে সংরক্ষিত আছে — মালিকের ডেটা অক্ষত রাখা হয়েছে।
@@ -513,7 +513,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                   {groupName} ({groupRules.length})
                 </h2>
                 {!hasAnyRecordedHits && (
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-[12px] text-slate-500">
                     আগে রুল গণনা সংরক্ষিত ছিল না — এখন থেকে আসল গণনা শুরু হয়েছে
                   </span>
                 )}
@@ -526,7 +526,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                   return (
                     <div
                       key={rule.id}
-                      className={`rounded-2xl bg-white dark:bg-slate-900 border p-4 space-y-3 ${
+                      className={`rounded-2xl bg-white dark:bg-slate-900 border p-4 space-y-4 ${
                         rule.enabled !== false
                           ? 'border-slate-200 dark:border-slate-800'
                           : 'border-slate-200/70 opacity-65'
@@ -537,7 +537,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                           <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
                             {rule.nameBn || rule.name}
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px]">
                             <span className="px-2 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] font-semibold">
                               {ACTION_LABEL_MAP[rule.actionType] || rule.actionType}
                             </span>
@@ -585,13 +585,13 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                         {(rule.keywords || []).slice(0, 7).map((kw, i) => (
                           <span
                             key={`${rule.id}-kw-${i}`}
-                            className="px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300"
+                            className="px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[12px] text-slate-700 dark:text-slate-300"
                           >
                             {kw}
                           </span>
                         ))}
                         {(rule.keywords || []).length > 7 && (
-                          <span className="text-[11px] text-slate-500 px-1">
+                          <span className="text-[12px] text-slate-500 px-1">
                             +{(rule.keywords || []).length - 7}
                           </span>
                         )}
@@ -711,7 +711,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
               রুল ও ব্রেইন টেস্টার
             </h2>
-            <span className="px-2 py-0.5 rounded bg-[#F2A007]/20 text-amber-900 border border-[#F2A007]/40 text-[10px] font-bold">
+            <span className="px-2 py-0.5 rounded bg-[#F2A007]/20 text-amber-900 border border-[#F2A007]/40 text-[11px] font-bold">
               টেস্ট মোড (লাইভ ডেটা থেকে আলাদা)
             </span>
           </div>
@@ -768,7 +768,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
         {(testerMemory.collectedName ||
           testerMemory.collectedPhone ||
           testerMemory.selectedProductName) && (
-          <div className="p-2.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/35 flex flex-wrap gap-3 text-[11px] text-slate-800">
+          <div className="p-2.5 rounded-2xl bg-[#FFF9EC] border border-[#F2A007]/35 flex flex-wrap gap-3 text-[12px] text-slate-800">
             <span className="font-bold">চলতি মেমরি:</span>
             {testerMemory.selectedProductName && (
               <span>পণ্য: <strong>{testerMemory.selectedProductName}</strong></span>
@@ -786,7 +786,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
         )}
 
         {/* Transcript */}
-        <div className="min-h-[200px] max-h-[340px] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 space-y-2.5">
+        <div className="min-h-[200px] max-h-[340px] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-4 sm:p-5 space-y-2.5">
           {testerMessages.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500">
               যেকোনো মেসেজ লিখে টেস্ট করুন — স্টোরফ্রন্টের আসল বট লজিক এখানেই চলবে।
@@ -798,7 +798,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                 className={`flex ${m.sender === 'customer' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
-                  className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-xs whitespace-pre-wrap leading-relaxed ${
+                  className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs whitespace-pre-wrap leading-relaxed ${
                     m.sender === 'customer'
                       ? 'bg-[#0F766E] text-white'
                       : m.guardrail
@@ -808,12 +808,12 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                 >
                   <div>{m.text}</div>
                   {m.meta && (
-                    <div className="mt-1.5 pt-1 border-t border-slate-200/70 text-[10px] font-semibold text-slate-500">
+                    <div className="mt-1.5 pt-1 border-t border-slate-200/70 text-[11px] font-semibold text-slate-500">
                       {m.meta}
                     </div>
                   )}
                   {m.orderId && (
-                    <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800">
+                    <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
                       <CheckCircle2 className="w-3 h-3" />
                       <span>Pending টেস্ট অর্ডার জমা হয়েছে: #{m.orderId}</span>
                     </div>
@@ -870,7 +870,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveRuleModal} className="p-5 space-y-3.5">
+            <form onSubmit={handleSaveRuleModal} className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   রুলের নাম *

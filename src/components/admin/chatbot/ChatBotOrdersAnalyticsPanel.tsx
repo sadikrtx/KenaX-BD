@@ -183,28 +183,28 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="p-3.5 rounded-xl bg-[#FFF9EC]/75 border border-[#F2A007]/30">
-            <div className="text-[11px] font-semibold text-slate-600">মোট কথোপকথন</div>
+          <div className="p-4 sm:p-5 rounded-2xl bg-[#FFF9EC]/75 border border-[#F2A007]/30">
+            <div className="text-[12px] font-semibold text-slate-600">মোট কথোপকথন</div>
             <div className="text-xl font-bold text-slate-900 mt-1 tabular-nums">
               {analytics.totals.conversations}
             </div>
           </div>
-          <div className="p-3.5 rounded-xl bg-[#0F766E]/8 border border-[#0F766E]/20">
-            <div className="text-[11px] font-semibold text-slate-600">বটের অর্ডার</div>
+          <div className="p-4 sm:p-5 rounded-2xl bg-[#0F766E]/8 border border-[#0F766E]/20">
+            <div className="text-[12px] font-semibold text-slate-600">বটের অর্ডার</div>
             <div className="text-xl font-bold text-[#0F766E] mt-1 tabular-nums">
               {reconciledOrderCount}
             </div>
           </div>
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+          <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+            <div className="text-[12px] font-semibold text-slate-600 dark:text-slate-400">
               কনভার্সন হার
             </div>
             <div className="text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
               {reconciledConversionRate}%
             </div>
           </div>
-          <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200/80">
-            <div className="text-[11px] font-semibold text-rose-700">উত্তর হয়নি</div>
+          <div className="p-4 sm:p-5 rounded-2xl bg-rose-50/70 border border-rose-200/80">
+            <div className="text-[12px] font-semibold text-rose-700">উত্তর হয়নি</div>
             <div className="text-xl font-bold text-rose-800 mt-1 tabular-nums">
               {analytics.totals.unanswered}
             </div>
@@ -213,7 +213,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
 
         {/* Per-Bot Labelled Bars (§8 & §9 comparison — replaces old 3 static donuts) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
             <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">
               বট অনুযায়ী কনভার্সন
             </h3>
@@ -222,7 +222,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
                 নির্বাচিত তারিখে কোনো লাইভ ডেটা নেই।
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-4">
                 {analytics.byBot.map((b) => {
                   const rate =
                     typeof b.conversionRate === 'number'
@@ -255,7 +255,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
           </div>
 
           {/* Per-Day Labelled Bars */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
             <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">
               দৈনিক কথোপকথন ও অর্ডার
             </h3>
@@ -273,7 +273,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
                       : '0.0';
                   return (
                     <div key={`${d.date}-${d.botId}-${idx}`} className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
+                      <div className="flex items-center justify-between text-[12px]">
                         <span className="font-mono text-slate-700 dark:text-slate-300">
                           {d.date} · {d.botName}
                         </span>
@@ -350,18 +350,18 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
                             #{ord.id}
                           </span>
                           {isTestOrderRecord(ord) && (
-                            <span className="px-1.5 py-0.2 rounded bg-[#F2A007]/25 text-amber-950 text-[10px] font-bold">
+                            <span className="px-1.5 py-0.2 rounded bg-[#F2A007]/25 text-amber-950 text-[11px] font-bold">
                               টেস্ট
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-500">{formatBnDate(ord.createdAt)}</div>
+                        <div className="text-[11px] text-slate-500">{formatBnDate(ord.createdAt)}</div>
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900 dark:text-white">
                           {ord.customerName}
                         </div>
-                        <div className="text-[11px] text-slate-500">{ord.customerMobile}</div>
+                        <div className="text-[12px] text-slate-500">{ord.customerMobile}</div>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         {(() => {

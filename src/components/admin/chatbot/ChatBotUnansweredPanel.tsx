@@ -133,7 +133,7 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
   return (
     <div className="space-y-5">
       {notice && (
-        <div className="p-3 rounded-xl bg-[#0F766E]/10 border border-[#0F766E]/25 text-xs font-semibold text-[#0F766E]">
+        <div className="p-3 rounded-2xl bg-[#0F766E]/10 border border-[#0F766E]/25 text-xs font-semibold text-[#0F766E]">
           {notice}
         </div>
       )}
@@ -181,7 +181,7 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
                   <div className="text-sm font-semibold text-slate-900 dark:text-white">
                     "{item.question}"
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                  <div className="flex flex-wrap items-center gap-3 text-[12px] text-slate-500">
                     <span>{formatBnTime(item.createdAt)}</span>
                     {item.isTest && (
                       <span className="px-1.5 py-0.2 rounded bg-[#F2A007]/25 text-amber-950 font-bold">
@@ -253,7 +253,7 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
                   <div className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
                     উত্তর: {qa.reply}
                   </div>
-                  <div className="text-[11px] text-slate-500">ব্যবহৃত হয়েছে: {qa.hitCount || 0} বার</div>
+                  <div className="text-[12px] text-slate-500">ব্যবহৃত হয়েছে: {qa.hitCount || 0} বার</div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -281,12 +281,12 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
       </div>
 
       {/* Editable Generic Fallback Message */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-slate-900 dark:text-white">
             সাধারণ ফলব্যাক মেসেজ (উত্তর না জানলে যা পাঠাবে)
           </h2>
-          <span className="text-[11px] text-slate-500">
+          <span className="text-[12px] text-slate-500">
             হোয়াটসঅ্যাপ হ্যান্ডঅফ: {whatsappNumber}
           </span>
         </div>
@@ -331,8 +331,8 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleResolveSubmit} className="p-5 space-y-3.5">
-              <div className="p-3 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/35 text-xs text-slate-900 font-semibold">
+            <form onSubmit={handleResolveSubmit} className="p-5 space-y-4">
+              <div className="p-3 rounded-2xl bg-[#FFF9EC] border border-[#F2A007]/35 text-xs text-slate-900 font-semibold">
                 প্রশ্ন: {answeringItem.question}
               </div>
               <div>
@@ -385,7 +385,7 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveQA} className="p-5 space-y-3.5">
+            <form onSubmit={handleSaveQA} className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">প্রশ্ন *</label>
                 <input

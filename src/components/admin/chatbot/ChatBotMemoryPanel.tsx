@@ -347,7 +347,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
     const isSyncedToXadik = xadikActive && m.syncStatus === 'synced';
     return (
       <span
-        className={`text-[11px] font-medium ${
+        className={`text-[12px] font-medium ${
           isSyncedToXadik ? 'text-[#0F766E]' : 'text-slate-500'
         }`}
       >
@@ -387,7 +387,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowFullPhone((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
                   aria-label={showFullPhone ? 'নম্বর লুকান' : 'সম্পূর্ণ নম্বর দেখুন'}
                 >
                   {showFullPhone ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
@@ -396,7 +396,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => handleCopyPhone(cust.phone)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
                   aria-label="নম্বর কপি করুন"
                 >
                   {copiedPhone ? (
@@ -418,7 +418,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(false)}
-              className="w-11 h-11 rounded-xl border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-50 shrink-0 cursor-pointer"
+              className="w-11 h-11 rounded-2xl border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-50 shrink-0 cursor-pointer"
               aria-label="বন্ধ করুন"
             >
               <X className="w-5 h-5" />
@@ -428,14 +428,14 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
 
         {/* Summary Metrics & Sync Status */}
         <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl bg-slate-50 border border-slate-100 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">মোট অর্ডার</div>
+          <div className="rounded-2xl bg-slate-50 border border-slate-100 px-3.5 py-2.5">
+            <div className="text-[12px] text-slate-500">মোট অর্ডার</div>
             <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
               {orderCount}টি অর্ডার
             </div>
           </div>
-          <div className="rounded-xl bg-slate-50 border border-slate-100 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">শেষ অর্ডার / চ্যাট</div>
+          <div className="rounded-2xl bg-slate-50 border border-slate-100 px-3.5 py-2.5">
+            <div className="text-[12px] text-slate-500">শেষ অর্ডার / চ্যাট</div>
             <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
               {formatDateBn(cust.lastOrderDate || cust.lastSeenAt)}
             </div>
@@ -448,7 +448,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         </div>
 
         {/* Saved Address */}
-        <div className="rounded-xl bg-slate-50 border border-slate-100 p-3.5 space-y-1">
+        <div className="rounded-2xl bg-slate-50 border border-slate-100 p-4 sm:p-5 space-y-1">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
             <MapPin className="w-3.5 h-3.5 text-[#0F766E]" />
             সংরক্ষিত ঠিকানা
@@ -457,7 +457,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
             {cust.address || [cust.area, cust.district].filter(Boolean).join(', ') || 'এখনো ঠিকানা সংরক্ষিত হয়নি'}
           </p>
           {(cust.area || cust.district) && cust.address && (
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[12px] text-slate-500">
               এলাকা: {[cust.area, cust.district].filter(Boolean).join(', ')}
             </p>
           )}
@@ -496,7 +496,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-slate-900 tabular-nums">#{ord.orderId}</span>
-                    <div className="flex items-center gap-2 text-[11px] text-slate-500 tabular-nums">
+                    <div className="flex items-center gap-2 text-[12px] text-slate-500 tabular-nums">
                       {ord.totalAmount > 0 && (
                         <span className="font-semibold text-slate-800">৳{ord.totalAmount.toLocaleString()}</span>
                       )}
@@ -504,7 +504,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                     </div>
                   </div>
                   {ord.items && ord.items.length > 0 && (
-                    <div className="text-[11px] text-slate-600">
+                    <div className="text-[12px] text-slate-600">
                       {ord.items
                         .map(
                           (it) =>
@@ -530,14 +530,14 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
             onChange={(e) => setNoteDraft(e.target.value)}
             rows={3}
             placeholder="যেমন: এই customer সবসময় COD চায় বা সন্ধ্যায় কল করতে বলেছেন"
-            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E]"
+            className="w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E]"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <button
               type="button"
               onClick={handleSaveNote}
               disabled={savingNote || noteDraft === (cust.notes || '')}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-4 rounded-2xl bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               {savingNote ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
               নোট সংরক্ষণ করুন
@@ -545,7 +545,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
             <button
               type="button"
               onClick={() => setConfirmForgetCustomer(cust)}
-              className="min-h-[44px] px-3.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-2xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               ভুলে যাও
@@ -561,7 +561,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
       {/* Notice Toast */}
       {notice && (
         <div
-          className={`rounded-xl px-4 py-3 text-xs font-semibold border ${
+          className={`rounded-2xl px-4 py-3 text-xs font-semibold border ${
             notice.type === 'ok'
               ? 'bg-[#0F766E]/10 border-[#0F766E]/25 text-[#0F766E]'
               : 'bg-rose-50 border-rose-200 text-rose-700'
@@ -574,7 +574,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
       {loadError && (
         <div
           role="alert"
-          className="rounded-xl px-4 py-3 text-xs font-medium border bg-rose-50 border-rose-200 text-rose-800 flex flex-wrap items-center justify-between gap-2"
+          className="rounded-2xl px-4 py-3 text-xs font-medium border bg-rose-50 border-rose-200 text-rose-800 flex flex-wrap items-center justify-between gap-2"
         >
           <span>{loadError}</span>
           <button
@@ -596,7 +596,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
               <h2 className="text-lg font-bold text-slate-900">মেমরি</h2>
               {sourceLabel && (
                 <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[12px] font-semibold border ${
                     xadikActive
                       ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
                       : 'bg-slate-100 text-slate-700 border-slate-200'
@@ -611,7 +611,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 ? 'XADIK AI সক্রিয় থাকায় এখানে XADIK merchant-এর ক্রেতা মেমরি দেখানো হচ্ছে।'
                 : 'বট কীভাবে আপনার ক্রেতা, দোকানের লাইভ তথ্য ও চলতি চ্যাটের প্রসঙ্গ মনে রাখে তা এখানে দেখুন ও নিয়ন্ত্রণ করুন।'}
             </p>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[12px] text-slate-500">
               শুধু কাস্টমার মেমরি শেষ অ্যাক্টিভিটি থেকে ৯০ দিন পর্যন্ত থাকে। সেশন মেমরি চ্যাট বন্ধ হলেই মুছে যায় এবং দোকানের দাম/ডেলিভারি সবসময় লাইভ পড়া হয়।
             </p>
           </div>
@@ -620,7 +620,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
               type="button"
               onClick={handleManualSync}
               disabled={syncing}
-              className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+              className="min-h-[44px] px-4 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
             >
               {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" /> : <RefreshCw className="w-3.5 h-3.5 text-[#0F766E]" />}
               অর্ডার ও চ্যাট থেকে রিফ্রেশ
@@ -631,7 +631,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         {isStale && (
           <div
             role="status"
-            className="rounded-xl border border-[#F2A007]/40 bg-[#FFF9EC] px-3.5 py-2.5 text-xs text-amber-900"
+            className="rounded-2xl border border-[#F2A007]/40 bg-[#FFF9EC] px-3.5 py-2.5 text-xs text-amber-900"
           >
             সর্বশেষ সিঙ্ক করা XADIK মেমরি দেখানো হচ্ছে — সংযোগ অফলাইন বা পুরোনো।
             {lastSyncedAt ? ` (শেষ সিঙ্ক: ${new Date(lastSyncedAt).toLocaleString('bn-BD')})` : ''}
@@ -646,7 +646,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="যেমন: 01XXXXXXXXX বা ক্রেতার নাম"
-              className="w-full h-11 pl-10 pr-4 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] tabular-nums"
+              className="w-full h-11 pl-10 pr-4 rounded-2xl border border-slate-200 bg-slate-50/50 focus:bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] tabular-nums"
             />
           </div>
           <div className="text-xs text-slate-600 tabular-nums shrink-0">
@@ -655,7 +655,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         </div>
 
         {lastBackfillCount > 0 && memories.length > 0 && (
-          <p className="text-[11px] text-[#0F766E] font-medium tabular-nums">
+          <p className="text-[12px] text-[#0F766E] font-medium tabular-nums">
             আগের অর্ডার ও চ্যাট থেকে {lastBackfillCount} জন ক্রেতার মেমরি নিরাপদভাবে যুক্ত হয়েছে (কোনো অর্ডার বা চ্যাট পরিবর্তন করা হয়নি)।
           </p>
         )}
@@ -663,12 +663,12 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
 
       {/* Section 1: Customer Memory List + Detail Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-7 space-y-3">
+        <div className="lg:col-span-7 space-y-4">
           <div className="flex items-center justify-between px-1">
             <h3 className="text-sm font-bold text-slate-900">
               ১. কাস্টমার মেমরি (ফোন নম্বর অনুযায়ী)
             </h3>
-            <span className="text-[11px] text-slate-500">তালিকায় ফোন নম্বর গোপন রাখা হয়েছে</span>
+            <span className="text-[12px] text-slate-500">তালিকায় ফোন নম্বর গোপন রাখা হয়েছে</span>
           </div>
 
           {loading ? (
@@ -698,7 +698,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                     key={m.phone}
                     type="button"
                     onClick={() => handleSelectCustomer(m)}
-                    className={`w-full text-left rounded-xl p-4 border transition-colors cursor-pointer min-h-[68px] ${
+                    className={`w-full text-left rounded-2xl p-4 border transition-colors cursor-pointer min-h-[68px] ${
                       isSelected
                         ? 'bg-[#FFF9EC] border-[#F2A007] shadow-xs'
                         : 'bg-white border-slate-200 hover:border-slate-300'
@@ -735,7 +735,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                         <div className="text-xs font-bold text-slate-900 tabular-nums">
                           {orderCount} অর্ডার
                         </div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">
+                        <div className="text-[12px] text-slate-500 tabular-nums">
                           {formatDateBn(m.lastOrderDate || m.lastSeenAt)}
                         </div>
                         <div>{renderSyncLabel(m)}</div>
@@ -766,7 +766,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
       </div>
 
       {/* Section 2: Shop Memory (Live Read-Only Strip) */}
-      <div className="rounded-2xl bg-[#FFF9EC] border border-[#F2A007]/35 p-5 space-y-3">
+      <div className="rounded-2xl bg-[#FFF9EC] border border-[#F2A007]/35 p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div className="flex items-center gap-2">
             <Store className="w-4 h-4 text-[#0F766E]" />
@@ -787,28 +787,28 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <div className="rounded-xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">ঢাকার ভিতরে ডেলিভারি</div>
+          <div className="rounded-2xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
+            <div className="text-[12px] text-slate-500">ঢাকার ভিতরে ডেলিভারি</div>
             <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
               ৳{liveDelivery.insideDhakaFee}
             </div>
           </div>
-          <div className="rounded-xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">ঢাকার বাইরে ডেলিভারি</div>
+          <div className="rounded-2xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
+            <div className="text-[12px] text-slate-500">ঢাকার বাইরে ডেলিভারি</div>
             <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
               ৳{liveDelivery.outsideDhakaFee}
             </div>
           </div>
-          <div className="rounded-xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">ফ্রি ডেলিভারি শর্ত</div>
+          <div className="rounded-2xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
+            <div className="text-[12px] text-slate-500">ফ্রি ডেলিভারি শর্ত</div>
             <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
               {liveDelivery.isFreeDeliveryEnabled
                 ? `৳${liveDelivery.freeDeliveryThreshold.toLocaleString()}+ অর্ডারে`
                 : 'চালু নেই'}
             </div>
           </div>
-          <div className="rounded-xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">পেমেন্ট ও রিটার্ন নীতি</div>
+          <div className="rounded-2xl bg-white border border-[#F2A007]/25 px-3.5 py-2.5">
+            <div className="text-[12px] text-slate-500">পেমেন্ট ও রিটার্ন নীতি</div>
             <div className="text-xs font-semibold text-slate-800 mt-0.5">
               COD চালু • ডেলিভারির সময় যাচাই ও রিটার্ন
             </div>
@@ -819,7 +819,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
       {/* Section 3: Compact Session Memory Example Card */}
       <div className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-2xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
             <MessageSquare className="w-4 h-4" />
           </div>
           <div className="space-y-1">
@@ -865,7 +865,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 type="button"
                 onClick={() => setConfirmForgetCustomer(null)}
                 disabled={Boolean(deletingPhone)}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-2xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 বাতিল
               </button>
@@ -873,7 +873,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 type="button"
                 onClick={handleConfirmForget}
                 disabled={Boolean(deletingPhone)}
-                className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {deletingPhone ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
