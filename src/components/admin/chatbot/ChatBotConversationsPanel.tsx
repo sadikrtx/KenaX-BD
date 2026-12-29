@@ -1125,7 +1125,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   Boolean(conv.humanRequested || conv.outcome === 'agent_handoff') &&
                   !conv.humanTakeover;
                 const preview = getPreviewLine(conv);
-                const displayName = conv.customerName || conv.customerPhone || 'ভিজিটর';
+                const displayName = (conv.customerName && conv.customerName !== 'স্টোরফ্রন্ট ক্রেতা') ? conv.customerName : (conv.customerPhone && conv.customerPhone !== 'ভিজিটর' ? conv.customerPhone : `ভিজিটর #${String(conv.id).slice(-4).toUpperCase()}`);
 
                 return (
                   <button
@@ -1278,7 +1278,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 data-no-translate="true" className="text-[14.5px] font-bold text-[#0F172A] dark:text-white truncate">
-                        {activeConv.customerName || 'অজ্ঞাত ভিজিটর'}
+                        {(activeConv.customerName && activeConv.customerName !== 'স্টোরফ্রন্ট ক্রেতা') ? activeConv.customerName : `ভিজিটর #${String(activeConv.id).slice(-4).toUpperCase()}`}
                       </h3>
                       {activeConv.customerPhone && (
                         <a
