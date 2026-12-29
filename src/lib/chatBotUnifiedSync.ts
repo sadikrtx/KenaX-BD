@@ -317,6 +317,64 @@ export interface ChatInboxFilterCounts {
   unread: number;
   human_needed: number;
   ai_active: number;
+  human_takeover: number;
+}
+
+export function normalizeSearchText(input?: string | null): string {
+  return String(input || '').normalize('NFC').toLowerCase().trim();
+}
+
+function mergeMessagesPreservingFullText(
+  prevMsgs: ChatBotMessage[] = [],
+  nextMsgs: ChatBotMessage[] = []
+): ChatBotMessage[] {
+  if (!prevMsgs.length) return nextMsgs;
+  if (!nextMsgs.length) return prevMsgs;
+  const prevById = new Map<string, ChatBotMessage>();
+  for (const m of prevMsgs) {
+    if (m?.id) prevById.set(m.id, m);
+  }
+  const result = nextMsgs.map((nm) => {
+    const pm = nm?.id ? prevById.get(nm.id) : undefined;
+    if (pm) {
+      const prevText = String(pm.text || '');
+      const nextText = String(nm.text || '');
+      // Never let a truncated server copy overwrite a richer local UTF-8/Bangla message
+      const keepPrevText =
+        prevText.length > nextText.length &&
+        (nextText.length === 0 || prevText.normalize('NFC').includes(nextText.normalize('NFC')));
+      return {
+        ...pm,
+        ...nm,
+        text: keepPrevText ? prevText : nextText,
+        sourceBot: nm.sourceBot || pm.sourceBot,
+        sourceBotLabel: nm.sourceBotLabel || pm.sourceBotLabel,
+      };
+    }
+    // Check if an identical sender message exists locally with fuller Bangla text
+    const nextText = String(nm.text || '').normalize('NFC').trim();
+    if (nextText) {
+      const fullerMatch = prevMsgs.find((pmItem) => {
+        if (pmItem.sender !== nm.sender) return false;
+        const pNorm = String(pmItem.text || '').normalize('NFC').trim();
+        if (pNorm.length <= nextText.length || !pNorm.includes(nextText)) return false;
+        const tDiff = Math.abs(
+          new Date(pmItem.timestamp || 0).getTime() - new Date(nm.timestamp || 0).getTime()
+        );
+        return Number.isFinite(tDiff) && tDiff <= 60_000;
+      });
+      if (fullerMatch) {
+        return {
+          ...nm,
+          text: fullerMatch.text,
+          sourceBot: nm.sourceBot || fullerMatch.sourceBot,
+          sourceBotLabel: nm.sourceBotLabel || fullerMatch.sourceBotLabel,
+        };
+      }
+    }
+    return nm;
+  });
+  return result;
 }
 
 export function mergeConversationsWithUnified(
@@ -350,14 +408,24 @@ export function mergeConversationsWithUnified(
     if (!item?.id) continue;
     const prev = map.get(item.id);
     if (!prev || (item.messages?.length || 0) >= (prev.messages?.length || 0)) {
+      const mergedMessages = mergeMessagesPreservingFullText(prev?.messages || [], item.messages || []);
       map.set(item.id, {
         ...prev,
         ...item,
+        messages: mergedMessages,
         sourceBot: item.sourceBot || prev?.sourceBot,
         sourceBotLabel: item.sourceBotLabel || prev?.sourceBotLabel,
         unreadCount: item.unreadCount ?? prev?.unreadCount ?? 0,
         humanRequested: item.humanRequested ?? prev?.humanRequested ?? false,
         customerBlocked: item.customerBlocked ?? prev?.customerBlocked ?? false,
+      });
+    } else if (prev) {
+      map.set(item.id, {
+        ...prev,
+        messages: mergeMessagesPreservingFullText(prev.messages || [], prev.messages || []),
+        unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
+        humanRequested: item.humanRequested ?? prev.humanRequested ?? false,
+        customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,
       });
     }
   }
@@ -374,11 +442,13 @@ export function mergeConversationsWithUnified(
   const isHumanNeeded = (c: ChatBotConversation) =>
     !c.humanTakeover && (c.humanRequested === true || (c.outcome === 'agent_handoff' && c.humanRequested !== false));
 
+  const humanTakeoverCount = baseMerged.filter((c) => Boolean(c.humanTakeover)).length;
   const filterCounts: ChatInboxFilterCounts = {
     all: baseMerged.length,
     unread: baseMerged.filter((c) => (c.unreadCount || 0) > 0).length,
     human_needed: baseMerged.filter(isHumanNeeded).length,
-    ai_active: baseMerged.filter((c) => !c.humanTakeover).length,
+    ai_active: baseMerged.length - humanTakeoverCount,
+    human_takeover: humanTakeoverCount,
   };
 
   let merged = baseMerged;
@@ -399,14 +469,14 @@ export function mergeConversationsWithUnified(
   }
 
   if (params.search && params.search.trim()) {
-    const q = params.search.trim().toLowerCase();
+    const q = normalizeSearchText(params.search);
     merged = merged.filter(
       (c) =>
-        String(c.customerName || '').toLowerCase().includes(q) ||
-        String(c.customerPhone || '').toLowerCase().includes(q) ||
-        String(c.visitorIp || '').toLowerCase().includes(q) ||
-        String(c.botName || '').toLowerCase().includes(q) ||
-        (c.messages || []).some((m) => String(m.text || '').toLowerCase().includes(q))
+        normalizeSearchText(c.customerName).includes(q) ||
+        normalizeSearchText(c.customerPhone).includes(q) ||
+        normalizeSearchText(c.visitorIp).includes(q) ||
+        normalizeSearchText(c.botName).includes(q) ||
+        (c.messages || []).some((m) => normalizeSearchText(m.text).includes(q))
     );
   }
 

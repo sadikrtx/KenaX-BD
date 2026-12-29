@@ -48,6 +48,14 @@ import { toBanglaDigits } from '../../../utils/formatters';
 import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
+import {
+  XADIK_SYNC_STATUS_EVENT,
+  backfillXadikHistoryOnce,
+  flushXadikSyncOutbox,
+  getXadikSyncStatusSnapshot,
+  type XadikSyncStatusSnapshot,
+} from '../../../lib/xadikSyncOutbox';
+import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -173,12 +181,19 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     unread: 0,
     human_needed: 0,
     ai_active: 0,
+    human_takeover: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [syncBusy, setSyncBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [activeFilter, setActiveFilter] = useState<InboxFilterKey>('all');
   const [activeConvId, setActiveConvId] = useState<string | null>(initialOpenConversationId || null);
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(Boolean(initialOpenConversationId));
+  const isXadikActiveEngine = activeEngineMeta.key === 'xadik_ai';
+  const xadikSnap = useMemo(() => readXadikHandshakeSnapshot(), [isXadikActiveEngine]);
+  const [syncStatus, setSyncStatus] = useState<XadikSyncStatusSnapshot>(() =>
+    getXadikSyncStatusSnapshot(xadikSnap?.widgetId || 'default')
+  );
 
   const [staffReplyText, setStaffReplyText] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
@@ -193,6 +208,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
+  const requestSeqRef = useRef(0);
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
@@ -200,6 +216,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   }, []);
 
   const loadList = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
       const res = await fetchChatBotConversations({
@@ -209,6 +226,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         filter: activeFilter,
         includeTest: isPreviewEnvironment(),
       });
+      if (seq !== requestSeqRef.current) return;
       const list = res.items || [];
       setItems(list);
       if (res.filterCounts) {
@@ -225,9 +243,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         return prev && list.length > 0 ? list[0].id : null;
       });
     } catch {
-      setItems([]);
+      // Hold last valid list on transient fetch errors to avoid count flicker
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [search, activeFilter, initialOpenConversationId]);
 
@@ -239,13 +259,49 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     const onUpdated = () => {
       loadList();
     };
+    const onSyncStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<XadikSyncStatusSnapshot>).detail;
+      if (detail) setSyncStatus(detail);
+      else setSyncStatus(getXadikSyncStatusSnapshot(xadikSnap?.widgetId || 'default'));
+    };
     window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+    window.addEventListener(XADIK_SYNC_STATUS_EVENT, onSyncStatus);
     window.addEventListener('storage', onUpdated);
     return () => {
       window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(XADIK_SYNC_STATUS_EVENT, onSyncStatus);
       window.removeEventListener('storage', onUpdated);
     };
-  }, [loadList]);
+  }, [loadList, xadikSnap?.widgetId]);
+
+  const handleRetryXadikSync = async () => {
+    if (!xadikSnap?.widgetId || syncBusy) return;
+    setSyncBusy(true);
+    try {
+      const ctx = {
+        activeProvider: 'xadik_ai',
+        xadikConfirmed: Boolean(xadikSnap.xadikConfirmed),
+        widgetId: xadikSnap.widgetId,
+      };
+      const bf = backfillXadikHistoryOnce(ctx, { conversations: items });
+      const res = await flushXadikSyncOutbox(ctx, { force: true });
+      setSyncStatus(res.snapshot);
+      if (res.synced > 0) {
+        showToast('ok', `XADIK সিঙ্ক নিশ্চিত হয়েছে (${res.synced}টি ইভেন্ট)`);
+      } else if (res.failed > 0 || res.snapshot.failedCount > 0) {
+        showToast(
+          'err',
+          `XADIK সিঙ্ক এখনো নিশ্চিত হয়নি (${res.snapshot.lastError || 'ব্যাকএন্ড নিশ্চিত করেনি'})`
+        );
+      } else if (bf.totalQueued > 0) {
+        showToast('ok', `${bf.totalQueued}টি XADIK চ্যাট আউটবক্সে যোগ হয়েছে`);
+      } else {
+        showToast('ok', 'কোনো পেন্ডিং XADIK ইভেন্ট নেই');
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -424,6 +480,56 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         </div>
       )}
 
+      {isXadikActiveEngine && (
+        <div
+          data-testid="xadik-sync-status-bar"
+          className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#475569] dark:text-slate-300">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A] dark:text-white">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  syncStatus.failedCount > 0 || syncStatus.pendingCount + syncStatus.retryingCount > 0
+                    ? 'bg-amber-500'
+                    : syncStatus.lastSuccessPushAt
+                      ? 'bg-emerald-500'
+                      : 'bg-slate-400'
+                }`}
+              />
+              <span>XADIK সিঙ্ক</span>
+            </span>
+            <span className="tabular-nums">
+              শেষ নিশ্চিত:{' '}
+              {syncStatus.lastSuccessPushAt
+                ? formatShortTime(syncStatus.lastSuccessPushAt)
+                : 'এখনো নিশ্চিত নয়'}
+            </span>
+            <span className="tabular-nums">
+              পেন্ডিং: {toBanglaDigits(syncStatus.pendingCount + syncStatus.retryingCount)}
+            </span>
+            {syncStatus.failedCount > 0 && (
+              <span className="text-rose-600 font-semibold tabular-nums">
+                ব্যর্থ: {toBanglaDigits(syncStatus.failedCount)}
+              </span>
+            )}
+            {syncStatus.lastError && (
+              <span className="text-rose-600 font-mono text-[10.5px] truncate max-w-[260px]" title={syncStatus.lastError}>
+                {syncStatus.lastError}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={syncBusy || !xadikSnap?.xadikConfirmed}
+            onClick={() => void handleRetryXadikSync()}
+            className="h-7 px-2.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:border-[#0F766E] text-[11px] font-semibold text-[#0F766E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${syncBusy ? 'animate-spin' : ''}`} />
+            <span>এখনই সিঙ্ক করুন</span>
+          </button>
+        </div>
+      )}
+
       {/* Two-Pane Full-Height Inbox (no third pane!) */}
       <div className="flex gap-4 h-[calc(100dvh-165px)] min-h-[540px] max-h-[820px]">
         {/* LEFT PANE: Conversation List (~360px on desktop) */}
@@ -480,10 +586,19 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             <div className="flex items-center gap-1.5 min-w-max">
               {filterTabs.map((tab) => {
                 const isActive = activeFilter === tab.key;
+                const titleHint =
+                  tab.key === 'ai_active'
+                    ? `AI চালু (${filterCounts.ai_active}) + মানব সক্রিয় (${filterCounts.human_takeover}) = সব (${filterCounts.all})`
+                    : tab.key === 'unread'
+                      ? 'অপঠিত চ্যাট (AI/মানব উভয়ের মধ্যে)'
+                      : tab.key === 'human_needed'
+                        ? 'মানব সহায়তা চাওয়া হয়েছে (এখনো takeover হয়নি)'
+                        : 'মোট কথোপকথন';
                 return (
                   <button
                     key={tab.key}
                     type="button"
+                    title={titleHint}
                     data-testid={`chat-filter-${tab.key}`}
                     onClick={() => setActiveFilter(tab.key)}
                     className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer tabular-nums ${

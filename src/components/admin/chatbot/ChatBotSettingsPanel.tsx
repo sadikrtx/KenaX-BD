@@ -880,33 +880,36 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                   <FileText className="w-4 h-4 text-[#0F766E]" />
                   <span>বটের নির্দেশনা টেমপ্লেট (ট্যাব দিলে লেখা যায়)</span>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setPreviewTemplateOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0F766E] cursor-pointer"
+                    className="h-7 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 inline-flex items-center gap-1 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0F766E] hover:text-[#0F766E] cursor-pointer transition-colors"
                   >
                     {previewTemplateOpen ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     <span>{previewTemplateOpen ? 'প্রিভিউ লুকান' : 'প্রিভিউ'}</span>
                   </button>
-                  {isTabCustomised && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateSelectedProfile({
-                          templateTabs: {
-                            ...(selectedProfile.templateTabs || {}),
-                            [activeInstructionTab]:
-                              DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab],
-                          },
-                        })
-                      }
-                      className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>ডিফল্ট ফিরিয়ে আনুন</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={!isTabCustomised}
+                    onClick={() =>
+                      updateSelectedProfile({
+                        templateTabs: {
+                          ...(selectedProfile.templateTabs || {}),
+                          [activeInstructionTab]:
+                            DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab],
+                        },
+                      })
+                    }
+                    className={`h-7 px-2.5 rounded-md border inline-flex items-center gap-1 text-[11.5px] font-semibold transition-colors ${
+                      isTabCustomised
+                        ? 'border-[#0F766E]/35 bg-[#0F766E]/5 text-[#0F766E] hover:bg-[#0F766E]/10 cursor-pointer'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>ডিফল্ট রিসেট</span>
+                  </button>
                 </div>
               </div>
 

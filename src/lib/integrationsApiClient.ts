@@ -1070,6 +1070,8 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
   lastAttemptedUrl?: string;
   productsSynced?: number;
   healthScore?: string;
+  botName?: string;
+  botLogoUrl?: string;
 }> {
   const res = await fetch(buildBackendApiUrl('/api/storefront/xadik-widget'), {
     method: 'GET',
@@ -1090,6 +1092,12 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
     };
   }
   const data = await res.json().catch(() => null);
+  const resolvedBotName = String(
+    data?.botName || data?.merchantBotName || data?.assistantName || data?.activeEngine?.botName || ''
+  ).trim();
+  const resolvedBotLogoUrl = String(
+    data?.botLogoUrl || data?.merchantBotLogoUrl || data?.logoUrl || ''
+  ).trim();
   return {
     ok: Boolean(data?.ok),
     enabled: Boolean(data?.enabled),
@@ -1116,6 +1124,8 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
     lastAttemptedUrl: typeof data?.lastAttemptedUrl === 'string' ? data.lastAttemptedUrl : '',
     productsSynced: Number.isFinite(Number(data?.productsSynced)) ? Number(data.productsSynced) : undefined,
     healthScore: typeof data?.healthScore === 'string' ? data.healthScore : undefined,
+    botName: resolvedBotName || undefined,
+    botLogoUrl: resolvedBotLogoUrl || undefined,
   };
 }
 

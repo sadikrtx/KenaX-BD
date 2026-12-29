@@ -53,6 +53,12 @@ import {
   fetchAiAssistantKeyStatus,
   type AiProviderKeyStatus,
 } from '../../lib/chatBotApiClient.ts';
+import {
+  readAiKeyStatusSnapshot,
+  readXadikHandshakeSnapshot,
+  writeAiKeyStatusSnapshot,
+  writeXadikHandshakeSnapshot,
+} from '../../lib/aiStatusSnapshot.ts';
 import { IntegrationSetupModal } from './integrations/IntegrationSetupModal.tsx';
 import { CustomCourierModal } from './integrations/CustomCourierModal.tsx';
 import { CustomIntegrationWizardModal } from './integrations/CustomIntegrationWizardModal.tsx';
@@ -192,24 +198,55 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     lastSyncedAt: string | null;
     lastAttemptedUrl: string;
     lastError: string;
-  }>({
-    checked: false,
-    enabled: false,
-    connected: false,
-    botOnline: false,
-    widgetId: '',
-    xadikConfirmed: false,
-    remoteStatus: 'not_connected',
-    apiKeyConfigured: false,
-    apiKeyLast4: '',
-    healthChecked: false,
-    permissionsChecked: false,
-    lastSyncedAt: null,
-    lastAttemptedUrl: '',
-    lastError: '',
+    isActiveBrain?: boolean;
+    botName?: string;
+  }>(() => {
+    const snap = readXadikHandshakeSnapshot();
+    if (snap) {
+      return {
+        checked: snap.checked,
+        enabled: snap.enabled,
+        connected: snap.connected,
+        botOnline: snap.botOnline,
+        widgetId: snap.widgetId,
+        xadikConfirmed: snap.xadikConfirmed,
+        remoteStatus: snap.remoteStatus,
+        apiKeyConfigured: snap.apiKeyConfigured,
+        apiKeyLast4: snap.apiKeyLast4,
+        healthChecked: snap.healthChecked,
+        permissionsChecked: snap.permissionsChecked,
+        lastSyncedAt: snap.lastSyncedAt,
+        lastAttemptedUrl: snap.lastAttemptedUrl,
+        lastError: snap.lastError,
+        isActiveBrain: snap.isActiveBrain,
+        botName: snap.botName,
+      };
+    }
+    return {
+      checked: false,
+      enabled: false,
+      connected: false,
+      botOnline: false,
+      widgetId: '',
+      xadikConfirmed: false,
+      remoteStatus: 'not_connected',
+      apiKeyConfigured: false,
+      apiKeyLast4: '',
+      healthChecked: false,
+      permissionsChecked: false,
+      lastSyncedAt: null,
+      lastAttemptedUrl: '',
+      lastError: '',
+      isActiveBrain: false,
+      botName: '',
+    };
   });
-  const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>({});
-  const [aiKeysLoaded, setAiKeysLoaded] = useState<boolean>(false);
+  const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>(
+    () => readAiKeyStatusSnapshot() || {}
+  );
+  const [aiKeysLoaded, setAiKeysLoaded] = useState<boolean>(
+    () => Boolean(readAiKeyStatusSnapshot())
+  );
   const [workerMetaStatus, setWorkerMetaStatus] = useState<{
     checked: boolean;
     configured: boolean;
@@ -269,26 +306,39 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           .then((res) => ({ ok: true as const, data: res || {} }))
           .catch(() => ({ ok: false as const, data: {} })),
       ]);
-      if (aiKeys.ok) {
+      if (aiKeys.ok && Object.keys(aiKeys.data).length > 0) {
         setAiKeyStatuses(aiKeys.data);
         setAiKeysLoaded(true);
+        writeAiKeyStatusSnapshot(aiKeys.data);
       }
-      setXadikWidgetState({
-        checked: Boolean(xadikPub?.ok),
-        enabled: Boolean(xadikPub?.enabled && xadikPub?.widgetId && xadikPub?.xadikConfirmed),
-        connected: Boolean(xadikPub?.connected && xadikPub?.widgetId && xadikPub?.xadikConfirmed),
-        botOnline: Boolean(xadikPub?.botOnline && xadikPub?.xadikConfirmed),
-        widgetId: String(xadikPub?.widgetId || '').trim(),
-        xadikConfirmed: Boolean(xadikPub?.xadikConfirmed && xadikPub?.widgetId),
-        remoteStatus: String(xadikPub?.remoteStatus || (xadikPub?.xadikConfirmed ? 'connected' : 'not_connected')),
-        apiKeyConfigured: Boolean(xadikPub?.apiKeyConfigured),
-        apiKeyLast4: String(xadikPub?.apiKeyLast4 || ''),
-        healthChecked: Boolean(xadikPub?.healthChecked),
-        permissionsChecked: Boolean(xadikPub?.permissionsChecked),
-        lastSyncedAt: xadikPub?.lastSyncedAt || null,
-        lastAttemptedUrl: String(xadikPub?.lastAttemptedUrl || ''),
-        lastError: String(xadikPub?.lastError || (xadikPub?.ok ? '' : xadikPub?.error || '')),
-      });
+      if (xadikPub?.ok) {
+        const nextXadik = {
+          checked: true,
+          enabled: Boolean(xadikPub.enabled && xadikPub.widgetId && xadikPub.xadikConfirmed),
+          connected: Boolean(xadikPub.connected && xadikPub.widgetId && xadikPub.xadikConfirmed),
+          botOnline: Boolean(
+            xadikPub.xadikConfirmed &&
+              (xadikPub.botOnline || (xadikPub.isActiveBrain && xadikPub.remoteStatus === 'connected'))
+          ),
+          widgetId: String(xadikPub.widgetId || '').trim(),
+          xadikConfirmed: Boolean(xadikPub.xadikConfirmed && xadikPub.widgetId),
+          remoteStatus: String(xadikPub.remoteStatus || (xadikPub.xadikConfirmed ? 'connected' : 'not_connected')),
+          apiKeyConfigured: Boolean(xadikPub.apiKeyConfigured),
+          apiKeyLast4: String(xadikPub.apiKeyLast4 || ''),
+          healthChecked: Boolean(xadikPub.healthChecked),
+          permissionsChecked: Boolean(xadikPub.permissionsChecked),
+          lastSyncedAt: xadikPub.lastSyncedAt || null,
+          lastAttemptedUrl: String(xadikPub.lastAttemptedUrl || ''),
+          lastError: String(xadikPub.lastError || ''),
+          isActiveBrain: Boolean(xadikPub.isActiveBrain),
+          botName: xadikPub.botName || '',
+          botLogoUrl: xadikPub.botLogoUrl || '',
+          activeProvider: xadikPub.activeProvider,
+          activeModel: xadikPub.activeEngine?.activeModel,
+        };
+        setXadikWidgetState(nextXadik);
+        writeXadikHandshakeSnapshot(nextXadik);
+      }
       setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);
       setMuseWorkerSnippet(data.museWorkerSnippet || '');
@@ -605,6 +655,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         botOnline,
         xadikConfirmed,
         remoteStatus,
+        isActiveBrain: Boolean(xadikWidgetState.isActiveBrain),
+        ...(xadikWidgetState.botName ? { botName: xadikWidgetState.botName } : {}),
       };
       const mergedExtraMetrics = {
         ...(xadikExisting?.extraMetrics || {}),
@@ -614,6 +666,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         botOnline,
         xadikConfirmed,
         remoteStatus,
+        isActiveBrain: Boolean(xadikWidgetState.isActiveBrain),
+        ...(xadikWidgetState.botName ? { botName: xadikWidgetState.botName } : {}),
         apiKeyConfigured,
         apiKeyLast4,
         healthChecked,

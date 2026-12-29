@@ -46,8 +46,13 @@ import {
 import {
   AI_ENGINE_LIST,
   DEFAULT_ENGINE_TEMPLATE_TABS,
+  countReadyEngines,
   getEngineMeta,
 } from '../../lib/aiEngineRegistry';
+import {
+  readAiKeyStatusSnapshot,
+  writeAiKeyStatusSnapshot,
+} from '../../lib/aiStatusSnapshot';
 import {
   buildUnifiedBotOverviewFallback,
   CHATBOT_UNIFIED_UPDATED_EVENT,
@@ -191,7 +196,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   );
 
   const [overview, setOverview] = useState<ChatBotOverviewResponse | null>(initialOverview);
-  const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>({});
+  const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>(
+    () => readAiKeyStatusSnapshot() || {}
+  );
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [testingConnection, setTestingConnection] = useState(false);
   const [purgingTestData, setPurgingTestData] = useState(false);
@@ -276,7 +283,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         ]),
         fetchAiAssistantKeyStatus().catch(() => ({} as Record<string, AiProviderKeyStatus>)),
       ]);
-      setAiKeyStatuses(keyMap);
+      if (keyMap && Object.keys(keyMap).length > 0) {
+        setAiKeyStatuses(keyMap);
+        writeAiKeyStatusSnapshot(keyMap);
+      }
       let resolvedData = data;
       const incomingBrains = Array.isArray(data.brains) ? data.brains : [];
       if (incomingBrains.length < AI_ENGINE_LIST.length) {
@@ -357,7 +367,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         fetchIntegrationsSummary().catch(() => null),
         fetchAiAssistantKeyStatus().catch(() => ({})),
       ]);
-      setAiKeyStatuses(keyMap as Record<string, AiProviderKeyStatus>);
+      if (keyMap && Object.keys(keyMap).length > 0) {
+        setAiKeyStatuses(keyMap as Record<string, AiProviderKeyStatus>);
+        writeAiKeyStatusSnapshot(keyMap as Record<string, AiProviderKeyStatus>);
+      }
       const geminiItem = intSummary?.integrations?.find((i) => i.id === 'gemini');
       const geminiKeySaved = Boolean((keyMap as Record<string, any>)?.gemini?.configured);
       const geminiConnectedFromHub =
@@ -836,7 +849,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       {activeSubTab !== 'conversations' && (
         <ChatBotHeaderCard
           activeBrain={activeBrain}
-          connectedCount={overview?.connectedCount ?? connectedBrains.length}
+          connectedCount={countReadyEngines(brains, aiKeyStatuses)}
           liveProductsCount={liveProductsCount}
           testingConnection={testingConnection}
           onRunConnectionTest={handleRunConnectionTest}

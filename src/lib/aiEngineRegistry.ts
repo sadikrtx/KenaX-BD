@@ -198,3 +198,47 @@ export function getSourceBotBadgeLabel(raw?: string | null, preferredLabel?: str
   if (!s) return 'KenaX Built-in';
   return getEngineMeta(s).shortLabel;
 }
+
+/**
+ * Single source of truth for the "ready modes" count shown across Header, Settings, and Setup.
+ * Counts out of 8 total options (excluding OFF, which is always selectable as disable mode):
+ * - kenax built-in is always ready
+ * - xadik_ai is ready only when confirmed connected
+ * - API-key providers are ready only when a saved key exists
+ */
+export function countReadyEngines(
+  brains: Array<{
+    id?: string;
+    provider?: string;
+    isOff?: boolean;
+    isConnected?: boolean;
+    hasKey?: boolean;
+    isBuiltIn?: boolean;
+  }>,
+  aiKeyStatuses?: Record<string, { configured?: boolean; hasKey?: boolean }>
+): number {
+  let count = 0;
+  for (const spec of AI_ENGINE_LIST) {
+    if (spec.isOff) continue;
+    const found = brains.find(
+      (b) => b.id === spec.brainId || normalizeEngineKey(b.provider || b.id) === spec.key
+    );
+    const ks =
+      aiKeyStatuses?.[spec.key] ||
+      aiKeyStatuses?.[spec.frontendKey] ||
+      aiKeyStatuses?.[spec.brainId];
+    if (spec.isBuiltIn) {
+      count += 1;
+      continue;
+    }
+    if (spec.isWidget) {
+      if (found?.isConnected) count += 1;
+      continue;
+    }
+    if (Boolean(found?.hasKey || ks?.configured || ks?.hasKey)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+

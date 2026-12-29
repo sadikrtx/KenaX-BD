@@ -60,12 +60,16 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
       (extra.connected ?? item.publicConfig?.connected ?? true) &&
       savedWidgetId
   );
-  const botOnline = Boolean(
-    xadikConfirmed && (extra.botOnline ?? item.publicConfig?.botOnline ?? false)
-  );
   const remoteStatus = String(
     extra.remoteStatus ?? item.publicConfig?.remoteStatus ?? (xadikConfirmed ? 'connected' : 'not_connected')
   ).toLowerCase();
+  const isActiveBrain = Boolean(extra.isActiveBrain ?? item.publicConfig?.isActiveBrain);
+  const remoteBotName = String(extra.botName ?? item.publicConfig?.botName ?? '').trim();
+  const explicitBotOnline = extra.botOnline ?? item.publicConfig?.botOnline;
+  const botOnline = Boolean(
+    xadikConfirmed &&
+      (explicitBotOnline === true || (isActiveBrain && remoteStatus === 'connected'))
+  );
   const apiKeyConfigured = Boolean(extra.apiKeyConfigured);
   const apiKeyLast4 = String(extra.apiKeyLast4 || '').slice(-4);
   const lastError = String(extra.lastError || '').trim();
@@ -299,7 +303,7 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                  XADIK AI
+                  {remoteBotName ? `${remoteBotName} (XADIK AI)` : 'XADIK AI'}
                 </h3>
                 <span
                   data-testid="xadik-widget-status"
