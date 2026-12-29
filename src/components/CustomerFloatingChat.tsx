@@ -3480,7 +3480,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                         data-no-translate="true"
                         className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 mb-1 px-1"
                       >
-                        {msg.sourceBotLabel || 'Human'}
+                        {(msg as any).staffName || String(msg.sourceBotLabel || '').replace(/^(Human|মানুষ)\s*·\s*/,'').replace(/^(Human|মানুষ)$/,'সাপোর্ট টিম')}
                       </span>
                     )}
                     <div
@@ -4056,14 +4056,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       )}
                     </div>
                     <div className={`flex items-center gap-1.5 mt-0.5 px-1 ${msg.sender === 'customer' ? 'justify-end' : 'justify-start'}`}>
-                      {msg.sender !== 'customer' && (
+                      {msg.sender === 'support' && (
                         <span
                           data-testid={`widget-msg-source-${msg.id}`}
                           className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700"
                         >
-                          {msg.sender === 'support'
-                            ? msg.sourceBotLabel || 'Human'
-                            : msg.sourceBotLabel || effectiveSourceLabel}
+                          {(msg as any).staffName || String(msg.sourceBotLabel || '').replace(/^(Human|মানুষ)\s*·\s*/,'').replace(/^(Human|মানুষ)$/,'সাপোর্ট টিম')}
                         </span>
                       )}
                       <span className="text-[9px] text-slate-400">{msg.timestamp}</span>
