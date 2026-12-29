@@ -2115,7 +2115,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       }
       const modelName =
         params.model ||
-        (params.providerKey === 'openai' ? 'gpt-5-mini' : params.providerKey === 'xai_grok' ? 'grok-4.7' : 'default');
+        (params.providerKey === 'openai' ? 'gpt-4o-mini' : params.providerKey === 'xai_grok' ? 'grok-4.7' : 'default');
       const messages: Array<{ role: string; content: string }> = [];
       if (params.systemPrompt) messages.push({ role: 'system', content: params.systemPrompt });
       messages.push({ role: 'user', content: params.promptText || 'Reply with OK' });
