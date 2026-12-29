@@ -548,6 +548,24 @@ export function resolveLiveProductAnswer(
   }
 
   const showExactStock = Boolean(options.showExactStock);
+  const wantsCheapest = /(সবচেয়ে কম|সবচেয়ে কম|কম দাম|সস্তা|cheapest|lowest price)/i.test(input);
+  const wantsExpensive = /(সবচেয়ে বেশি দাম|সবচেয়ে বেশি দাম|দামি পণ্য|expensive|highest price)/i.test(input);
+  if (wantsCheapest || wantsExpensive) {
+    const catalog = liveCatalog.filter(
+      (p) => p && p.status !== 'archived' && p.status !== 'hidden' && Number(p.price || 0) > 0 && !/test/i.test(String(p.name || '')) && !/test/i.test(String(p.sku || ''))
+    );
+    if (catalog.length > 0) {
+      const top = [...catalog].sort((a, b) => wantsCheapest ? Number(a.price || 0) - Number(b.price || 0) : Number(b.price || 0) - Number(a.price || 0))[0];
+      return {
+        kind: 'exact_product',
+        product: top,
+        alternatives: [],
+        reply: wantsCheapest
+          ? `আমাদের সবচেয়ে কম দামের পণ্য হলো **${top.banglaName || top.name}** — দাম ৳${Number(top.price || 0).toLocaleString('en-US')}। আপনি চাইলে এখনই অর্ডার করতে পারেন।`
+          : `আমাদের সবচেয়ে দামি পণ্য হলো **${top.banglaName || top.name}** — দাম ৳${Number(top.price || 0).toLocaleString('en-US')}।`,
+      };
+    }
+  }
   const normInput = normalizeRuleText(input);
   const queryTokens = normInput
     .split(/\s+/)

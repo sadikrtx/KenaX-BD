@@ -28,7 +28,7 @@ import { useLanguage } from '../../../context/LanguageContext.tsx';
 export const XADIK_STORE_BASE_URL = getMuseWorkerBaseUrl(APP_ENV);
 export const XADIK_FRONTEND_STORE_URL =
   APP_ENV === 'production' ? 'https://kenaxbd.web.app' : 'https://gen-lang-client-0077501500.web.app';
-export const XADIK_DASHBOARD_URL = 'https://xadik-ai.web.app';
+export const XADIK_DASHBOARD_URL = 'https://xadik-ai.web.app/dashboard';
 
 interface XadikManageModalProps {
   item: IntegrationPublicState;

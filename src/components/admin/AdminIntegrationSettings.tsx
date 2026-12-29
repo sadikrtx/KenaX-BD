@@ -352,6 +352,10 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
             .then((remote) => {
               if (!remote || !remote.ok) return;
               const confirmed = Boolean(remote.xadikConfirmed && remote.connected);
+              // One truth: a poll that merely fails to re-confirm must not flip a
+              // connected store to Disconnected (inbox/settings read the snapshot).
+              // Only an explicit disconnected status downgrades.
+              if (!confirmed && String(remote.remoteStatus || '').toLowerCase() !== 'disconnected' && nextXadik.connected) return;
               const refreshed = {
                 ...nextXadik,
                 enabled: confirmed && Boolean(remote.enabled),

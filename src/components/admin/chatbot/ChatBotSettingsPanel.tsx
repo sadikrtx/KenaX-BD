@@ -635,7 +635,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                   </button>
                 )}
                 <a
-                  href="https://xadik-ai.web.app"
+                  href="https://xadik-ai.web.app/dashboard"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50"

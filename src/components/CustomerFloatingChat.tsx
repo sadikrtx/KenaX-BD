@@ -27,6 +27,7 @@ import {
 import { ClickableOrderId } from './common/ClickableOrderId';
 import { KenaXLogo } from './KenaXLogo';
 import { evaluateChatBotRules, searchCatalogHierarchicalMatrix } from '../lib/chatBotRuleMatcher';
+import { resolveGroundedStoreAnswer } from '../lib/groundedStoreAnswer';
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { buildBackendApiUrl } from '../lib/appEnv';
 import {
@@ -565,8 +566,21 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const seenStaffMsgIdsRef = useRef<Set<string>>(new Set());
   const msgSeqRef = useRef<number>(1);
   const nextMsgSeq = () => ++msgSeqRef.current;
-  const sortWidgetMessages = (list: ChatMessage[]): ChatMessage[] =>
-    sortChatBotMessagesChronologically(list);
+  const sortWidgetMessages = (list: ChatMessage[]): ChatMessage[] => {
+    const seenIds = new Set<string>();
+    const seenText: Array<{ sender: string; norm: string; ms: number }> = [];
+    const deduped = (list || []).filter((m) => {
+      const id = String((m as any)?.id || '');
+      if (id && seenIds.has(id)) return false;
+      if (id) seenIds.add(id);
+      const norm = String((m as any)?.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const ms = Date.parse((m as any)?.rawTimestamp || (m as any)?.timestamp || '') || 0;
+      if (norm && seenText.some((x) => x.sender === m.sender && x.norm === norm && (!ms || !x.ms || Math.abs(ms - x.ms) <= 120000))) return false;
+      if (norm) seenText.push({ sender: m.sender, norm, ms });
+      return true;
+    });
+    return sortChatBotMessagesChronologically(deduped);
+  };
 
   const playReplyChime = () => {
     if (!widgetSoundEnabled || typeof window === 'undefined') return;
@@ -1342,8 +1356,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     } catch {}
   }, [aiMessages]);
 
+  const lastScrolledMsgIdRef = useRef<string>('');
   // Auto-scroll chat bodies (Scrolls to top of bot response so user reads from top down through products)
   useEffect(() => {
+    const lastId = String(aiMessages[aiMessages.length - 1]?.id || '');
+    if (lastId && lastId === lastScrolledMsgIdRef.current && !shouldScrollToOrderFormTop.current) return;
+    if (lastId) lastScrolledMsgIdRef.current = lastId;
     if (activeChatModal === 'ai_bot') {
       if (shouldScrollToOrderFormTop.current && orderFormRef.current) {
         shouldScrollToOrderFormTop.current = false;
@@ -2043,14 +2061,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         text: m.text,
       }));
 
-      let botReply = '';
+      const groundedAnswer = resolveGroundedStoreAnswer(textToSend, products || [], siteSettings);
+      let botReply = groundedAnswer ? groundedAnswer.reply : '';
       let actionLinks: any[] = [];
       let suggestedProds: any[] = hierarchicalMatch ? hierarchicalMatch.products : [];
       let productSectionTitle: string | undefined = hierarchicalMatch ? hierarchicalMatch.title : undefined;
       let data: any = {};
 
       let persistedByWorker = false;
-      try {
+      if (groundedAnswer?.product) {
+        suggestedProds = [groundedAnswer.product];
+        productSectionTitle = '🛍️ পণ্য বিস্তারিত';
+      }
+      if (!groundedAnswer) try {
         const res = await fetch('/api/gemini/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
@@ -2105,6 +2128,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 return methods.length > 0 ? { paymentMethods: methods } : {};
               })(),
               ...(siteSettings.returnPolicy ? { returnPolicy: siteSettings.returnPolicy } : {}),
+              ...((siteSettings as any).address ? { storeAddress: (siteSettings as any).address } : {}),
             },
             productsList: enrichedProducts,
           }),
@@ -2179,6 +2203,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   return methods.length > 0 ? { paymentMethods: methods } : {};
                 })(),
                 ...(siteSettings.returnPolicy ? { returnPolicy: siteSettings.returnPolicy } : {}),
+              ...((siteSettings as any).address ? { storeAddress: (siteSettings as any).address } : {}),
               },
               botSettings: {
                 provider: effectiveProviderKey,
