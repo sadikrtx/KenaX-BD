@@ -85,7 +85,14 @@ export const IntegrationPermissionSection: React.FC<IntegrationPermissionSection
       setCustomItems(Array.isArray(res.customItems) ? res.customItems : []);
       setErrorMsg(null);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'পারমিশন লোড করা যায়নি।');
+      const msg = String(err?.message || '');
+      // Worker has no per-integration permissions route yet: that is not an
+      // integration failure, so do not brand the section "সমস্যা আছে".
+      if (msg.includes('api_route_not_found')) {
+        setErrorMsg(null);
+      } else {
+        setErrorMsg(msg || 'পারমিশন লোড করা যায়নি।');
+      }
     } finally {
       setLoading(false);
     }

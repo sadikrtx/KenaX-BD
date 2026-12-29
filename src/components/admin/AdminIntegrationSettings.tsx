@@ -338,8 +338,16 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           activeProvider: xadikPub.activeProvider,
           activeModel: xadikPub.activeEngine?.activeModel,
         };
-        setXadikWidgetState(nextXadik);
-        writeXadikHandshakeSnapshot(nextXadik);
+        // Anti auto-disconnect: keep last connected state on transient
+        // non-confirmation; only explicit disconnected status downgrades.
+        const prevSnap = readXadikHandshakeSnapshot();
+        const transientDrop =
+          prevSnap?.connected && prevSnap?.xadikConfirmed && !nextXadik.connected &&
+          String(nextXadik.remoteStatus || '').toLowerCase() !== 'disconnected';
+        if (!transientDrop) {
+          setXadikWidgetState(nextXadik);
+          writeXadikHandshakeSnapshot(nextXadik);
+        }
 
         // Actively probe remote XADIK status once per 15s so merchant-side disconnect shows honestly
         const shouldPollRemote =

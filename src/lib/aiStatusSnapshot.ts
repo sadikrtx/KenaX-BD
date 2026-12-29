@@ -141,6 +141,15 @@ export function writeXadikHandshakeSnapshot(
 ): void {
   if (typeof window === 'undefined') return;
   try {
+    // Anti auto-disconnect: a transient poll that fails to re-confirm must
+    // never overwrite a connected+confirmed snapshot. Only an explicit
+    // disconnected remoteStatus (owner disconnect / merchant disconnect) downgrades.
+    const prev = readXadikHandshakeSnapshot(env);
+    const nextConfirmed = Boolean(snapshot.connected && snapshot.xadikConfirmed);
+    const explicitDisconnect = String(snapshot.remoteStatus || '').toLowerCase() === 'disconnected';
+    if (prev?.connected && prev?.xadikConfirmed && !nextConfirmed && !explicitDisconnect) {
+      return;
+    }
     const clean: XadikHandshakeSnapshot = {
       checked: Boolean(snapshot.checked),
       enabled: Boolean(snapshot.enabled),
