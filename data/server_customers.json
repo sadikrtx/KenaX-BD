@@ -363,7 +363,7 @@
     "totalOrders": 1,
     "ordersCount": 1,
     "totalSpent": 2000,
-    "lastOrderDate": "2026-12-26T19:32:22.401Z",
+    "lastOrderDate": "2026-12-29T16:51:08.019Z",
     "addresses": [],
     "savedAddresses": [],
     "wishlist": [],
@@ -372,7 +372,7 @@
     "status": "active",
     "registeredAt": "2026-12-26T19:32:22.392Z",
     "createdAt": "2026-12-26T19:32:22.392Z",
-    "updatedAt": "2026-12-26T19:36:12.999Z",
+    "updatedAt": "2026-12-29T17:24:12.676Z",
     "isV2Account": true
   },
   {
@@ -393,7 +393,7 @@
     "totalOrders": 1,
     "ordersCount": 1,
     "totalSpent": 1500,
-    "lastOrderDate": "2026-12-26T19:32:22.411Z",
+    "lastOrderDate": "2026-12-29T16:51:08.027Z",
     "addresses": [],
     "savedAddresses": [],
     "wishlist": [],
@@ -402,7 +402,7 @@
     "status": "active",
     "registeredAt": "2026-12-26T19:32:22.392Z",
     "createdAt": "2026-12-26T19:32:22.392Z",
-    "updatedAt": "2026-12-26T19:36:12.999Z",
+    "updatedAt": "2026-12-29T17:24:12.676Z",
     "isV2Account": true
   },
   {

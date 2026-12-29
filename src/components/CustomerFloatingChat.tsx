@@ -53,6 +53,7 @@ import {
   formatDhakaTime,
   getCalibratedNowIso,
   getCalibratedNowMs,
+  hasServerClockCalibrated,
 } from '../utils/formatters';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
@@ -696,8 +697,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             const existing = next[matchIdx];
             const incomingIsCanonical = !isOptimisticWidgetMsgId(incoming.id);
             const existingIsOptimistic = isOptimisticWidgetMsgId(existing.id);
+            const existingMs = Date.parse(existing.rawTimestamp || '') || 0;
+            const tsDeltaLarge =
+              existingMs > 0 &&
+              incomingMs > existingMs &&
+              Math.abs(incomingMs - existingMs) > 30_000;
             const preferIncomingMeta =
               (existingIsOptimistic && incomingIsCanonical) ||
+              (incomingIsCanonical && tsDeltaLarge) ||
               (incoming.sourceBot === 'xadik_human' && existing.sourceBot !== 'xadik_human');
             const nextId = preferIncomingMeta ? incoming.id : existing.id;
             const nextRawTs = preferIncomingMeta
@@ -775,6 +782,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             widgetId: xadikWidgetState.widgetId || undefined,
             conversationId: resolvedId,
             phone: widgetCustomerPhone || undefined,
+            propagateStateToWorker: false,
           });
         }
         const res = await fetch(
@@ -1715,6 +1723,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       }
     }
 
+    if (!hasServerClockCalibrated()) {
+      await Promise.race([
+        ensureServerClockCalibrated(true),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 650)),
+      ]);
+    }
     const calibratedNowMs = getCalibratedNowMs();
     const calibratedNowIso = getCalibratedNowIso();
     const userMsgId = `ai-u-${calibratedNowMs}`;
@@ -1759,6 +1773,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         customerText: textToSend,
         botReplyText: '',
         customerMessageId: userMsgId,
+        timestamp: calibratedNowIso,
         botId: activeEngineMeta.brainId,
         botName: activeServerBot.name || botName,
         sourceBot: effectiveProviderKey,
@@ -1967,6 +1982,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             conversationId: serverConversationId,
             provider: effectiveProviderKey,
             isTest: isPreviewEnvironment(),
+            timestamp: calibratedNowIso,
             history: historyPayload,
             excludeProductIds: shownProductIds,
             orderContext: {
@@ -2061,6 +2077,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               conversationId: serverConversationId,
               customerName: orderCustomerName || currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
               customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+              timestamp: calibratedNowIso,
               isTest: isPreviewEnvironment(),
               sessionMemory: {
                 ...chatSessionContext,
@@ -2112,6 +2129,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             const wDateHdr = workerRes.headers.get('date');
             if (wData?.serverTime || wDateHdr) {
               calibrateServerClock(wData?.serverTime || wDateHdr);
+            }
+            if (wData?.serverTime && !data.serverTime) {
+              data.serverTime = wData.serverTime;
+            }
+            if (wData?.timestamp && !data.timestamp) {
+              data.timestamp = wData.timestamp;
             }
             if (workerRes.status === 403 && (wData.botOff || wData.error === 'chatbot_disabled')) {
               setXadikWidgetState((prev) => ({ ...prev, botOff: true, enabled: false }));
@@ -2560,8 +2583,35 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const msgSourceLabel =
         data?.sourceBotLabel || (msgSourceBot === 'xadik_ai' ? effectiveSourceLabel : getSourceBotBadgeLabel(msgSourceBot));
 
-      const botMsgId = `ai-b-${getCalibratedNowMs()}`;
-      const exchangeTsIso = getCalibratedNowIso();
+      if (!hasServerClockCalibrated()) {
+        await Promise.race([
+          ensureServerClockCalibrated(true),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 400)),
+        ]);
+      }
+      const explicitServerMs = Date.parse(String(data?.serverTime || data?.timestamp || '')) || 0;
+      const currentCalibratedMs = getCalibratedNowMs();
+      const authReplyMs = Math.max(explicitServerMs, currentCalibratedMs);
+      const userNeedsCorrection = Math.abs(authReplyMs - calibratedNowMs) > 10_000;
+      const correctedUserIso = userNeedsCorrection
+        ? new Date(authReplyMs - 200).toISOString()
+        : calibratedNowIso;
+      const exchangeTsIso = new Date(
+        Math.max(authReplyMs, (Date.parse(correctedUserIso) || 0) + 1)
+      ).toISOString();
+
+      if (userNeedsCorrection) {
+        const formattedCorrectedUser = formatDhakaTime(correctedUserIso);
+        setAiMessages((prev) =>
+          prev.map((m) =>
+            m.id === userMsgId
+              ? { ...m, rawTimestamp: correctedUserIso, timestamp: formattedCorrectedUser }
+              : m
+          )
+        );
+      }
+
+      const botMsgId = `ai-b-${Date.parse(exchangeTsIso) || getCalibratedNowMs()}`;
       const botMsg: ChatMessage = {
         id: botMsgId,
         sender: 'bot',
@@ -2597,7 +2647,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         botReplyText: botReply,
         customerMessageId: userMsgId,
         botMessageId: botMsgId,
-        timestamp: exchangeTsIso,
+        timestamp: correctedUserIso,
         botId: data?.botId || activeEngineMeta.brainId,
         botName: data?.botName || activeServerBot.name || botName,
         sourceBot: msgSourceBot,
@@ -2641,6 +2691,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             conversationId: data?.conversationId || savedConvId || serverConversationId,
             customerText: textToSend,
             botReplyText: botReply,
+            timestamp: correctedUserIso,
             customerName:
               finalOrderData?.customerName ||
               currentCustomer?.name ||
@@ -2667,6 +2718,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           botReplyText: botReply,
           customerMessageId: userMsgId,
           botMessageId: botMsgId,
+          timestamp: correctedUserIso,
           botId: data?.botId || activeEngineMeta.brainId,
           botName: data?.botName || activeServerBot.name || botName,
           sourceBot: data?.sourceBot || effectiveProviderKey,

@@ -815,21 +815,34 @@ export function recordUnifiedMerchantReply(params: {
 export function setUnifiedHumanTakeover(
   convId: string,
   takeover: boolean,
-  staffName = 'Staff'
+  staffName = 'Staff',
+  customerPhone?: string
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
-  const selector = collectMatchingThreadSelector(list, convId);
-  const firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  const canon = canonicalizeBdPhone(customerPhone);
+  let resolvedConvId = convId;
+  let selector = collectMatchingThreadSelector(list, resolvedConvId);
+  let firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (firstIdx < 0 && canon) {
+    const phoneMatch = list.find((c) => getConvCanonicalPhone(c) === canon);
+    if (phoneMatch) {
+      resolvedConvId = phoneMatch.id;
+      selector = collectMatchingThreadSelector(list, resolvedConvId);
+      firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+    }
+  }
   if (firstIdx < 0) return null;
   const nowIso = getCalibratedNowIso();
   let updatedPrimary: ChatBotConversation | null = null;
   const nextList = list.map((c, i) => {
     if (!isThreadMatchedBySelector(c, selector)) return c;
+    const nextOutcome = !takeover && c.outcome === 'agent_handoff' ? 'inquiry' : c.outcome;
     const nextConv: ChatBotConversation = {
       ...c,
       humanTakeover: takeover,
       humanRequested: false,
       aiEnabled: !takeover,
+      outcome: nextOutcome,
       unreadCount: takeover ? 0 : c.unreadCount,
       takenOverBy: takeover ? staffName : undefined,
       takenOverAt: takeover ? c.takenOverAt || nowIso : undefined,
@@ -840,6 +853,98 @@ export function setUnifiedHumanTakeover(
   });
   saveUnifiedBotConversations(nextList);
   return updatedPrimary;
+}
+
+export function applyUnifiedXadikStateSyncEvent(ev: {
+  eventId?: string;
+  eventType?: string;
+  conversationId?: string;
+  customerPhone?: string;
+  text?: string;
+  staffName?: string;
+  timestamp?: string;
+  humanTakeover?: boolean;
+  aiEnabled?: boolean;
+}): {
+  applied: boolean;
+  kind: 'reply' | 'state' | 'ignored';
+  conversation: ChatBotConversation | null;
+  humanTakeover?: boolean;
+} {
+  const rawType = String(ev?.eventType || '').trim().toLowerCase();
+  if (rawType === 'merchant_reply' || rawType === 'human_reply') {
+    const updated = recordUnifiedMerchantReply({
+      conversationId: ev.conversationId,
+      customerPhone: ev.customerPhone,
+      text: String(ev.text || ''),
+      eventId: ev.eventId,
+      eventType: rawType === 'human_reply' ? 'human_reply' : 'merchant_reply',
+      staffName: ev.staffName || 'XADIK',
+      timestamp: ev.timestamp,
+    });
+    return {
+      applied: Boolean(updated),
+      kind: updated ? 'reply' : 'ignored',
+      conversation: updated,
+      humanTakeover: updated ? Boolean(updated.humanTakeover) : undefined,
+    };
+  }
+
+  let nextTakeover: boolean | null = null;
+  if (rawType === 'human_takeover' || rawType === 'takeover' || rawType === 'ai_paused') {
+    nextTakeover = true;
+  } else if (
+    rawType === 'ai_resumed' ||
+    rawType === 'human_release' ||
+    rawType === 'bot_resumed' ||
+    rawType === 'release' ||
+    rawType === 'ai_enabled'
+  ) {
+    nextTakeover = false;
+  } else if (rawType === 'conversation_state' || rawType === 'state_sync') {
+    if (typeof ev.humanTakeover === 'boolean') nextTakeover = ev.humanTakeover;
+    else if (typeof ev.aiEnabled === 'boolean') nextTakeover = !ev.aiEnabled;
+  }
+
+  if (nextTakeover === null) {
+    return { applied: false, kind: 'ignored', conversation: null };
+  }
+
+  const list = loadUnifiedBotConversations();
+  const canon = canonicalizeBdPhone(ev.customerPhone);
+  const target =
+    (ev.conversationId
+      ? list.find(
+          (c) =>
+            c.id === ev.conversationId ||
+            (Array.isArray(c.mergedIds) && c.mergedIds.includes(ev.conversationId!))
+        )
+      : undefined) ||
+    (canon ? list.find((c) => getConvCanonicalPhone(c) === canon) : undefined);
+
+  if (!target) {
+    return { applied: false, kind: 'ignored', conversation: null };
+  }
+
+  // Only skip stale historical events older than the latest local state change
+  const evMs = ev.timestamp ? Date.parse(ev.timestamp) || 0 : 0;
+  const targetMs = Date.parse(target.updatedAt || target.createdAt || '') || 0;
+  if (evMs > 0 && targetMs > 0 && evMs + 2_000 < targetMs && Boolean(target.humanTakeover) === nextTakeover) {
+    return { applied: true, kind: 'state', conversation: target, humanTakeover: nextTakeover };
+  }
+
+  const updated = setUnifiedHumanTakeover(
+    target.id,
+    nextTakeover,
+    ev.staffName || 'XADIK',
+    ev.customerPhone
+  );
+  return {
+    applied: Boolean(updated),
+    kind: updated ? 'state' : 'ignored',
+    conversation: updated,
+    humanTakeover: nextTakeover,
+  };
 }
 
 export function markUnifiedConversationRead(convId: string): ChatBotConversation | null {
@@ -1033,7 +1138,7 @@ function isCanonicalServerMessage(m: ChatBotMessage & { eventId?: string }): boo
 export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
   const out: ChatBotMessage[] = [];
   const seenIds = new Set<string>();
-  const seenPairs = new Set<string>();
+  const seenPairs = new Map<string, { custIdx: number; botIdx: number }>();
   const norm = (s?: string) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
 
   const getMsgKeys = (m: ChatBotMessage): string[] => {
@@ -1052,19 +1157,42 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
     const mNorm = norm(m.text);
     const mMs = Date.parse(m.timestamp || '') || 0;
 
-    // Detect replayed identical (customer -> bot) exchange pair at ANY later timestamp
+    // Detect replayed identical (customer -> bot) exchange pair and upgrade optimistic copies to canonical server timestamps/IDs
     const nextMsg = msgs[i + 1];
     if (m.sender === 'customer' && mNorm && nextMsg && nextMsg.sender === 'bot') {
       const nextNorm = norm(nextMsg.text);
       if (nextNorm) {
         const pairKey = `${mNorm}\u0000${nextNorm}`;
-        if (seenPairs.has(pairKey)) {
+        const existingPair = seenPairs.get(pairKey);
+        if (existingPair) {
+          const prevCust = out[existingPair.custIdx];
+          const prevBot = out[existingPair.botIdx];
+          const mServer = isCanonicalServerMessage(m as ChatBotMessage & { eventId?: string });
+          const nextServer = isCanonicalServerMessage(nextMsg as ChatBotMessage & { eventId?: string });
+          if (prevCust && isOptimisticClientMessageId(prevCust.id) && mServer) {
+            out[existingPair.custIdx] = {
+              ...prevCust,
+              ...m,
+              text: mNorm.length >= norm(prevCust.text).length ? m.text : prevCust.text,
+              timestamp: m.timestamp || prevCust.timestamp,
+            };
+          }
+          if (prevBot && isOptimisticClientMessageId(prevBot.id) && nextServer) {
+            out[existingPair.botIdx] = {
+              ...prevBot,
+              ...nextMsg,
+              text: nextNorm.length >= norm(prevBot.text).length ? nextMsg.text : prevBot.text,
+              timestamp: nextMsg.timestamp || prevBot.timestamp,
+              sourceBot: nextMsg.sourceBot || prevBot.sourceBot,
+              sourceBotLabel: nextMsg.sourceBotLabel || prevBot.sourceBotLabel,
+              staffName: nextMsg.staffName || prevBot.staffName,
+            };
+          }
           keys.forEach((k) => seenIds.add(k));
           getMsgKeys(nextMsg).forEach((k) => seenIds.add(k));
           i += 1;
           continue;
         }
-        seenPairs.add(pairKey);
       }
     }
 
@@ -1096,7 +1224,7 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           if (diff <= 120_000) return true;
           if (isSub && diff <= 3_600_000) return true;
           // Skew-resilient match: if one copy is a client optimistic message and the other is
-          // a canonical server record (e.g. -51min local clock vs server UTC), merge within 3.3 hours!
+          // a canonical server record (e.g. -52min local clock vs server UTC), merge within 3.3 hours!
           const existingOpt = isOptimisticClientMessageId(existing.id);
           const mOpt = isOptimisticClientMessageId(m.id);
           const existingServer = isCanonicalServerMessage(existing as ChatBotMessage & { eventId?: string });
@@ -1111,9 +1239,10 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
     if (dupIdx >= 0) {
       const existing = out[dupIdx];
       const existingOpt = isOptimisticClientMessageId(existing.id);
+      const existingServer = isCanonicalServerMessage(existing as ChatBotMessage & { eventId?: string });
       const mServer = isCanonicalServerMessage(m as ChatBotMessage & { eventId?: string });
       const keepMText = mNorm.length >= norm(existing.text).length;
-      const preferServerMeta = existingOpt && mServer;
+      const preferServerMeta = (existingOpt && mServer) || (!existingServer && mServer);
       const eMs = Date.parse(existing.timestamp || '') || 0;
       const chosenTimestamp = preferServerMeta
         ? m.timestamp || existing.timestamp
@@ -1143,6 +1272,16 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
 
     keys.forEach((k) => seenIds.add(k));
     out.push(m);
+    const pushedIdx = out.length - 1;
+    if (m.sender === 'bot' && mNorm && pushedIdx > 0 && out[pushedIdx - 1]?.sender === 'customer') {
+      const prevCustNorm = norm(out[pushedIdx - 1].text);
+      if (prevCustNorm) {
+        const pk = `${prevCustNorm}\u0000${mNorm}`;
+        if (!seenPairs.has(pk)) {
+          seenPairs.set(pk, { custIdx: pushedIdx - 1, botIdx: pushedIdx });
+        }
+      }
+    }
   }
   return out.sort((a, b) => {
     const tDiff = (Date.parse(a.timestamp || '') || 0) - (Date.parse(b.timestamp || '') || 0);
@@ -1335,7 +1474,7 @@ export function mergeConversationsWithUnified(
     const mergedMessages = mergeMessagesPreservingFullText(prev.messages || [], item.messages || []);
     const fallbackCombined =
       (prev.messages?.length || 0) > mergedMessages.length
-        ? dedupeMessagesList([...(prev.messages || []), ...(item.messages || [])])
+        ? dedupeMessagesList([...(item.messages || []), ...(prev.messages || [])])
         : mergedMessages;
     map.set(item.id, {
       ...prev,

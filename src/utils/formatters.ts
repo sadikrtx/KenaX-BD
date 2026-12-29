@@ -44,6 +44,7 @@ export function formatTaka(
 
 const CLOCK_OFFSET_STORAGE_KEY = 'kenax_server_clock_offset_ms_v1';
 let inMemoryServerClockOffsetMs: number | null = null;
+let inMemoryClockCalibrated = false;
 
 function loadStoredClockOffsetMs(): number {
   if (inMemoryServerClockOffsetMs !== null) return inMemoryServerClockOffsetMs;
@@ -54,6 +55,9 @@ function loadStoredClockOffsetMs(): number {
         const parsed = Number(raw);
         if (Number.isFinite(parsed) && Math.abs(parsed) <= 24 * 3600_000) {
           inMemoryServerClockOffsetMs = parsed;
+          if (Math.abs(parsed) >= 10_000) {
+            inMemoryClockCalibrated = true;
+          }
           return parsed;
         }
       }
@@ -68,7 +72,7 @@ function loadStoredClockOffsetMs(): number {
 /**
  * Calibrates the client clock against an authoritative server UTC timestamp
  * (e.g. HTTP Date header, JSON `serverTime`, or `/api/health` timestamp).
- * Eliminates client-clock skew (such as a -51 min local PC clock) while leaving
+ * Eliminates client-clock skew (such as a -52 min local PC clock) while leaving
  * accurate (<10s) clocks untouched.
  */
 export function calibrateServerClock(serverTimeInput?: string | number | Date | null): number {
@@ -90,6 +94,7 @@ export function calibrateServerClock(serverTimeInput?: string | number | Date | 
   }
   const nextOffset = Math.abs(delta) >= 10_000 ? delta : 0;
   inMemoryServerClockOffsetMs = nextOffset;
+  inMemoryClockCalibrated = true;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage?.setItem(CLOCK_OFFSET_STORAGE_KEY, String(Math.round(nextOffset)));
@@ -100,12 +105,18 @@ export function calibrateServerClock(serverTimeInput?: string | number | Date | 
   return nextOffset;
 }
 
+export function hasServerClockCalibrated(): boolean {
+  loadStoredClockOffsetMs();
+  return inMemoryClockCalibrated;
+}
+
 export function getServerClockOffsetMs(): number {
   return loadStoredClockOffsetMs();
 }
 
 export function resetServerClockOffset(): void {
   inMemoryServerClockOffsetMs = 0;
+  inMemoryClockCalibrated = false;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage?.removeItem(CLOCK_OFFSET_STORAGE_KEY);

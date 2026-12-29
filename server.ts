@@ -1669,8 +1669,11 @@ async function startServer() {
   });
 
   // Health check endpoint
-  app.get("/api/health", (req, res) => {
-    res.json({ status: "ok", app: "KenaX BD", timestamp: new Date().toISOString() });
+  app.get("/api/health", (_req, res) => {
+    const nowIso = new Date().toISOString();
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Access-Control-Expose-Headers", "Date");
+    res.json({ status: "ok", app: "KenaX BD", timestamp: nowIso, serverTime: nowIso });
   });
 
   // Website & Payment Settings API (Dynamic cross-user synchronization)
@@ -5361,6 +5364,7 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
           botName: activeBotName,
           guardrailTriggered: true,
           source: `guardrail:${guardrailCheck.reason}`,
+          serverTime: new Date().toISOString(),
         });
       }
 
@@ -5392,6 +5396,7 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
           botId: activeBotId,
           botName: activeBotName,
           source: 'saved-qa',
+          serverTime: new Date().toISOString(),
         });
       }
 
@@ -5418,6 +5423,7 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
             botId: activeBotId,
             botName: activeBotName,
             source: 'human-takeover-paused',
+            serverTime: new Date().toISOString(),
           });
         }
       }
@@ -6836,6 +6842,7 @@ DELIVERY & PRICING:
         suggestedProducts: [],
         detectedOrder: null,
         fallback: true,
+        serverTime: new Date().toISOString(),
       });
     }
   };
@@ -12423,7 +12430,12 @@ DELIVERY & PRICING:
 
   // Cloud Run & Load Balancer Liveness Healthchecks
   app.get("/healthz", (_req, res) => res.status(200).send("OK"));
-  app.get("/api/health", (_req, res) => res.status(200).json({ status: "healthy", timestamp: new Date().toISOString() }));
+  app.get("/api/health", (_req, res) => {
+    const nowIso = new Date().toISOString();
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Access-Control-Expose-Headers", "Date");
+    return res.status(200).json({ status: "healthy", timestamp: nowIso, serverTime: nowIso });
+  });
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {

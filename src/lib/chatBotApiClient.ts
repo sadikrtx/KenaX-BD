@@ -1,4 +1,4 @@
-import { buildStaffAuthHeaders } from './firebase';
+import { buildStaffAuthHeaders, fetchStoreSyncEventsFromFirestore } from './firebase';
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { buildBackendApiUrl } from './appEnv.ts';
 import { runClientIntegrationTest } from './integrationHealthTester';
@@ -6,9 +6,11 @@ import {
   calibrateServerClock,
   getCalibratedNowIso,
   getCalibratedNowMs,
+  getServerClockOffsetMs,
 } from '../utils/formatters';
 import {
   addUnifiedStaffReply,
+  applyUnifiedXadikStateSyncEvent,
   cacheInboxSnapshot,
   clearUnifiedBotConversations,
   deleteUnifiedBotConversation,
@@ -21,7 +23,6 @@ import {
   mergeDuplicateCustomerMemories,
   purgeUnifiedBotTestConversations,
   reconcileUnifiedConversationFromServer,
-  recordUnifiedMerchantReply,
   setUnifiedCustomerBlocked,
   setUnifiedHumanTakeover,
   type ChatInboxFilterCounts,
@@ -61,30 +62,79 @@ export async function ensureServerClockCalibrated(force = false): Promise<number
   if (typeof window === 'undefined') return 0;
   const now = Date.now();
   if (!force && lastClockCalibrationAt > 0 && now - lastClockCalibrationAt < 60_000) {
-    return 0;
+    return getServerClockOffsetMs();
   }
   if (clockCalibrationPromise) return clockCalibrationPromise;
   clockCalibrationPromise = (async () => {
+    let calibrated = false;
     try {
-      const res = await fetch(buildBackendApiUrl('/api/health'), {
+      // 1. Same-origin /api/health (JSON timestamp/serverTime + Date header on Express/local preview)
+      const sameOriginHealth = await fetch('/api/health', {
         cache: 'no-store',
         headers: { Accept: 'application/json', ...getEnvApiHeaders() },
-      });
-      const dateHeader = res.headers.get('date');
-      if (dateHeader) calibrateServerClock(dateHeader);
-      if (res.ok && isJsonContentResponse(res)) {
-        const data = await res.json().catch(() => null);
-        if (data?.serverTime || data?.timestamp) {
-          calibrateServerClock(data.serverTime || data.timestamp);
+      }).catch(() => null);
+      if (sameOriginHealth) {
+        const hdr = sameOriginHealth.headers.get('date');
+        if (hdr) {
+          calibrateServerClock(hdr);
+          calibrated = true;
+        }
+        if (sameOriginHealth.ok && isJsonContentResponse(sameOriginHealth)) {
+          const data = await sameOriginHealth.json().catch(() => null);
+          if (data?.serverTime || data?.timestamp) {
+            calibrateServerClock(data.serverTime || data.timestamp);
+            calibrated = true;
+          }
         }
       }
-      lastClockCalibrationAt = Date.now();
+
+      // 2. Same-origin HEAD /?_clk=... (HTTP Date header is always readable on Firebase Hosting & Cloud Run without CORS)
+      if (!calibrated) {
+        const headRes = await fetch(`/?_clk=${Date.now()}`, {
+          method: 'HEAD',
+          cache: 'no-store',
+        }).catch(() => null);
+        const headDate = headRes?.headers.get('date');
+        if (headDate) {
+          calibrateServerClock(headDate);
+          calibrated = true;
+        }
+      }
+
+      // 3. Fallback: configured backend origin /api/health
+      if (!calibrated) {
+        const backendUrl = buildBackendApiUrl('/api/health');
+        if (backendUrl !== '/api/health') {
+          const res = await fetch(backendUrl, {
+            cache: 'no-store',
+            headers: { Accept: 'application/json', ...getEnvApiHeaders() },
+          }).catch(() => null);
+          if (res) {
+            const dateHeader = res.headers.get('date');
+            if (dateHeader) {
+              calibrateServerClock(dateHeader);
+              calibrated = true;
+            }
+            if (res.ok && isJsonContentResponse(res)) {
+              const data = await res.json().catch(() => null);
+              if (data?.serverTime || data?.timestamp) {
+                calibrateServerClock(data.serverTime || data.timestamp);
+                calibrated = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (calibrated) {
+        lastClockCalibrationAt = Date.now();
+      }
     } catch {
-      // Ignore transient network errors
+      // Do not suppress retry when calibration fails
     } finally {
       clockCalibrationPromise = null;
     }
-    return 0;
+    return getServerClockOffsetMs();
   })();
   return clockCalibrationPromise;
 }
@@ -454,6 +504,56 @@ function resolveAllServerSiblingIds(conversationId: string, mergedIds?: string[]
   return unique;
 }
 
+async function syncXadikStateToBackend(params: {
+  conversationId: string;
+  customerPhone?: string;
+  customerName?: string;
+  humanTakeover: boolean;
+  staffName?: string;
+  timestamp?: string;
+  authHeaders?: Record<string, string>;
+}): Promise<void> {
+  if (typeof window === 'undefined' || !isPreviewEnvironment()) return;
+  try {
+    const snap = readXadikHandshakeSnapshot();
+    const headers = params.authHeaders || (await buildStaffAuthHeaders());
+    const conv = getUnifiedConversationById(params.conversationId);
+    const canonPhone =
+      canonicalizeBdPhone(params.customerPhone || conv?.customerPhone || '') || undefined;
+    const body = JSON.stringify({
+      env: 'test',
+      conversationId: params.conversationId,
+      customerPhone: canonPhone,
+      customerName: params.customerName || conv?.customerName,
+      humanTakeover: Boolean(params.humanTakeover),
+      aiEnabled: !params.humanTakeover,
+      staffName: params.staffName || 'Admin',
+      widgetId: snap?.widgetId || undefined,
+      timestamp: params.timestamp || getCalibratedNowIso(),
+    });
+    const res = await fetch('/api/admin/chatbot/xadik/sync-state', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...getEnvApiHeaders(),
+        ...headers,
+      },
+      body,
+    });
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => null);
+      calibrateFromResponse(res, data);
+      if (data?.xadikSynced || data?.firestoreWritten) {
+        const confirmedIso = maxIsoTimestamp(data?.serverTime, data?.timestamp, getCalibratedNowIso());
+        persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
+        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+      }
+    }
+  } catch {
+    // Graceful when served strictly statically without Express
+  }
+}
+
 export async function sendStaffHumanReply(
   conversationId: string,
   text: string,
@@ -506,6 +606,15 @@ export async function sendStaffHumanReply(
         )
       );
     }
+    void syncXadikStateToBackend({
+      conversationId: primaryTargetId,
+      customerPhone: localUpdated?.customerPhone,
+      customerName: localUpdated?.customerName,
+      humanTakeover: true,
+      staffName: options?.staffName || 'Staff',
+      timestamp: msgTs,
+      authHeaders: headers,
+    });
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => ({}));
       calibrateFromResponse(res, data);
@@ -541,7 +650,13 @@ export async function takeoverConversation(
   staffName = 'Staff',
   mergedIds?: string[]
 ): Promise<ChatBotConversation | null> {
-  const localUpdated = setUnifiedHumanTakeover(conversationId, true, staffName);
+  const preConv = getUnifiedConversationById(conversationId);
+  const localUpdated = setUnifiedHumanTakeover(
+    conversationId,
+    true,
+    staffName,
+    preConv?.customerPhone
+  );
   const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
   try {
     const headers = await buildStaffAuthHeaders();
@@ -559,10 +674,25 @@ export async function takeoverConversation(
         return null;
       })
     );
+    void syncXadikStateToBackend({
+      conversationId: targetIds[0] || conversationId,
+      customerPhone: localUpdated?.customerPhone || preConv?.customerPhone,
+      customerName: localUpdated?.customerName || preConv?.customerName,
+      humanTakeover: true,
+      staffName,
+      authHeaders: headers,
+    });
     let latestServerConv: ChatBotConversation | null = null;
     for (const r of results) {
       if (r.status === 'fulfilled' && r.value) {
         latestServerConv = reconcileUnifiedConversationFromServer(r.value) || r.value;
+      }
+    }
+    const snap = readXadikHandshakeSnapshot();
+    if (snap?.widgetId && latestServerConv) {
+      persistMaxLastConfirmedAt(snap.widgetId, getCalibratedNowIso());
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
       }
     }
     if (latestServerConv) return localUpdated || latestServerConv;
@@ -633,7 +763,13 @@ export async function releaseConversationToBot(
   conversationId: string,
   mergedIds?: string[]
 ): Promise<ChatBotConversation> {
-  const localUpdated = setUnifiedHumanTakeover(conversationId, false);
+  const preConv = getUnifiedConversationById(conversationId);
+  const localUpdated = setUnifiedHumanTakeover(
+    conversationId,
+    false,
+    'Admin',
+    preConv?.customerPhone
+  );
   const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
   try {
     const headers = await buildStaffAuthHeaders();
@@ -655,10 +791,25 @@ export async function releaseConversationToBot(
         return null;
       })
     );
+    void syncXadikStateToBackend({
+      conversationId: targetIds[0] || conversationId,
+      customerPhone: localUpdated?.customerPhone || preConv?.customerPhone,
+      customerName: localUpdated?.customerName || preConv?.customerName,
+      humanTakeover: false,
+      staffName: 'Admin',
+      authHeaders: headers,
+    });
     let reconciledConv: ChatBotConversation | null = null;
     for (const r of results) {
       if (r.status === 'fulfilled' && r.value) {
         reconciledConv = reconcileUnifiedConversationFromServer(r.value) || r.value;
+      }
+    }
+    const snap = readXadikHandshakeSnapshot();
+    if (snap?.widgetId && reconciledConv) {
+      persistMaxLastConfirmedAt(snap.widgetId, getCalibratedNowIso());
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
       }
     }
     if (reconciledConv) return reconciledConv;
@@ -864,6 +1015,7 @@ export async function logStorefrontChatExchangeToBackend(payload: {
   isTest?: boolean;
   customerMessageId?: string;
   botMessageId?: string;
+  timestamp?: string;
 }): Promise<string | null> {
   try {
     const canonPhone = canonicalizeBdPhone(payload.customerPhone || '');
@@ -1479,13 +1631,15 @@ export async function triggerXadikServerBackfill(): Promise<
 
 export interface InboundXadikSyncEvent {
   eventId: string;
-  eventType: 'merchant_reply' | 'human_reply';
+  eventType: string;
   conversationId: string;
   customerPhone?: string;
   text: string;
   staffName?: string;
   timestamp?: string;
   widgetId?: string;
+  humanTakeover?: boolean;
+  aiEnabled?: boolean;
 }
 
 const CONSUMED_XADIK_EVENTS_KEY = 'kenax_xadik_consumed_sync_events_v1';
@@ -1515,14 +1669,15 @@ function markConsumedXadikEventIds(ids: string[]): void {
 }
 
 /**
- * TEST-only inbound merchant_reply / human_reply poller reading XADIK `storeSyncEvents`.
- * Applies each event idempotently once into the unified store (setting humanTakeover=true
- * and rendering on the shop/staff side with badge "মানুষ · XADIK").
+ * TEST-only inbound XADIK poller reading `storeSyncEvents` (Express endpoint or direct Firestore fallback).
+ * Applies merchant_reply/human_reply once on the shop side ("মানুষ · XADIK") AND propagates
+ * bidirectional human_takeover / ai_resumed state transitions into KenaX unified store + Worker.
  */
 export async function syncInboundXadikMerchantEvents(params?: {
   widgetId?: string;
   conversationId?: string;
   phone?: string;
+  propagateStateToWorker?: boolean;
 }): Promise<{ ok: boolean; appliedCount: number; events: InboundXadikSyncEvent[] }> {
   if (typeof window === 'undefined' || !isPreviewEnvironment()) {
     return { ok: true, appliedCount: 0, events: [] };
@@ -1535,43 +1690,71 @@ export async function syncInboundXadikMerchantEvents(params?: {
     const canonPhone = canonicalizeBdPhone(params?.phone || '');
     if (canonPhone) qs.set('phone', canonPhone);
 
+    let rawEvents: InboundXadikSyncEvent[] = [];
+    let responseServerTime: string | undefined;
+
     const res = await fetch(`/api/chatbot/xadik/store-sync-events?${qs.toString()}`, {
       cache: 'no-store',
       headers: { Accept: 'application/json', ...getEnvApiHeaders() },
-    });
-    if (!res.ok || !isJsonContentResponse(res)) {
-      return { ok: false, appliedCount: 0, events: [] };
+    }).catch(() => null);
+
+    if (res && res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => ({}));
+      calibrateFromResponse(res, data);
+      responseServerTime = data?.serverTime;
+      rawEvents = Array.isArray(data?.events) ? data.events : [];
+    } else {
+      // Firebase Hosting fallback: query Firestore `storeSyncEvents` directly when staff is authenticated
+      rawEvents = await fetchStoreSyncEventsFromFirestore({
+        widgetId: params?.widgetId,
+        conversationId: params?.conversationId,
+        phone: canonPhone || params?.phone,
+      });
     }
-    const data = await res.json().catch(() => ({}));
-    calibrateFromResponse(res, data);
-    const rawEvents: InboundXadikSyncEvent[] = Array.isArray(data?.events) ? data.events : [];
+
     const consumed = readConsumedXadikEventIds();
     const newlyAppliedIds: string[] = [];
     let appliedCount = 0;
 
     for (const ev of rawEvents) {
-      if (!ev?.eventId || !ev?.text) continue;
-      if (ev.eventType !== 'merchant_reply' && ev.eventType !== 'human_reply') continue;
+      if (!ev?.eventId || !ev?.eventType) continue;
       if (consumed.has(ev.eventId)) continue;
-      const updated = recordUnifiedMerchantReply({
-        conversationId: ev.conversationId,
-        customerPhone: ev.customerPhone,
-        text: ev.text,
-        eventId: ev.eventId,
-        eventType: ev.eventType,
-        staffName: ev.staffName || 'XADIK',
-        timestamp: ev.timestamp,
-      });
-      if (updated) {
+      const result = applyUnifiedXadikStateSyncEvent(ev);
+      if (result.applied && result.conversation) {
         appliedCount += 1;
         newlyAppliedIds.push(ev.eventId);
+
+        if (
+          result.kind === 'state' &&
+          params?.propagateStateToWorker !== false &&
+          typeof result.humanTakeover === 'boolean'
+        ) {
+          const targetIds = resolveAllServerSiblingIds(
+            result.conversation.id,
+            result.conversation.mergedIds
+          );
+          const actionPath = result.humanTakeover ? 'takeover' : 'release';
+          void buildStaffAuthHeaders()
+            .then((headers) =>
+              Promise.allSettled(
+                targetIds.map((tid) =>
+                  backendFetch(
+                    `/api/admin/chatbot/conversations/${encodeURIComponent(tid)}/${actionPath}`,
+                    { method: 'POST', headers },
+                    5_000
+                  )
+                )
+              )
+            )
+            .catch(() => {});
+        }
       }
     }
 
     if (newlyAppliedIds.length > 0) {
       markConsumedXadikEventIds(newlyAppliedIds);
       const snap = readXadikHandshakeSnapshot();
-      const confirmedIso = maxIsoTimestamp(data?.serverTime, getCalibratedNowIso());
+      const confirmedIso = maxIsoTimestamp(responseServerTime, getCalibratedNowIso());
       persistMaxLastConfirmedAt(params?.widgetId || snap?.widgetId || 'default', confirmedIso);
       window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
     }

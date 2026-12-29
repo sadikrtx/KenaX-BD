@@ -362,20 +362,23 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     setXadikSnap(snap);
     void loadServerOutbox();
     let cancelled = false;
-    const pullInboundMerchantEvents = async () => {
+    const pullInboundMerchantEvents = async (alsoRefreshList = false) => {
       if (cancelled || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
       try {
         const res = await syncInboundXadikMerchantEvents({
           widgetId: snap?.widgetId || undefined,
+          propagateStateToWorker: true,
         });
-        if (!cancelled && res.appliedCount > 0) {
+        if (!cancelled && (res.appliedCount > 0 || alsoRefreshList)) {
           void loadList({ silent: true });
-          void onRefreshOverview?.();
+          if (res.appliedCount > 0) void onRefreshOverview?.();
         }
       } catch {}
     };
-    void pullInboundMerchantEvents();
-    const timer = window.setInterval(pullInboundMerchantEvents, 5000);
+    void pullInboundMerchantEvents(false);
+    const timer = window.setInterval(() => {
+      void pullInboundMerchantEvents(true);
+    }, 5000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -746,7 +749,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     setShowActionMenu(false);
     const targetId = activeConv.id;
     const targetMergedIds = activeConv.mergedIds;
-    const localUpdated = setUnifiedHumanTakeover(targetId, true, currentStaffName);
+    const localUpdated = setUnifiedHumanTakeover(
+      targetId,
+      true,
+      currentStaffName,
+      activeConv.customerPhone
+    );
     if (localUpdated) {
       setAllConvsById((prev) => {
         const next = new Map(prev);
@@ -757,6 +765,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     }
     try {
       const serverUpdated = await takeoverConversation(targetId, currentStaffName, targetMergedIds);
+      const widgetId = xadikSnap?.widgetId || 'default';
+      persistMaxLastConfirmedAt(widgetId, getCalibratedNowIso());
+      setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
       if (serverUpdated) {
         setAllConvsById((prev) => {
           const next = new Map(prev);
@@ -780,7 +791,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     setShowActionMenu(false);
     const targetId = activeConv.id;
     const targetMergedIds = activeConv.mergedIds;
-    const localUpdated = setUnifiedHumanTakeover(targetId, false);
+    const localUpdated = setUnifiedHumanTakeover(
+      targetId,
+      false,
+      currentStaffName,
+      activeConv.customerPhone
+    );
     if (localUpdated) {
       setAllConvsById((prev) => {
         const next = new Map(prev);
@@ -791,6 +807,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     }
     void releaseConversationToBot(targetId, targetMergedIds)
       .then((serverUpdated) => {
+        const widgetId = xadikSnap?.widgetId || 'default';
+        persistMaxLastConfirmedAt(widgetId, getCalibratedNowIso());
+        setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
         if (serverUpdated) {
           setAllConvsById((prev) => {
             const next = new Map(prev);

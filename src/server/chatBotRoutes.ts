@@ -1162,6 +1162,150 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     }
   });
 
+  const resolveXadikPushTarget = async (
+    adminDb: ReturnType<typeof getAdminFirestore>,
+    explicitWidgetId?: string
+  ): Promise<{ widgetId: string; apiKey: string; baseUrl: string }> => {
+    let widgetId = String(explicitWidgetId || process.env.XADIK_WIDGET_ID_TEST || '').trim();
+    let apiKey = String(process.env.XADIK_STORE_API_KEY_TEST || '').trim();
+    const baseUrl = String(
+      process.env.XADIK_API_BASE_URL_TEST ||
+        process.env.XADIK_API_BASE_URL ||
+        'https://xadik-ai.mbnobab52.workers.dev'
+    )
+      .trim()
+      .replace(/\/+$/, '');
+
+    if (adminDb && !widgetId) {
+      try {
+        const stateSnap = await adminDb
+          .collection('integrations')
+          .doc('worker_test_xadik_ai_widget')
+          .get();
+        if (stateSnap.exists) {
+          const d = stateSnap.data() || {};
+          const raw = typeof d.payload === 'string' ? JSON.parse(d.payload) : d;
+          if (raw?.widgetId) widgetId = String(raw.widgetId).trim();
+        }
+      } catch {}
+    }
+
+    if (adminDb && !apiKey && process.env.INTEGRATIONS_ENCRYPTION_KEY) {
+      try {
+        const secSnap = await adminDb
+          .collection('integrations')
+          .doc('worker_test_xadik_handshake_secret')
+          .get();
+        if (secSnap.exists) {
+          const d = secSnap.data() || {};
+          const raw = typeof d.payload === 'string' ? JSON.parse(d.payload) : d;
+          if (raw?.encryptedSecret && typeof raw.encryptedSecret === 'string') {
+            const parts = raw.encryptedSecret.split('.');
+            if (parts.length === 3) {
+              const cryptoMod = await import('crypto');
+              const keyBytes = cryptoMod
+                .createHash('sha256')
+                .update(String(process.env.INTEGRATIONS_ENCRYPTION_KEY))
+                .digest();
+              const iv = Buffer.from(parts[0], 'base64url');
+              const dataBuf = Buffer.from(parts[1], 'base64url');
+              const tag = Buffer.from(parts[2], 'base64url');
+              const decipher = cryptoMod.createDecipheriv('aes-256-gcm', keyBytes, iv);
+              decipher.setAuthTag(tag);
+              const plain = Buffer.concat([decipher.update(dataBuf), decipher.final()]).toString('utf8');
+              const parsed = JSON.parse(plain);
+              if (parsed?.apiKey) apiKey = String(parsed.apiKey).trim();
+              if (!widgetId && parsed?.widgetId) widgetId = String(parsed.widgetId).trim();
+            }
+          }
+        }
+      } catch {}
+    }
+
+    return { widgetId, apiKey, baseUrl };
+  };
+
+  const pushKenaXStateToXadikAndFirestore = async (params: {
+    isEnvPreview: boolean;
+    conversationId: string;
+    customerPhone?: string;
+    customerName?: string;
+    humanTakeover: boolean;
+    staffName?: string;
+    widgetId?: string;
+    timestamp?: string;
+  }): Promise<{ ok: boolean; firestoreWritten: boolean; xadikSynced: boolean; eventId: string; timestamp: string }> => {
+    const nowIso =
+      params.timestamp && !Number.isNaN(Date.parse(params.timestamp))
+        ? new Date(params.timestamp).toISOString()
+        : new Date().toISOString();
+    const canonPhone = normalizeBdPhone(params.customerPhone || '');
+    const eventType = params.humanTakeover ? 'human_takeover' : 'ai_resumed';
+    const eventId = `kenax_state_${params.conversationId}_${params.humanTakeover ? 'human' : 'ai'}_${Date.now().toString(36)}`;
+    if (!params.isEnvPreview) {
+      return { ok: true, firestoreWritten: false, xadikSynced: false, eventId, timestamp: nowIso };
+    }
+
+    const adminDb = getAdminFirestore();
+    const target = await resolveXadikPushTarget(adminDb, params.widgetId);
+    let firestoreWritten = false;
+    let xadikSynced = false;
+
+    const payload = {
+      environment: 'test',
+      eventId,
+      eventType,
+      kind: 'conversation',
+      direction: 'kenax_to_xadik',
+      source: 'kenax',
+      sourceBot: 'xadik_ai',
+      threadId: params.conversationId,
+      conversationId: params.conversationId,
+      ...(canonPhone ? { customerPhone: canonPhone, customerKey: `phone:${canonPhone}` } : {}),
+      ...(params.customerName ? { customerName: params.customerName } : {}),
+      humanTakeover: Boolean(params.humanTakeover),
+      aiEnabled: !params.humanTakeover,
+      aiStatus: params.humanTakeover ? 'paused' : 'active',
+      staffName: params.staffName || 'Admin',
+      ...(target.widgetId ? { widgetId: target.widgetId, storeId: target.widgetId } : {}),
+      timestamp: nowIso,
+    };
+
+    if (adminDb) {
+      try {
+        await adminDb.collection('storeSyncEvents').doc(eventId).set(payload, { merge: true });
+        firestoreWritten = true;
+      } catch {}
+    }
+
+    if (target.widgetId && target.apiKey && target.baseUrl) {
+      try {
+        const resp = await fetch(`${target.baseUrl}/api/store-connection/sync/event`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-KenaX-Env': 'test',
+            'X-Store-API-Key': target.apiKey,
+            'X-API-Key': target.apiKey,
+            Authorization: `Bearer ${target.apiKey}`,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(5000),
+        });
+        const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && ct.includes('application/json')) {
+          const data: any = await resp.json().catch(() => null);
+          if (data && (data.ok === true || data.synced === true || data.accepted === true)) {
+            xadikSynced = true;
+          }
+        }
+      } catch {}
+    }
+
+    return { ok: true, firestoreWritten, xadikSynced, eventId, timestamp: nowIso };
+  };
+
   // Staff human takeover reply (§6)
   app.post('/api/admin/chatbot/conversations/:id/staff-reply', requireAuthenticatedStaff, (req: any, res) => {
     try {
@@ -1184,6 +1328,15 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         timestamp,
       });
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      void pushKenaXStateToXadikAndFirestore({
+        isEnvPreview: checkIsEnvPreview(req),
+        conversationId: updated.id,
+        customerPhone: updated.customerPhone,
+        customerName: updated.customerName,
+        humanTakeover: true,
+        staffName,
+        timestamp,
+      });
       res.json({ ok: true, conversation: updated, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'রিপ্লাই পাঠানো যায়নি', details: err.message });
@@ -1196,6 +1349,14 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const staffName = req.verifiedStaff?.name || 'Admin';
       const updated = store.takeoverConversation(req.params.id, staffName);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      void pushKenaXStateToXadikAndFirestore({
+        isEnvPreview: checkIsEnvPreview(req),
+        conversationId: updated.id,
+        customerPhone: updated.customerPhone,
+        customerName: updated.customerName,
+        humanTakeover: true,
+        staffName,
+      });
       res.json({ ok: true, conversation: updated, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'টেকওভার ব্যর্থ', details: err.message });
@@ -1226,17 +1387,66 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   });
 
   // Release human takeover back to bot (§6)
-  app.post('/api/admin/chatbot/conversations/:id/release', requireAuthenticatedStaff, (req, res) => {
+  app.post('/api/admin/chatbot/conversations/:id/release', requireAuthenticatedStaff, (req: any, res) => {
     try {
       const updated = store.releaseHumanTakeover(req.params.id);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      const staffName = req.verifiedStaff?.name || 'Admin';
+      void pushKenaXStateToXadikAndFirestore({
+        isEnvPreview: checkIsEnvPreview(req),
+        conversationId: updated.id,
+        customerPhone: updated.customerPhone,
+        customerName: updated.customerName,
+        humanTakeover: false,
+        staffName,
+      });
       res.json({ ok: true, conversation: updated, serverTime: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: 'রিলিজ ব্যর্থ', details: err.message });
     }
   });
 
-  // TEST-only inbound merchant_reply / human_reply reader from XADIK Firestore storeSyncEvents
+  // TEST-only explicit bidirectional Human/AI state sync push to XADIK & Firestore
+  app.post('/api/admin/chatbot/xadik/sync-state', requireAuthenticatedStaff, async (req: any, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req) || req.body?.env === 'test';
+      const convId = String(req.body?.conversationId || '').trim();
+      if (!convId) {
+        return res.status(400).json({ ok: false, error: 'conversationId প্রয়োজন' });
+      }
+      const nextTakeover =
+        typeof req.body?.humanTakeover === 'boolean'
+          ? Boolean(req.body.humanTakeover)
+          : req.body?.aiEnabled === false;
+      const staffName = String(req.body?.staffName || req.verifiedStaff?.name || 'Admin').trim();
+      const updated = nextTakeover
+        ? store.takeoverConversation(convId, staffName)
+        : store.releaseHumanTakeover(convId);
+
+      const syncRes = await pushKenaXStateToXadikAndFirestore({
+        isEnvPreview,
+        conversationId: updated?.id || convId,
+        customerPhone: updated?.customerPhone || req.body?.customerPhone,
+        customerName: updated?.customerName || req.body?.customerName,
+        humanTakeover: nextTakeover,
+        staffName,
+        widgetId: req.body?.widgetId,
+        timestamp: req.body?.timestamp,
+      });
+
+      return res.json({
+        ...syncRes,
+        humanTakeover: nextTakeover,
+        aiEnabled: !nextTakeover,
+        conversation: updated || undefined,
+        serverTime: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: 'স্টেট সিঙ্ক ব্যর্থ', details: err?.message });
+    }
+  });
+
+  // TEST-only inbound merchant_reply / human_reply & state sync reader from XADIK Firestore storeSyncEvents
   const handleReadXadikStoreSyncEvents = async (req: express.Request, res: express.Response) => {
     const serverTime = new Date().toISOString();
     const isEnvPreview = checkIsEnvPreview(req);
@@ -1253,20 +1463,21 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const adminDb = getAdminFirestore();
       const events: Array<{
         eventId: string;
-        eventType: 'merchant_reply' | 'human_reply';
+        eventType: string;
         conversationId: string;
         customerPhone: string;
         text: string;
         staffName: string;
         timestamp: string;
         widgetId: string;
+        humanTakeover?: boolean;
+        aiEnabled?: boolean;
       }> = [];
 
       if (adminDb) {
         const snap = await adminDb
           .collection('storeSyncEvents')
-          .where('eventType', 'in', ['merchant_reply', 'human_reply'])
-          .limit(80)
+          .limit(120)
           .get();
 
         for (const docSnap of snap.docs) {
@@ -1274,16 +1485,33 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           const docEnv = String(data.environment || data.env || 'test').toLowerCase();
           if (docEnv === 'production' || docEnv === 'prod') continue;
 
+          // Ignore outbound events echoed by KenaX itself
+          const direction = String(data.direction || '').trim().toLowerCase();
+          const source = String(data.source || '').trim().toLowerCase();
+          if (direction === 'kenax_to_xadik' || source === 'kenax') continue;
+
           const docWidgetId = String(data.widgetId || data.storeId || '').trim();
           if (widgetIdFilter && docWidgetId && docWidgetId !== widgetIdFilter) continue;
+
+          const rawType = String(data.eventType || '').trim().toLowerCase();
+          const isReplyEvent = rawType === 'merchant_reply' || rawType === 'human_reply';
+          const isTakeoverEvent =
+            rawType === 'human_takeover' || rawType === 'takeover' || rawType === 'ai_paused';
+          const isResumeEvent =
+            rawType === 'ai_resumed' ||
+            rawType === 'human_release' ||
+            rawType === 'bot_resumed' ||
+            rawType === 'release' ||
+            rawType === 'ai_enabled';
+          const isStateSyncEvent = rawType === 'conversation_state' || rawType === 'state_sync';
+
+          if (!isReplyEvent && !isTakeoverEvent && !isResumeEvent && !isStateSyncEvent) continue;
 
           const text = String(
             data.text || data.botReplyText || data.reply || data.message || ''
           ).trim();
-          if (!text) continue;
+          if (isReplyEvent && !text) continue;
 
-          const rawType = String(data.eventType || '').toLowerCase();
-          const eventType = rawType === 'human_reply' ? 'human_reply' : 'merchant_reply';
           const evId = String(data.eventId || data.externalMessageId || docSnap.id).trim();
           const convId = String(data.conversationId || data.threadId || '').trim();
           const custPhone = normalizeBdPhone(String(data.customerPhone || data.phone || ''));
@@ -1301,28 +1529,47 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
                 ? data.createdAt
                 : serverTime;
           const staffName = String(data.staffName || data.senderName || 'XADIK').trim();
+          const resolvedTakeover = isTakeoverEvent
+            ? true
+            : isResumeEvent
+              ? false
+              : isStateSyncEvent
+                ? typeof data.humanTakeover === 'boolean'
+                  ? Boolean(data.humanTakeover)
+                  : data.aiEnabled === false
+                : undefined;
+
+          const targetId = convId || (custPhone ? `cust-${custPhone}` : '');
 
           events.push({
             eventId: evId,
-            eventType,
-            conversationId: convId || (custPhone ? `cust-${custPhone}` : ''),
+            eventType: isReplyEvent ? (rawType === 'human_reply' ? 'human_reply' : 'merchant_reply') : rawType,
+            conversationId: targetId,
             customerPhone: custPhone,
             text,
             staffName,
             timestamp: ts,
             widgetId: docWidgetId,
+            ...(typeof resolvedTakeover === 'boolean'
+              ? { humanTakeover: resolvedTakeover, aiEnabled: !resolvedTakeover }
+              : {}),
           });
 
           // Idempotently apply into server store so /poll and inbox stay consistent
-          const targetId = convId || (custPhone ? `cust-${custPhone}` : '');
           if (targetId) {
-            store.addStaffReply(targetId, text, staffName || 'XADIK', undefined, {
-              messageId: evId,
-              externalMessageId: evId,
-              sourceBot: 'xadik_human',
-              sourceBotLabel: 'মানুষ · XADIK',
-              timestamp: ts,
-            });
+            if (isReplyEvent) {
+              store.addStaffReply(targetId, text, staffName || 'XADIK', undefined, {
+                messageId: evId,
+                externalMessageId: evId,
+                sourceBot: 'xadik_human',
+                sourceBotLabel: 'মানুষ · XADIK',
+                timestamp: ts,
+              });
+            } else if (resolvedTakeover === true) {
+              store.takeoverConversation(targetId, staffName || 'XADIK');
+            } else if (resolvedTakeover === false) {
+              store.releaseHumanTakeover(targetId);
+            }
           }
         }
       }

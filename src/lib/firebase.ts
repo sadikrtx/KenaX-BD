@@ -8131,4 +8131,95 @@ export async function deleteStaffSalaryDeductionFromDB(params: {
   }
 }
 
+export interface FirestoreStoreSyncEventRecord {
+  eventId: string;
+  eventType: string;
+  conversationId: string;
+  customerPhone: string;
+  text: string;
+  staffName: string;
+  timestamp: string;
+  widgetId: string;
+  humanTakeover?: boolean;
+  aiEnabled?: boolean;
+  direction?: string;
+  source?: string;
+}
+
+export async function fetchStoreSyncEventsFromFirestore(params?: {
+  widgetId?: string;
+  conversationId?: string;
+  phone?: string;
+}): Promise<FirestoreStoreSyncEventRecord[]> {
+  if (!isPreviewEnvironment() || !db) return [];
+  try {
+    const q = query(collection(db, 'storeSyncEvents'), limit(100));
+    const snap = await getDocs(q);
+    const widgetIdFilter = String(params?.widgetId || '').trim();
+    const convIdFilter = String(params?.conversationId || '').trim();
+    const phoneFilter = normalizeBDPhoneNumber(String(params?.phone || '')) || '';
+    const nowIso = new Date().toISOString();
+    const out: FirestoreStoreSyncEventRecord[] = [];
+
+    for (const d of snap.docs) {
+      const data = d.data() || {};
+      const docEnv = String(data.environment || data.env || 'test').toLowerCase();
+      if (docEnv === 'production' || docEnv === 'prod') continue;
+
+      const direction = String(data.direction || '').trim().toLowerCase();
+      const source = String(data.source || '').trim().toLowerCase();
+      if (direction === 'kenax_to_xadik' || source === 'kenax') continue;
+
+      const rawType = String(data.eventType || '').trim().toLowerCase();
+      if (!rawType) continue;
+
+      const docWidgetId = String(data.widgetId || data.storeId || '').trim();
+      if (widgetIdFilter && docWidgetId && docWidgetId !== widgetIdFilter) continue;
+
+      const convId = String(data.conversationId || data.threadId || '').trim();
+      const custPhone =
+        normalizeBDPhoneNumber(String(data.customerPhone || data.phone || '')) || '';
+      if (convIdFilter || phoneFilter) {
+        const matchesConv = Boolean(convIdFilter && convId && convId === convIdFilter);
+        const matchesPhone = Boolean(phoneFilter && custPhone && custPhone === phoneFilter);
+        if (!matchesConv && !matchesPhone) continue;
+      }
+
+      const text = String(
+        data.text || data.botReplyText || data.reply || data.message || ''
+      ).trim();
+      if ((rawType === 'merchant_reply' || rawType === 'human_reply') && !text) continue;
+
+      const rawTs = data.timestamp ?? data.createdAt;
+      let tsIso = nowIso;
+      if (typeof rawTs === 'string' && !Number.isNaN(Date.parse(rawTs))) {
+        tsIso = rawTs;
+      } else if (rawTs && typeof rawTs.toDate === 'function') {
+        tsIso = rawTs.toDate().toISOString();
+      }
+
+      out.push({
+        eventId: String(data.eventId || data.externalMessageId || d.id).trim(),
+        eventType: rawType,
+        conversationId: convId || (custPhone ? `cust-${custPhone}` : ''),
+        customerPhone: custPhone,
+        text,
+        staffName: String(data.staffName || data.senderName || 'XADIK').trim(),
+        timestamp: tsIso,
+        widgetId: docWidgetId,
+        ...(typeof data.humanTakeover === 'boolean' ? { humanTakeover: data.humanTakeover } : {}),
+        ...(typeof data.aiEnabled === 'boolean' ? { aiEnabled: data.aiEnabled } : {}),
+        direction: data.direction,
+        source: data.source,
+      });
+    }
+
+    out.sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0));
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+
 
