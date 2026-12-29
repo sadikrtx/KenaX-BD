@@ -22,9 +22,35 @@ import type {
 } from '../types';
 
 export const CHATBOT_CONVS_STORAGE_KEY = 'kenax_chatbot_unified_conversations_v1';
+export const CHATBOT_INBOX_CACHE_STORAGE_KEY = 'kenax_chatbot_inbox_cache_v1';
 export const CHATBOT_RUNTIME_STORAGE_KEY = 'kenax_chatbot_runtime_snapshot_v1';
 export const CHATBOT_UNIFIED_UPDATED_EVENT = 'kenax-chatbot-unified-updated';
 const CHATBOT_RUNTIME_DOC_ID = 'chatBotRuntime';
+
+export function cacheInboxSnapshot(items: ChatBotConversation[]): void {
+  if (typeof window === 'undefined' || !Array.isArray(items)) return;
+  try {
+    localStorage.setItem(
+      CHATBOT_INBOX_CACHE_STORAGE_KEY,
+      JSON.stringify({ updatedAt: new Date().toISOString(), items: items.slice(0, 120) })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readCachedInboxSnapshot(): ChatBotConversation[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(CHATBOT_INBOX_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+    return list.filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string');
+  } catch {
+    return [];
+  }
+}
 
 export interface ChatBotRuntimeSnapshot {
   brains?: AiBrainConfig[];
@@ -648,11 +674,14 @@ export function buildUnifiedBotOverviewFallback(params: {
 
   const connectedCount = brains.filter((b) => b.isConnected).length;
   const allConvs = loadUnifiedBotConversations();
-  const realConvs = allConvs.filter((c) => !c.isTest);
+  const isTestEnv = isPreviewEnvironment();
+  const realConvs = isTestEnv ? allConvs : allConvs.filter((c) => !c.isTest);
   const testConvs = allConvs.filter((c) => Boolean(c.isTest));
 
   const botOrders = (orders || []).filter(
-    (o: any) => Boolean(o?.isAiBotOrder || o?.orderSource === 'chatbot') && !isTestOrderRecord(o)
+    (o: any) =>
+      Boolean(o?.isAiBotOrder || o?.orderSource === 'chatbot') &&
+      (isTestEnv || !isTestOrderRecord(o))
   );
   const testOrders = (orders || []).filter(
     (o: any) => Boolean(o?.isAiBotOrder || o?.orderSource === 'chatbot') && isTestOrderRecord(o)

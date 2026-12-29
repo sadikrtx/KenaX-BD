@@ -39,6 +39,7 @@ import {
   type AiProviderKeyStatus,
 } from '../../../lib/chatBotApiClient';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
+import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
 
 export interface ChatBotSettingsDraft {
   aiBotEnabled: boolean;
@@ -786,18 +787,33 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           <div className="space-y-3.5 pt-1">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  বটের ডিসপ্লে নাম
+                <label className="flex items-center justify-between gap-2 text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  <span>বটের ডিসপ্লে নাম</span>
+                  {selectedSpec.key === 'xadik_ai' && (
+                    <span className="text-[10.5px] font-semibold text-[#0F766E]">
+                      XADIK থেকে আসছে
+                    </span>
+                  )}
                 </label>
-                <input
-                  type="text"
-                  value={selectedProfile.botNameOverride ?? ''}
-                  onChange={(e) =>
-                    updateSelectedProfile({ botNameOverride: e.target.value })
-                  }
-                  placeholder="যেমন: সাদিয়া — শপিং অ্যাসিস্ট্যান্ট"
-                  className="w-full h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-                />
+                {selectedSpec.key === 'xadik_ai' ? (
+                  <div className="w-full h-11 px-3 rounded-lg border border-[#0F766E]/25 bg-[#0F766E]/5 text-[13px] text-slate-900 dark:text-white flex items-center gap-2">
+                    <IntegrationLogo id="xadik_ai" name={selectedEngine?.name || 'XADIK AI'} size={20} />
+                    <span className="font-semibold truncate">
+                      {readXadikHandshakeSnapshot()?.botName || 'XADIK AI'}
+                    </span>
+                    <span className="ml-auto text-[10.5px] text-slate-500 shrink-0">Read-only</span>
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    value={selectedProfile.botNameOverride ?? ''}
+                    onChange={(e) =>
+                      updateSelectedProfile({ botNameOverride: e.target.value })
+                    }
+                    placeholder="যেমন: সাদিয়া — শপিং অ্যাসিস্ট্যান্ট"
+                    className="w-full h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
+                  />
+                )}
               </div>
 
               <div>

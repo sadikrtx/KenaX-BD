@@ -2678,6 +2678,8 @@ export interface ChatBotMessage {
   imageUrl?: string;
   sourceBot?: string;
   sourceBotLabel?: string;
+  answerSource?: string;
+  answerSourceLabel?: string;
   externalMessageId?: string;
   syncStatus?: string;
   readStatus?: 'sent' | 'delivered' | 'read';

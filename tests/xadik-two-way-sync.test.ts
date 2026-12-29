@@ -336,7 +336,14 @@ async function run() {
   assert(overviewRes.data.ruleStats['rule-delivery'] >= 1, 'Rule hit counter must be >= 1');
   const memRes = await callAiRoute('GET', '/api/admin/chatbot/memory');
   assert(memRes.data.memories.some((m: any) => m.phone === '01711111111'));
-  assert(memRes.data.memories.some((m: any) => m.phone === '01933333333'));
+  // Prompt 69 strict engine isolation: XADIK-sourced memory must not mix into Gemini local view
+  assert(!memRes.data.memories.some((m: any) => m.phone === '01933333333'));
+  await callAiRoute('POST', '/api/admin/ai-assistant/activate-engine', {
+    provider: 'xadik_ai',
+    model: 'xadik-bot-v2',
+  });
+  const xdkMemRes = await callAiRoute('GET', '/api/admin/chatbot/memory');
+  assert(xdkMemRes.data.memories.some((m: any) => m.phone === '01933333333'));
   const ordersRes = await callAiRoute('GET', '/api/admin/chatbot/orders');
   assert.equal(ordersRes.data.orders.length, 3);
   const prodGuard = await callIntegrationRoute('POST', '/xadik/sync-message', { text: 'test' }, 'production');

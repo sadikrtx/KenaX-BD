@@ -41,9 +41,15 @@ const CATEGORY_LABEL_MAP: Record<string, string> = Object.fromEntries(
 export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({ activeBrain }) => {
   const [items, setItems] = useState<ChatBotKnowledgeItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [xadikActive, setXadikActive] = useState(activeBrain?.provider === 'xadik_ai');
+  const [sourceLabel, setSourceLabel] = useState<string>(
+    activeBrain?.provider === 'xadik_ai' ? 'XADIK AI merchant থেকে' : ''
+  );
+  const [isStale, setIsStale] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<ChatBotKnowledgeItem | null>(null);
@@ -65,12 +71,18 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({ ac
 
   const loadItems = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await fetchChatBotKnowledge();
       setItems(Array.isArray(res.items) ? res.items : []);
       setXadikActive(Boolean(res.xadikActive));
+      setSourceLabel(typeof res.sourceLabel === 'string' ? res.sourceLabel : '');
+      setIsStale(Boolean(res.isStale));
+      setLastSyncedAt(typeof res.lastSyncedAt === 'string' ? res.lastSyncedAt : null);
     } catch (err: any) {
-      flashNotice('err', err?.message || 'জ্ঞান ভান্ডার লোড করা যায়নি');
+      const msg = err?.message || 'জ্ঞান ভান্ডার লোড করা যায়নি। নেটওয়ার্ক বা সার্ভার সংযোগ পরীক্ষা করুন।';
+      setLoadError(msg);
+      flashNotice('err', msg);
     } finally {
       setLoading(false);
     }
@@ -135,12 +147,14 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({ ac
       setShowForm(false);
       setEditingId(null);
       flashNotice(
-        'ok',
+        res.xadikSync && !res.xadikSync.skipped && !res.xadikSync.synced ? 'err' : 'ok',
         res.xadikSync?.synced
           ? 'সংরক্ষিত হয়েছে এবং XADIK AI-তে সিঙ্ক হয়েছে।'
-          : editingId
-            ? 'জ্ঞান আপডেট হয়েছে।'
-            : 'নতুন জ্ঞান যোগ হয়েছে।'
+          : res.xadikSync && !res.xadikSync.skipped && !res.xadikSync.synced
+            ? `KenaX-এ সংরক্ষিত হয়েছে, কিন্তু XADIK সিঙ্ক ব্যর্থ হয়েছে (${res.xadikSync.error || res.xadikSync.reason || 'আবার চেষ্টা করুন'})।`
+            : editingId
+              ? 'জ্ঞান আপডেট হয়েছে।'
+              : 'নতুন জ্ঞান যোগ হয়েছে।'
       );
     } catch (err: any) {
       flashNotice('err', err?.message || 'সংরক্ষণ করা যায়নি।');
@@ -200,6 +214,26 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({ ac
         </div>
       )}
 
+      {loadError && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadItems()}
+            className="h-7 px-3 rounded-lg bg-white border border-rose-300 text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer inline-flex items-center gap-1"
+          >
+            <RefreshCw className="w-3 h-3" />
+            আবার চেষ্টা করুন
+          </button>
+        </div>
+      )}
+
       {/* Header & Controls */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -208,14 +242,27 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({ ac
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                জ্ঞান ভান্ডার (Knowledge Base)
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  জ্ঞান ভান্ডার (Knowledge Base)
+                </h2>
+                {sourceLabel && (
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                      xadikActive
+                        ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
+                        : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {sourceLabel}
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
                 দোকানের নীতিমালা, ডেলিভারি, পেমেন্ট ও পণ্যের বিশেষ তথ্য এখানে শেখান।{' '}
                 {xadikActive
-                  ? 'XADIK AI সক্রিয় থাকায় পরিবর্তনগুলো দুই দিকেই সিঙ্ক হবে।'
-                  : 'বর্তমানে তথ্যগুলো শুধুমাত্র KenaX-এ সংরক্ষিত থাকবে।'}
+                  ? 'XADIK AI সক্রিয় থাকায় এই তথ্য সরাসরি XADIK merchant অ্যাকাউন্ট থেকে পড়া ও লেখা হয়।'
+                  : 'বর্তমানে তথ্যগুলো শুধুমাত্র এই সক্রিয় ইঞ্জিনের জন্য KenaX-এ আলাদাভাবে সংরক্ষিত থাকবে।'}
               </p>
             </div>
           </div>
@@ -240,6 +287,19 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({ ac
             </button>
           </div>
         </div>
+
+        {isStale && (
+          <div
+            role="status"
+            className="rounded-xl border border-[#F2A007]/40 bg-[#FFF9EC] px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-[#F2A007] shrink-0" />
+            <span>
+              সর্বশেষ সিঙ্ক করা XADIK ডেটা দেখানো হচ্ছে — সংযোগ অফলাইন বা পুরোনো।
+              {lastSyncedAt ? ` (শেষ সিঙ্ক: ${new Date(lastSyncedAt).toLocaleString('bn-BD')})` : ''}
+            </span>
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
           <div className="relative flex-1">

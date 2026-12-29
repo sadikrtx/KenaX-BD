@@ -103,6 +103,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
 }) => {
   const [memories, setMemories] = useState<ChatBotCustomerMemory[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
@@ -113,6 +114,11 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
   const [deletingPhone, setDeletingPhone] = useState<string | null>(null);
   const [lastBackfillCount, setLastBackfillCount] = useState<number>(0);
   const [xadikActive, setXadikActive] = useState<boolean>(activeBrain?.provider === 'xadik_ai');
+  const [sourceLabel, setSourceLabel] = useState<string>(
+    activeBrain?.provider === 'xadik_ai' ? 'XADIK AI merchant থেকে' : ''
+  );
+  const [isStale, setIsStale] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [showFullPhone, setShowFullPhone] = useState(false);
@@ -132,21 +138,27 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
 
   const loadMemories = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await fetchChatBotMemories(false);
       let loaded = Array.isArray(res.memories) ? res.memories : [];
-      if (typeof res.xadikActive === 'boolean') {
-        setXadikActive(res.xadikActive);
-      } else {
-        setXadikActive(activeBrain?.provider === 'xadik_ai');
-      }
+      const resXadikActive =
+        typeof res.xadikActive === 'boolean' ? res.xadikActive : activeBrain?.provider === 'xadik_ai';
+      setXadikActive(resXadikActive);
+      setSourceLabel(typeof res.sourceLabel === 'string' ? res.sourceLabel : '');
+      setIsStale(Boolean(res.isStale));
+      setLastSyncedAt(typeof res.lastSyncedAt === 'string' ? res.lastSyncedAt : null);
       if (typeof res.lastBackfillCount === 'number' && res.lastBackfillCount > 0) {
         setLastBackfillCount(res.lastBackfillCount);
       }
 
+      // When XADIK AI is active, XADIK merchant is the single source of truth — do not mix in local order backfill
       const orderSig = `${orders.length}:${orders[0]?.id || ''}`;
       const needsOrderBackfill =
-        orders.length > 0 && (!res.backfilledAt || loaded.length === 0) && autoBackfillSigRef.current !== orderSig;
+        !resXadikActive &&
+        orders.length > 0 &&
+        (!res.backfilledAt || loaded.length === 0) &&
+        autoBackfillSigRef.current !== orderSig;
 
       if (needsOrderBackfill) {
         autoBackfillSigRef.current = orderSig;
@@ -169,8 +181,8 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         if (prev && loaded.some((m) => m.phone === prev)) return prev;
         return loaded[0]?.phone || null;
       });
-    } catch {
-      setMemories([]);
+    } catch (err: any) {
+      setLoadError(err?.message || 'কাস্টমার মেমরি লোড করা যায়নি। আবার চেষ্টা করুন।');
     } finally {
       setLoading(false);
     }
@@ -544,28 +556,72 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
         </div>
       )}
 
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-xl px-4 py-3 text-xs font-medium border bg-rose-50 border-rose-200 text-rose-800 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadMemories()}
+            className="h-8 px-3 rounded-lg bg-white border border-rose-300 text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            আবার চেষ্টা করুন
+          </button>
+        </div>
+      )}
+
       {/* Clean Header + Instant Search */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
           <div className="space-y-1">
-            <h2 className="text-lg font-bold text-slate-900">মেমরি</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900">মেমরি</h2>
+              {sourceLabel && (
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                    xadikActive
+                      ? 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
+                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {sourceLabel}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-600">
-              বট কীভাবে আপনার ক্রেতা, দোকানের লাইভ তথ্য ও চলতি চ্যাটের প্রসঙ্গ মনে রাখে তা এখানে দেখুন ও নিয়ন্ত্রণ করুন।
+              {xadikActive
+                ? 'XADIK AI সক্রিয় থাকায় এখানে XADIK merchant-এর ক্রেতা মেমরি দেখানো হচ্ছে।'
+                : 'বট কীভাবে আপনার ক্রেতা, দোকানের লাইভ তথ্য ও চলতি চ্যাটের প্রসঙ্গ মনে রাখে তা এখানে দেখুন ও নিয়ন্ত্রণ করুন।'}
             </p>
             <p className="text-[11px] text-slate-500">
               শুধু কাস্টমার মেমরি শেষ অ্যাক্টিভিটি থেকে ৯০ দিন পর্যন্ত থাকে। সেশন মেমরি চ্যাট বন্ধ হলেই মুছে যায় এবং দোকানের দাম/ডেলিভারি সবসময় লাইভ পড়া হয়।
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleManualSync}
-            disabled={syncing}
-            className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-          >
-            {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" /> : <RefreshCw className="w-3.5 h-3.5 text-[#0F766E]" />}
-            অর্ডার ও চ্যাট থেকে রিফ্রেশ
-          </button>
+          {!xadikActive && (
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={syncing}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+            >
+              {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" /> : <RefreshCw className="w-3.5 h-3.5 text-[#0F766E]" />}
+              অর্ডার ও চ্যাট থেকে রিফ্রেশ
+            </button>
+          )}
         </div>
+
+        {isStale && (
+          <div
+            role="status"
+            className="rounded-xl border border-[#F2A007]/40 bg-[#FFF9EC] px-3.5 py-2.5 text-xs text-amber-900"
+          >
+            সর্বশেষ সিঙ্ক করা XADIK মেমরি দেখানো হচ্ছে — সংযোগ অফলাইন বা পুরোনো।
+            {lastSyncedAt ? ` (শেষ সিঙ্ক: ${new Date(lastSyncedAt).toLocaleString('bn-BD')})` : ''}
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
           <div className="relative flex-1">

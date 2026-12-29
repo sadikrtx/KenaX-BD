@@ -35,13 +35,19 @@ import {
   blockVisitorIpViaIpTab,
   deleteSingleConversation,
   fetchChatBotConversations,
+  fetchXadikServerOutboxStatus,
   markConversationRead,
   releaseConversationToBot,
+  replayXadikServerOutbox,
   sendStaffHumanReply,
   takeoverConversation,
+  triggerXadikServerBackfill,
+  type XadikServerOutboxStatus,
 } from '../../../lib/chatBotApiClient';
 import {
   CHATBOT_UNIFIED_UPDATED_EVENT,
+  mergeConversationsWithUnified,
+  readCachedInboxSnapshot,
   type ChatInboxFilterCounts,
 } from '../../../lib/chatBotUnifiedSync';
 import { toBanglaDigits } from '../../../utils/formatters';
@@ -175,24 +181,49 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     () => getEngineMeta(resolvedActiveBrain?.provider || resolvedActiveBrain?.id || 'kenax'),
     [resolvedActiveBrain]
   );
-  const [items, setItems] = useState<ChatBotConversation[]>([]);
-  const [filterCounts, setFilterCounts] = useState<ChatInboxFilterCounts>({
-    all: 0,
-    unread: 0,
-    human_needed: 0,
-    ai_active: 0,
-    human_takeover: 0,
-  });
-  const [loading, setLoading] = useState(true);
+  const initialHydration = useMemo(() => {
+    const cached = readCachedInboxSnapshot();
+    const merged = mergeConversationsWithUnified(cached.length > 0 ? cached : null, {
+      page: 1,
+      limit: 100,
+      filter: 'all',
+      includeTest: isPreviewEnvironment(),
+    });
+    const map = new Map<string, ChatBotConversation>();
+    for (const c of merged.items || []) map.set(c.id, c);
+    return {
+      items: merged.items || [],
+      map,
+      counts: merged.filterCounts || {
+        all: 0,
+        unread: 0,
+        human_needed: 0,
+        ai_active: 0,
+        human_takeover: 0,
+      },
+    };
+  }, []);
+
+  const [items, setItems] = useState<ChatBotConversation[]>(initialHydration.items);
+  const [allConvsById, setAllConvsById] = useState<Map<string, ChatBotConversation>>(
+    initialHydration.map
+  );
+  const [filterCounts, setFilterCounts] = useState<ChatInboxFilterCounts>(initialHydration.counts);
+  const [loading, setLoading] = useState(initialHydration.items.length === 0);
   const [syncBusy, setSyncBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [activeFilter, setActiveFilter] = useState<InboxFilterKey>('all');
-  const [activeConvId, setActiveConvId] = useState<string | null>(initialOpenConversationId || null);
-  const [mobileShowThread, setMobileShowThread] = useState<boolean>(Boolean(initialOpenConversationId));
+  const [activeConvId, setActiveConvId] = useState<string | null>(
+    initialOpenConversationId || null
+  );
+  const [mobileShowThread, setMobileShowThread] = useState<boolean>(
+    Boolean(initialOpenConversationId)
+  );
   const isXadikActiveEngine = activeEngineMeta.key === 'xadik_ai';
-  const xadikSnap = useMemo(() => readXadikHandshakeSnapshot(), [isXadikActiveEngine]);
+  const [xadikSnap, setXadikSnap] = useState(() => readXadikHandshakeSnapshot());
+  const [serverOutbox, setServerOutbox] = useState<XadikServerOutboxStatus | null>(null);
   const [syncStatus, setSyncStatus] = useState<XadikSyncStatusSnapshot>(() =>
-    getXadikSyncStatusSnapshot(xadikSnap?.widgetId || 'default')
+    getXadikSyncStatusSnapshot(readXadikHandshakeSnapshot()?.widgetId || 'default')
   );
 
   const [staffReplyText, setStaffReplyText] = useState('');
@@ -209,11 +240,22 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const menuRef = useRef<HTMLDivElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
   const requestSeqRef = useRef(0);
+  const didInitialAutoSelectRef = useRef(false);
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
     window.setTimeout(() => setNotice((curr) => (curr?.text === text ? null : curr)), 3500);
   }, []);
+
+  const loadServerOutbox = useCallback(async () => {
+    if (!isXadikActiveEngine) return;
+    try {
+      const st = await fetchXadikServerOutboxStatus();
+      setServerOutbox(st);
+    } catch {
+      // Keep last known server status snapshot on transient network error
+    }
+  }, [isXadikActiveEngine]);
 
   const loadList = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -229,18 +271,31 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       if (seq !== requestSeqRef.current) return;
       const list = res.items || [];
       setItems(list);
+      setAllConvsById((prev) => {
+        const next = new Map(prev);
+        for (const c of list) next.set(c.id, c);
+        return next;
+      });
       if (res.filterCounts) {
         setFilterCounts(res.filterCounts);
       }
       setActiveConvId((prev) => {
         if (initialOpenConversationId && list.some((c) => c.id === initialOpenConversationId)) {
+          didInitialAutoSelectRef.current = true;
           return initialOpenConversationId;
         }
-        if (prev && list.some((c) => c.id === prev)) return prev;
-        if (typeof window !== 'undefined' && window.innerWidth >= 1024 && list.length > 0) {
+        // Keep the user's currently selected thread locked even when switching filters!
+        if (prev) return prev;
+        if (
+          !didInitialAutoSelectRef.current &&
+          typeof window !== 'undefined' &&
+          window.innerWidth >= 1024 &&
+          list.length > 0
+        ) {
+          didInitialAutoSelectRef.current = true;
           return list[0].id;
         }
-        return prev && list.length > 0 ? list[0].id : null;
+        return null;
       });
     } catch {
       // Hold last valid list on transient fetch errors to avoid count flicker
@@ -254,6 +309,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   useEffect(() => {
     loadList();
   }, [loadList]);
+
+  useEffect(() => {
+    if (!isXadikActiveEngine) return;
+    setXadikSnap(readXadikHandshakeSnapshot());
+    void loadServerOutbox();
+  }, [isXadikActiveEngine, loadServerOutbox]);
 
   useEffect(() => {
     const onUpdated = () => {
@@ -275,26 +336,48 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   }, [loadList, xadikSnap?.widgetId]);
 
   const handleRetryXadikSync = async () => {
-    if (!xadikSnap?.widgetId || syncBusy) return;
+    if (syncBusy) return;
     setSyncBusy(true);
     try {
+      const snap = readXadikHandshakeSnapshot();
+      setXadikSnap(snap);
+      const widgetId = snap?.widgetId || 'default';
       const ctx = {
         activeProvider: 'xadik_ai',
-        xadikConfirmed: Boolean(xadikSnap.xadikConfirmed),
-        widgetId: xadikSnap.widgetId,
+        xadikConfirmed: Boolean(snap?.xadikConfirmed || serverOutbox?.xadikConnected),
+        widgetId,
       };
+      // Trigger real Worker backfill + replay of queued XADIK events
+      let serverBf: Awaited<ReturnType<typeof triggerXadikServerBackfill>> | null = null;
+      let serverReplay: Awaited<ReturnType<typeof replayXadikServerOutbox>> | null = null;
+      let serverErr = '';
+      try {
+        serverBf = await triggerXadikServerBackfill();
+        setServerOutbox(serverBf);
+        if ((serverBf.pendingCount || 0) > 0 || (serverBf.failedCount || 0) > 0) {
+          serverReplay = await replayXadikServerOutbox();
+          setServerOutbox(serverReplay);
+        }
+      } catch (err: any) {
+        serverErr = err?.message || 'সার্ভার সিঙ্ক অনুরোধ ব্যর্থ হয়েছে';
+      }
+      // Also flush any pending client outbox events
       const bf = backfillXadikHistoryOnce(ctx, { conversations: items });
       const res = await flushXadikSyncOutbox(ctx, { force: true });
       setSyncStatus(res.snapshot);
-      if (res.synced > 0) {
-        showToast('ok', `XADIK সিঙ্ক নিশ্চিত হয়েছে (${res.synced}টি ইভেন্ট)`);
-      } else if (res.failed > 0 || res.snapshot.failedCount > 0) {
-        showToast(
-          'err',
-          `XADIK সিঙ্ক এখনো নিশ্চিত হয়নি (${res.snapshot.lastError || 'ব্যাকএন্ড নিশ্চিত করেনি'})`
-        );
+
+      const totalConfirmed = (serverReplay?.succeeded || serverBf?.succeeded || 0) + res.synced;
+      const totalFailed = (serverReplay?.failedCount ?? serverBf?.failedCount ?? 0) + res.snapshot.failedCount;
+      const lastErr = serverReplay?.lastFailure || serverBf?.lastFailure || serverBf?.lastError || res.snapshot.lastError || serverErr;
+
+      if (serverBf?.remoteStatus === 'disconnected' || serverReplay?.remoteStatus === 'disconnected') {
+        showToast('err', 'XADIK সংযোগ বিচ্ছিন্ন (disconnected)। আগে Integrations Hub থেকে পুনরায় Connect করুন।');
+      } else if (totalConfirmed > 0 && totalFailed === 0) {
+        showToast('ok', `XADIK সিঙ্ক নিশ্চিত হয়েছে (${toBanglaDigits(totalConfirmed)}টি ইভেন্ট)`);
+      } else if (lastErr || totalFailed > 0 || serverErr) {
+        showToast('err', `XADIK সিঙ্ক এখনো নিশ্চিত হয়নি (${lastErr || 'মার্চেন্ট এন্ডপয়েন্ট নিশ্চিত করেনি'})`);
       } else if (bf.totalQueued > 0) {
-        showToast('ok', `${bf.totalQueued}টি XADIK চ্যাট আউটবক্সে যোগ হয়েছে`);
+        showToast('ok', `${toBanglaDigits(bf.totalQueued)}টি XADIK চ্যাট আউটবক্সে যোগ হয়েছে`);
       } else {
         showToast('ok', 'কোনো পেন্ডিং XADIK ইভেন্ট নেই');
       }
@@ -316,10 +399,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const activeConv = useMemo(
-    () => items.find((c) => c.id === activeConvId) || null,
-    [items, activeConvId]
-  );
+  const activeConv = useMemo(() => {
+    if (!activeConvId) return null;
+    return allConvsById.get(activeConvId) || items.find((c) => c.id === activeConvId) || null;
+  }, [allConvsById, items, activeConvId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -335,6 +418,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       setItems((prev) =>
         prev.map((c) => (c.id === conv.id ? { ...c, unreadCount: 0 } : c))
       );
+      setAllConvsById((prev) => {
+        const cur = prev.get(conv.id);
+        if (!cur) return prev;
+        const next = new Map(prev);
+        next.set(conv.id, { ...cur, unreadCount: 0 });
+        return next;
+      });
       setFilterCounts((prev) => ({ ...prev, unread: Math.max(0, prev.unread - 1) }));
     }
   };
@@ -381,6 +471,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       setItems((prev) =>
         prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
       );
+      setAllConvsById((prev) => {
+        const next = new Map(prev);
+        next.set(updated.id, { ...(prev.get(updated.id) || updated), ...updated });
+        return next;
+      });
       setStaffReplyText('');
       setAttachedImage(null);
       setShowEmojiPicker(false);
@@ -398,6 +493,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     const updated = await takeoverConversation(activeConv.id, currentStaffName);
     if (updated) {
       setItems((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+      setAllConvsById((prev) => {
+        const next = new Map(prev);
+        next.set(updated.id, { ...(prev.get(updated.id) || updated), ...updated });
+        return next;
+      });
       showToast('ok', 'চ্যাটটি আপনার অধীনে নেওয়া হয়েছে — AI অটো-রিপ্লাই বন্ধ');
     }
   };
@@ -408,6 +508,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     try {
       const updated = await releaseConversationToBot(activeConv.id);
       setItems((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+      setAllConvsById((prev) => {
+        const next = new Map(prev);
+        next.set(updated.id, { ...(prev.get(updated.id) || updated), ...updated });
+        return next;
+      });
       showToast('ok', 'AI অটো-রিপ্লাই পুনরায় চালু করা হয়েছে');
     } catch (err: any) {
       showToast('err', err?.message || 'AI চালু করা যায়নি');
@@ -432,6 +537,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           : c
       )
     );
+    setAllConvsById((prev) => {
+      const cur = prev.get(activeConv.id);
+      if (!cur) return prev;
+      const next = new Map(prev);
+      next.set(activeConv.id, { ...cur, customerBlocked: nextBlocked, isBlockedIp: nextBlocked });
+      return next;
+    });
     showToast('ok', nextBlocked ? 'কাস্টমার ব্লক করা হয়েছে' : 'কাস্টমার আনব্লক করা হয়েছে');
   };
 
@@ -439,6 +551,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     if (!confirmDeleteConv) return;
     await deleteSingleConversation(confirmDeleteConv.id);
     setItems((prev) => prev.filter((c) => c.id !== confirmDeleteConv.id));
+    setAllConvsById((prev) => {
+      const next = new Map(prev);
+      next.delete(confirmDeleteConv.id);
+      return next;
+    });
     if (activeConvId === confirmDeleteConv.id) {
       setActiveConvId(null);
       setMobileShowThread(false);
@@ -480,55 +597,77 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         </div>
       )}
 
-      {isXadikActiveEngine && (
-        <div
-          data-testid="xadik-sync-status-bar"
-          className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
-        >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#475569] dark:text-slate-300">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A] dark:text-white">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  syncStatus.failedCount > 0 || syncStatus.pendingCount + syncStatus.retryingCount > 0
-                    ? 'bg-amber-500'
-                    : syncStatus.lastSuccessPushAt
-                      ? 'bg-emerald-500'
-                      : 'bg-slate-400'
-                }`}
-              />
-              <span>XADIK সিঙ্ক</span>
-            </span>
-            <span className="tabular-nums">
-              শেষ নিশ্চিত:{' '}
-              {syncStatus.lastSuccessPushAt
-                ? formatShortTime(syncStatus.lastSuccessPushAt)
-                : 'এখনো নিশ্চিত নয়'}
-            </span>
-            <span className="tabular-nums">
-              পেন্ডিং: {toBanglaDigits(syncStatus.pendingCount + syncStatus.retryingCount)}
-            </span>
-            {syncStatus.failedCount > 0 && (
-              <span className="text-rose-600 font-semibold tabular-nums">
-                ব্যর্থ: {toBanglaDigits(syncStatus.failedCount)}
-              </span>
-            )}
-            {syncStatus.lastError && (
-              <span className="text-rose-600 font-mono text-[10.5px] truncate max-w-[260px]" title={syncStatus.lastError}>
-                {syncStatus.lastError}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            disabled={syncBusy || !xadikSnap?.xadikConfirmed}
-            onClick={() => void handleRetryXadikSync()}
-            className="h-7 px-2.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:border-[#0F766E] text-[11px] font-semibold text-[#0F766E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+      {isXadikActiveEngine && (() => {
+        const mergedPending =
+          (serverOutbox?.pendingCount || 0) + syncStatus.pendingCount + syncStatus.retryingCount;
+        const mergedFailed = Math.max(serverOutbox?.failedCount || 0, syncStatus.failedCount);
+        const lastConfirmed =
+          serverOutbox?.lastConfirmedAt ||
+          serverOutbox?.lastSyncedAt ||
+          syncStatus.lastSuccessPushAt ||
+          null;
+        const lastErr =
+          serverOutbox?.lastFailure ||
+          serverOutbox?.lastError ||
+          syncStatus.lastError ||
+          null;
+        const isDisconnected = serverOutbox?.remoteStatus === 'disconnected';
+        return (
+          <div
+            data-testid="xadik-sync-status-bar"
+            className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
           >
-            <RefreshCw className={`w-3 h-3 ${syncBusy ? 'animate-spin' : ''}`} />
-            <span>এখনই সিঙ্ক করুন</span>
-          </button>
-        </div>
-      )}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#475569] dark:text-slate-300">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A] dark:text-white">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isDisconnected || mergedFailed > 0
+                      ? 'bg-rose-500'
+                      : mergedPending > 0
+                        ? 'bg-amber-500'
+                        : lastConfirmed
+                          ? 'bg-emerald-500'
+                          : 'bg-slate-400'
+                  }`}
+                />
+                <span>XADIK সিঙ্ক</span>
+              </span>
+              {isDisconnected && (
+                <span className="text-rose-600 font-semibold">সংযোগ বিচ্ছিন্ন</span>
+              )}
+              <span className="tabular-nums">
+                শেষ নিশ্চিত:{' '}
+                {lastConfirmed ? formatShortTime(lastConfirmed) : 'এখনো নিশ্চিত নয়'}
+              </span>
+              <span className="tabular-nums">
+                পেন্ডিং: {toBanglaDigits(mergedPending)}
+              </span>
+              {mergedFailed > 0 && (
+                <span className="text-rose-600 font-semibold tabular-nums">
+                  ব্যর্থ: {toBanglaDigits(mergedFailed)}
+                </span>
+              )}
+              {lastErr && (
+                <span
+                  className="text-rose-600 font-mono text-[10.5px] truncate max-w-[260px]"
+                  title={lastErr}
+                >
+                  {lastErr}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={syncBusy}
+              onClick={() => void handleRetryXadikSync()}
+              className="h-7 px-2.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:border-[#0F766E] text-[11px] font-semibold text-[#0F766E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${syncBusy ? 'animate-spin' : ''}`} />
+              <span>এখনই সিঙ্ক করুন</span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Two-Pane Full-Height Inbox (no third pane!) */}
       <div className="flex gap-4 h-[calc(100dvh-165px)] min-h-[540px] max-h-[820px]">
@@ -547,11 +686,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
               <div className="min-w-0">
                 <h2 className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight truncate">
-                  ইনবক্স · {activeEngineMeta.shortLabel}
+                  ইনবক্স · {isXadikActiveEngine && (serverOutbox?.botName || xadikSnap?.botName) ? (serverOutbox?.botName || xadikSnap?.botName) : activeEngineMeta.shortLabel}
                 </h2>
                 <p className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums truncate">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                  <span>{toBanglaDigits(filterCounts.all)}টি কথোপকথন · সক্রিয় বট: {activeEngineMeta.shortLabel}</span>
+                  <span>
+                    {toBanglaDigits(filterCounts.all)}টি কথোপকথন · সক্রিয় বট:{' '}
+                    {isXadikActiveEngine && (serverOutbox?.botName || xadikSnap?.botName)
+                      ? serverOutbox?.botName || xadikSnap?.botName
+                      : activeEngineMeta.shortLabel}
+                  </span>
                 </p>
               </div>
             </div>
@@ -1053,6 +1197,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             ? activeConv.customerName || 'কাস্টমার'
                             : msgLabel}
                         </span>
+                        {!isCustomer && !isStaff && msg.answerSourceLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
+                            {msg.answerSourceLabel}
+                          </span>
+                        )}
                       </div>
 
                       <div

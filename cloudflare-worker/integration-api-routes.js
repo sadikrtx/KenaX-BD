@@ -268,6 +268,9 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
       }
       const nowIso = new Date().toISOString();
       const nextBotOnline = body.botOnline !== false;
+      const incomingBotName = String(body.botName || body.assistantName || body.displayName || '').trim().slice(0, 80);
+      const incomingLogo = String(body.botLogoUrl || body.logoUrl || body.avatarUrl || '').trim();
+      const safeLogo = /^https:\/\//i.test(incomingLogo) ? incomingLogo.slice(0, 400) : current.botLogoUrl || '';
       const saved = await writeXadikHandshakeState(
         env,
         'test',
@@ -277,11 +280,16 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
           widgetEnabled: true,
           xadikConfirmed: true,
           botOnline: nextBotOnline,
+          botName: incomingBotName || current.botName || '',
+          botLogoUrl: safeLogo,
+          productsSynced: Number.isFinite(Number(body.productsSynced)) ? Number(body.productsSynced) : current.productsSynced,
+          healthScore: body.healthScore ? String(body.healthScore).slice(0, 32) : current.healthScore,
           remoteStatus: 'connected',
           healthChecked: Boolean(body.healthChecked ?? true),
           permissionsChecked: Boolean(body.permissionsChecked ?? true),
           lastCheckedAt: nowIso,
           lastSyncedAt: nowIso,
+          lastActivityAt: body.lastActivityAt ? String(body.lastActivityAt) : nowIso,
           lastConnectedAt: nowIso,
           lastError: '',
           lastErrorCode: '',
@@ -293,6 +301,8 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
         environment: 'test',
         connected: saved.state.xadikConfirmed,
         botOnline: saved.state.botOnline,
+        botName: saved.state.botName || '',
+        botLogoUrl: saved.state.botLogoUrl || '',
         error: null,
         status: saved.state.status,
         widgetId: saved.state.widgetId,
@@ -389,11 +399,19 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
 
     if (route === '/xadik/sync-settings') {
       if (request.method === 'GET') {
-        const [settings, activeEngine] = await Promise.all([
+        const [settings, activeEngine, xadikState] = await Promise.all([
           loadChatbotSettingsStore(env, 'test', fetchImpl),
           readActiveEngine(env, 'test', fetchImpl),
+          readXadikHandshakeState(env, 'test', fetchImpl),
         ]);
-        return jsonResponse(request, 200, { ok: true, environment: 'test', settings, activeEngine });
+        return jsonResponse(request, 200, {
+          ok: true,
+          environment: 'test',
+          settings,
+          activeEngine,
+          botName: xadikState.botName || '',
+          botLogoUrl: xadikState.botLogoUrl || '',
+        });
       }
       const body = await request.json().catch(() => ({}));
       const incoming = body.settings && typeof body.settings === 'object' ? body.settings : body;
@@ -403,7 +421,32 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
         { ...incoming, updatedBy: 'xadik', respectLww: Boolean(body.respectLww ?? true) },
         fetchImpl
       );
-      return jsonResponse(request, 200, { ok: true, environment: 'test', applied: result.applied, settings: result.settings });
+      // Mirror merchant botName & HTTPS botLogoUrl straight into handshake state so storefront & Settings update in one refresh
+      const nextBotName = String(incoming.botName ?? body.botName ?? '').trim().slice(0, 80);
+      const rawLogo = String(incoming.botLogoUrl ?? body.botLogoUrl ?? '').trim();
+      const safeLogo = rawLogo && /^https:\/\//i.test(rawLogo) && rawLogo.length <= 500 ? rawLogo : '';
+      if (nextBotName || safeLogo || incoming.botName === '' || incoming.botLogoUrl === '') {
+        const curState = await readXadikHandshakeState(env, 'test', fetchImpl);
+        await writeXadikHandshakeState(
+          env,
+          'test',
+          {
+            ...curState,
+            ...(nextBotName ? { botName: nextBotName } : {}),
+            ...(rawLogo ? { botLogoUrl: safeLogo } : {}),
+            lastSyncedAt: new Date().toISOString(),
+          },
+          fetchImpl
+        );
+      }
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        applied: result.applied,
+        settings: result.settings,
+        ...(nextBotName ? { botName: nextBotName } : {}),
+        ...(safeLogo ? { botLogoUrl: safeLogo } : {}),
+      });
     }
 
     if (route === '/xadik/sync-templates') {
@@ -488,7 +531,9 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
           {
             ...entry,
             phone: phoneKey,
-            sourceBot: entry.sourceBot || 'xadik_ai',
+            source: 'xadik',
+            engineKey: 'xadik_ai',
+            sourceBot: 'xadik_ai',
             syncStatus: 'synced',
             isTest: true,
           },
@@ -544,7 +589,8 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
           'test',
           {
             ...entry,
-            source: entry.source || 'xadik',
+            source: 'xadik',
+            engineKey: 'xadik_ai',
             syncStatus: 'synced',
             isTest: true,
           },

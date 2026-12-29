@@ -919,7 +919,10 @@ function sanitizeWorkerAnalyticsEvent(raw, envName) {
 
 async function safeReadJson(request) {
   try {
-    return { ok: true, data: await request.json() };
+    const buf = await request.arrayBuffer();
+    if (!buf || buf.byteLength === 0) return { ok: false, data: null };
+    const text = new TextDecoder('utf-8').decode(buf);
+    return { ok: true, data: JSON.parse(text) };
   } catch {
     return { ok: false, data: null };
   }

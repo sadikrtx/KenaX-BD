@@ -30,15 +30,22 @@ export const XADIK_WIDGET_ID_RE = /^[A-Za-z0-9_-]{3,80}$/;
 
 export const XADIK_TEST_STATE_DOC = 'worker_test_xadik_ai_widget';
 export const XADIK_TEST_SECRET_DOC = 'worker_test_xadik_handshake_secret';
+export const XADIK_TEST_OUTBOX_DOC = 'worker_test_xadik_sync_outbox';
+export const XADIK_OUTBOX_MAX_ITEMS = 250;
+export const XADIK_OUTBOX_MAX_ATTEMPTS = 6;
+const XADIK_OUTBOX_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000, 300_000, 600_000];
 
 const inMemoryState = { test: null, production: null };
 const inMemorySecret = { test: null, production: null };
+const inMemoryOutbox = { test: null, production: null };
 
 export function resetXadikHandshakeCacheForTest() {
   inMemoryState.test = null;
   inMemoryState.production = null;
   inMemorySecret.test = null;
   inMemorySecret.production = null;
+  inMemoryOutbox.test = null;
+  inMemoryOutbox.production = null;
 }
 
 export function resolveBucket(envName) {
@@ -171,6 +178,7 @@ export function resolveXadikEndpoints(env = {}, bucket = 'test') {
     statusUrl: sCheck.url,
     disconnectUrl: dCheck.url,
     syncMessageUrl: `${baseRaw}/api/store-connection/sync/message`,
+    syncUnansweredUrl: `${baseRaw}/api/store-connection/sync/unanswered`,
     syncSettingsUrl: `${baseRaw}/api/store-connection/sync/settings`,
     syncTemplatesUrl: `${baseRaw}/api/store-connection/sync/templates`,
     syncMemoryUrl: `${baseRaw}/api/store-connection/sync/memory`,
@@ -236,9 +244,12 @@ function buildPublicState(raw, bucket) {
     permissionsChecked: Boolean(cfg.permissionsChecked),
     lastCheckedAt: cfg.lastCheckedAt || null,
     lastSyncedAt: cfg.lastSyncedAt || null,
+    lastActivityAt: cfg.lastActivityAt || null,
     lastConnectedAt: cfg.lastConnectedAt || null,
     lastDisconnectedAt: cfg.lastDisconnectedAt || null,
     lastAttemptedUrl: String(cfg.lastAttemptedUrl || ''),
+    botName: cfg.botName ? String(cfg.botName).trim().slice(0, 80) : '',
+    botLogoUrl: cfg.botLogoUrl && /^https:\/\//i.test(String(cfg.botLogoUrl)) ? String(cfg.botLogoUrl).trim().slice(0, 400) : '',
     productsSynced: Number.isFinite(Number(cfg.productsSynced)) ? Number(cfg.productsSynced) : undefined,
     healthScore: cfg.healthScore ? String(cfg.healthScore) : undefined,
     lastError,
@@ -546,7 +557,7 @@ function interpretXadikStatusPayload(data) {
 
 function buildXadikHeaders(env, apiKey, hasBody = false) {
   const headers = { Accept: 'application/json' };
-  if (hasBody) headers['Content-Type'] = 'application/json';
+  if (hasBody) headers['Content-Type'] = 'application/json; charset=utf-8';
   if (apiKey) {
     headers['X-Store-API-Key'] = apiKey;
     headers['X-API-Key'] = apiKey;
@@ -694,8 +705,13 @@ export async function performXadikConnectHandshake({
         permissionsChecked: Boolean(remote.data.permissionsChecked ?? true),
         lastCheckedAt: nowIso,
         lastSyncedAt: nowIso,
+        lastActivityAt: remote.data.lastActivityAt ? String(remote.data.lastActivityAt) : nowIso,
         lastConnectedAt: nowIso,
         lastAttemptedUrl: remote.calledUrl || calledUrl,
+        botName: String(remote.data.botName || remote.data.assistantName || remote.data.displayName || current.botName || '').trim().slice(0, 80),
+        botLogoUrl: /^https:\/\//i.test(String(remote.data.botLogoUrl || remote.data.logoUrl || ''))
+          ? String(remote.data.botLogoUrl || remote.data.logoUrl).trim().slice(0, 400)
+          : current.botLogoUrl || '',
         productsSynced: Number.isFinite(Number(remote.data.productsSynced)) ? Number(remote.data.productsSynced) : current.productsSynced,
         healthScore: remote.data.healthScore ? String(remote.data.healthScore) : current.healthScore,
         lastError: '',
@@ -908,7 +924,14 @@ export async function pollXadikRemoteStatus({
         permissionsChecked: Boolean(remote.data.permissionsChecked ?? true),
         lastCheckedAt: nowIso,
         lastSyncedAt: nowIso,
+        lastActivityAt: remote.data.lastActivityAt ? String(remote.data.lastActivityAt) : (current.lastActivityAt || nowIso),
         lastConnectedAt: current.lastConnectedAt || nowIso,
+        botName: String(remote.data.botName || remote.data.assistantName || remote.data.displayName || current.botName || '').trim().slice(0, 80),
+        botLogoUrl: /^https:\/\//i.test(String(remote.data.botLogoUrl || remote.data.logoUrl || ''))
+          ? String(remote.data.botLogoUrl || remote.data.logoUrl).trim().slice(0, 400)
+          : current.botLogoUrl || '',
+        productsSynced: Number.isFinite(Number(remote.data.productsSynced)) ? Number(remote.data.productsSynced) : current.productsSynced,
+        healthScore: remote.data.healthScore ? String(remote.data.healthScore) : current.healthScore,
         lastError: '',
         lastErrorCode: '',
       },
@@ -1063,14 +1086,323 @@ export async function disconnectXadikTwoWay({
   };
 }
 
+function getXadikOutboxKvKey(bucket) {
+  return `${resolveBucket(bucket)}:xadik_sync_outbox`;
+}
+
+function defaultOutboxStore() {
+  return {
+    lastSuccessPushAt: null,
+    lastAttemptAt: null,
+    lastError: '',
+    syncedCount: 0,
+    events: [],
+    updatedAt: null,
+  };
+}
+
+async function readWorkerXadikOutboxStore(env, targetEnv, fetchImpl = fetch) {
+  const bucket = resolveBucket(targetEnv);
+  if (bucket !== 'test') return defaultOutboxStore();
+  const key = getXadikOutboxKvKey(bucket);
+  const kvRaw = await kvGetSafe(env, key);
+  let kvParsed = null;
+  if (kvRaw) {
+    try { kvParsed = JSON.parse(kvRaw); } catch { kvParsed = null; }
+  }
+  let fsParsed = null;
+  if (isTestFirestoreAvailable(env)) {
+    const fsRes = await readTestFirestoreDoc(env, XADIK_TEST_OUTBOX_DOC, fetchImpl);
+    if (fsRes.ok && fsRes.payload) {
+      try { fsParsed = JSON.parse(fsRes.payload); } catch { fsParsed = null; }
+    }
+  }
+  const pick = (a, b) => {
+    if (!a) return b || null;
+    if (!b) return a || null;
+    return String(b.updatedAt || '') > String(a.updatedAt || '') ? b : a;
+  };
+  let chosen = pick(kvParsed, fsParsed);
+  chosen = pick(chosen, inMemoryOutbox[bucket]);
+  if (!chosen || typeof chosen !== 'object') return defaultOutboxStore();
+  return {
+    lastSuccessPushAt: chosen.lastSuccessPushAt || null,
+    lastAttemptAt: chosen.lastAttemptAt || null,
+    lastError: String(chosen.lastError || ''),
+    syncedCount: Number(chosen.syncedCount) || 0,
+    events: Array.isArray(chosen.events) ? chosen.events.slice(-XADIK_OUTBOX_MAX_ITEMS) : [],
+    updatedAt: chosen.updatedAt || null,
+  };
+}
+
+async function writeWorkerXadikOutboxStore(env, targetEnv, store, fetchImpl = fetch) {
+  const bucket = resolveBucket(targetEnv);
+  if (bucket !== 'test') return store;
+  const nowIso = new Date().toISOString();
+  const payload = {
+    lastSuccessPushAt: store.lastSuccessPushAt || null,
+    lastAttemptAt: store.lastAttemptAt || null,
+    lastError: String(store.lastError || '').slice(0, 260),
+    syncedCount: Number(store.syncedCount) || 0,
+    events: (Array.isArray(store.events) ? store.events : []).slice(-XADIK_OUTBOX_MAX_ITEMS),
+    updatedAt: nowIso,
+  };
+  inMemoryOutbox[bucket] = payload;
+  const serialized = JSON.stringify(payload);
+  await Promise.all([
+    kvPutSafe(env, getXadikOutboxKvKey(bucket), serialized),
+    isTestFirestoreAvailable(env)
+      ? writeTestFirestoreDoc(env, XADIK_TEST_OUTBOX_DOC, serialized, fetchImpl).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  return payload;
+}
+
+export function buildWorkerXadikOutboxSummary(store, state = null) {
+  const events = Array.isArray(store?.events) ? store.events : [];
+  let pendingCount = 0;
+  let retryingCount = 0;
+  let failedCount = 0;
+  let syncedInWindow = 0;
+  for (const ev of events) {
+    if (ev.status === 'pending') pendingCount += 1;
+    else if (ev.status === 'retrying') retryingCount += 1;
+    else if (ev.status === 'failed') failedCount += 1;
+    else if (ev.status === 'synced') syncedInWindow += 1;
+  }
+  return {
+    pendingCount,
+    retryingCount,
+    failedCount,
+    syncedCount: Math.max(Number(store?.syncedCount) || 0, syncedInWindow),
+    lastSuccessPushAt: store?.lastSuccessPushAt || state?.lastSyncedAt || null,
+    lastAttemptAt: store?.lastAttemptAt || null,
+    lastError: store?.lastError || (state && !state.connected ? state.lastError || '' : ''),
+    connected: Boolean(state?.connected),
+    botOnline: Boolean(state?.botOnline),
+    remoteStatus: state?.remoteStatus || 'not_connected',
+    widgetId: state?.widgetId || '',
+    botName: state?.botName || '',
+    preview: events
+      .filter((e) => e.status !== 'synced')
+      .slice(-15)
+      .reverse()
+      .map((e) => ({
+        eventId: e.eventId,
+        kind: e.kind,
+        threadId: e.threadId || '',
+        status: e.status,
+        attempts: e.attempts,
+        lastError: e.lastError || '',
+        updatedAt: e.updatedAt,
+      })),
+  };
+}
+
+export async function getWorkerXadikOutboxStatus(env, targetEnv, fetchImpl = fetch) {
+  const bucket = resolveBucket(targetEnv);
+  const [store, state] = await Promise.all([
+    readWorkerXadikOutboxStore(env, bucket, fetchImpl),
+    readXadikHandshakeState(env, bucket, fetchImpl),
+  ]);
+  return buildWorkerXadikOutboxSummary(store, state);
+}
+
+export async function enqueueWorkerXadikOutboxEvent(
+  env,
+  targetEnv,
+  { eventId, kind, threadId, payload, lastError = '', status = 'pending' },
+  fetchImpl = fetch
+) {
+  const bucket = resolveBucket(targetEnv);
+  if (bucket !== 'test') return null;
+  const cleanKind = String(kind || 'message').trim().toLowerCase();
+  const cleanEventId = String(eventId || `${cleanKind}-${threadId || 'item'}-${Date.now()}`).trim().slice(0, 140);
+  const store = await readWorkerXadikOutboxStore(env, bucket, fetchImpl);
+  const nowIso = new Date().toISOString();
+  const idx = store.events.findIndex((e) => e.eventId === cleanEventId);
+  const safeStatus = status === 'failed' || status === 'retrying' || status === 'synced' ? status : 'pending';
+  if (idx >= 0) {
+    const existing = store.events[idx];
+    if (existing.status === 'synced' && safeStatus !== 'synced') {
+      // Idempotent guard: never re-queue an already confirmed event
+      return existing;
+    }
+    const attempts = safeStatus === 'synced' ? existing.attempts : Math.max(existing.attempts || 0, safeStatus === 'failed' ? 1 : 0);
+    store.events[idx] = {
+      ...existing,
+      status: safeStatus,
+      attempts,
+      nextRetryAt:
+        safeStatus === 'synced'
+          ? 0
+          : Date.now() + (XADIK_OUTBOX_BACKOFF_MS[Math.min(attempts, XADIK_OUTBOX_BACKOFF_MS.length - 1)] || 60_000),
+      lastError: safeStatus === 'synced' ? '' : String(lastError || existing.lastError || '').slice(0, 260),
+      updatedAt: nowIso,
+      ...(safeStatus === 'synced' ? { syncedAt: nowIso } : {}),
+    };
+  } else {
+    store.events.push({
+      eventId: cleanEventId,
+      threadId: threadId ? String(threadId).slice(0, 120) : '',
+      kind: cleanKind,
+      sourceBot: 'xadik_ai',
+      payload: payload && typeof payload === 'object' ? payload : {},
+      status: safeStatus,
+      attempts: safeStatus === 'failed' ? 1 : 0,
+      nextRetryAt: safeStatus === 'synced' ? 0 : Date.now() + (safeStatus === 'failed' ? XADIK_OUTBOX_BACKOFF_MS[0] : 0),
+      lastError: safeStatus === 'synced' ? '' : String(lastError || '').slice(0, 260),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ...(safeStatus === 'synced' ? { syncedAt: nowIso } : {}),
+    });
+  }
+  store.lastAttemptAt = nowIso;
+  if (safeStatus === 'synced') {
+    store.lastSuccessPushAt = nowIso;
+    store.lastError = '';
+    const wasAlreadySynced = idx >= 0 && store.events[idx]?.syncedAt && store.events[idx].syncedAt !== nowIso;
+    if (!wasAlreadySynced) {
+      store.syncedCount = (Number(store.syncedCount) || 0) + 1;
+    }
+  } else if (lastError) {
+    store.lastError = String(lastError).slice(0, 260);
+  }
+  await writeWorkerXadikOutboxStore(env, bucket, store, fetchImpl);
+  return store.events.find((e) => e.eventId === cleanEventId) || null;
+}
+
+export async function recordWorkerXadikOutboxDirectResult(
+  env,
+  targetEnv,
+  { eventId, kind, threadId, payload, result },
+  fetchImpl = fetch
+) {
+  const bucket = resolveBucket(targetEnv);
+  if (bucket !== 'test') return null;
+  if (result && result.synced === true && result.ok === true) {
+    return enqueueWorkerXadikOutboxEvent(
+      env,
+      bucket,
+      { eventId, kind, threadId, payload, status: 'synced', lastError: '' },
+      fetchImpl
+    );
+  }
+  const errMsg = String(result?.message || result?.error || result?.reason || 'xadik_sync_unconfirmed');
+  return enqueueWorkerXadikOutboxEvent(
+    env,
+    bucket,
+    { eventId, kind, threadId, payload, status: 'failed', lastError: errMsg },
+    fetchImpl
+  );
+}
+
+export async function replayWorkerXadikOutbox({
+  env,
+  targetEnv,
+  decryptSecret,
+  fetchImpl = fetch,
+  force = false,
+  maxItems = 25,
+}) {
+  const bucket = resolveBucket(targetEnv);
+  if (bucket !== 'test') {
+    return { ok: false, attempted: 0, synced: 0, failed: 0, skipped: true, reason: 'test_only', status: null };
+  }
+  const [store, state] = await Promise.all([
+    readWorkerXadikOutboxStore(env, bucket, fetchImpl),
+    readXadikHandshakeState(env, bucket, fetchImpl),
+  ]);
+  if (!state.connected || !state.widgetId) {
+    return {
+      ok: false,
+      attempted: 0,
+      synced: 0,
+      failed: 0,
+      skipped: true,
+      reason: 'xadik_not_connected',
+      status: buildWorkerXadikOutboxSummary(store, state),
+    };
+  }
+  const now = Date.now();
+  const candidates = store.events.filter((e) => {
+    if (e.status === 'synced') return false;
+    if (!force && e.attempts >= XADIK_OUTBOX_MAX_ATTEMPTS) return false;
+    if (!force && e.nextRetryAt && e.nextRetryAt > now) return false;
+    return true;
+  }).slice(0, maxItems);
+
+  let attempted = 0;
+  let synced = 0;
+  let failed = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const ev of candidates) {
+    attempted += 1;
+    const res = await pushXadikSyncEvent({
+      env,
+      targetEnv: bucket,
+      kind: ev.kind,
+      payload: {
+        ...(ev.payload || {}),
+        eventId: ev.eventId,
+        ...(ev.threadId ? { threadId: ev.threadId, conversationId: ev.payload?.conversationId || ev.threadId } : {}),
+      },
+      decryptSecret,
+      fetchImpl,
+    });
+    ev.updatedAt = new Date().toISOString();
+    store.lastAttemptAt = ev.updatedAt;
+    if (res.ok && res.synced) {
+      ev.status = 'synced';
+      ev.syncedAt = ev.updatedAt;
+      ev.lastError = '';
+      ev.nextRetryAt = 0;
+      store.lastSuccessPushAt = ev.updatedAt;
+      store.lastError = '';
+      store.syncedCount = (Number(store.syncedCount) || 0) + 1;
+      synced += 1;
+    } else {
+      ev.attempts = (Number(ev.attempts) || 0) + 1;
+      ev.lastError = String(res.message || res.error || res.reason || 'xadik_sync_failed').slice(0, 260);
+      ev.status = ev.attempts >= XADIK_OUTBOX_MAX_ATTEMPTS ? 'failed' : 'retrying';
+      ev.nextRetryAt =
+        Date.now() + (XADIK_OUTBOX_BACKOFF_MS[Math.min(ev.attempts - 1, XADIK_OUTBOX_BACKOFF_MS.length - 1)] || 300_000);
+      store.lastError = ev.lastError;
+      failed += 1;
+      if (res.remoteDisconnected) {
+        break;
+      }
+    }
+  }
+
+  if (attempted > 0 || !store.updatedAt) {
+    await writeWorkerXadikOutboxStore(env, bucket, store, fetchImpl);
+  }
+  const latestState = await readXadikHandshakeState(env, bucket, fetchImpl);
+  return {
+    ok: failed === 0,
+    attempted,
+    synced,
+    failed,
+    timestamp: nowIso,
+    status: buildWorkerXadikOutboxSummary(store, latestState),
+  };
+}
+
 /**
  * Push a single per-store sync event to XADIK AI when (and ONLY when) XADIK is
  * confirmed connected in TEST. Never leaks secrets and never throws.
+ * Updates lastSyncedAt/lastActivityAt on confirmed success, and flips state to
+ * disconnected immediately if XADIK reports disconnected or revokes the key.
  */
 export async function pushXadikSyncEvent({
   env,
   targetEnv,
   kind,
+  eventId: topEventId,
+  threadId: topThreadId,
+  conversationId: topConversationId,
   payload,
   decryptSecret,
   fetchImpl = fetch,
@@ -1087,15 +1419,18 @@ export async function pushXadikSyncEvent({
   if (!endpoints.ok) {
     return { ok: false, synced: false, skipped: true, reason: endpoints.error };
   }
+  const normalizedKind = String(kind || '').toLowerCase();
   const urlMap = {
     message: endpoints.syncMessageUrl,
+    conversation: endpoints.syncMessageUrl,
+    unanswered: endpoints.syncUnansweredUrl,
     settings: endpoints.syncSettingsUrl,
     templates: endpoints.syncTemplatesUrl,
     memory: endpoints.syncMemoryUrl,
     knowledge: endpoints.syncKnowledgeUrl,
     order: endpoints.syncOrderUrl,
   };
-  const targetUrl = urlMap[String(kind || '').toLowerCase()];
+  const targetUrl = urlMap[normalizedKind];
   if (!targetUrl) {
     return { ok: false, synced: false, skipped: true, reason: 'invalid_sync_kind' };
   }
@@ -1108,39 +1443,143 @@ export async function pushXadikSyncEvent({
     return { ok: false, synced: false, skipped: true, reason: 'handshake_key_missing' };
   }
 
+  const nowIso = new Date().toISOString();
+  const safePayload = payload && typeof payload === 'object' ? payload : {};
+  const threadId = String(
+    topThreadId || topConversationId || safePayload.threadId || safePayload.conversationId || ''
+  ).trim();
+  const eventId = String(
+    topEventId ||
+      safePayload.eventId ||
+      safePayload.externalMessageId ||
+      `${normalizedKind}-${threadId || state.widgetId}-${Date.now().toString(36)}`
+  ).trim();
+  const eventType = String(
+    safePayload.eventType ||
+      (normalizedKind === 'message' || normalizedKind === 'conversation'
+        ? safePayload.sender === 'human' || safePayload.sender === 'staff'
+          ? 'human_reply'
+          : 'chat_exchange'
+        : normalizedKind)
+  ).trim();
+
+  const bodyObj = {
+    environment: 'test',
+    eventId,
+    ...(threadId ? { threadId, conversationId: threadId } : {}),
+    eventType,
+    widgetId: state.widgetId,
+    storeId: state.widgetId,
+    storeBaseUrl: endpoints.storeBaseUrl,
+    workerBaseUrl: endpoints.workerBaseUrl,
+    source: 'kenax',
+    sourceBot: 'xadik_ai',
+    botName: String(safePayload.botName || state.botName || 'XADIK AI'),
+    humanTakeover: Boolean(safePayload.humanTakeover),
+    timestamp: safePayload.timestamp || nowIso,
+    ...safePayload,
+  };
+
   const remote = await fetchJsonStrict(
     fetchImpl,
     urlCheck.url,
     {
       method: 'POST',
       headers: buildXadikHeaders(env, secret.apiKey, true),
-      body: JSON.stringify({
-        environment: 'test',
-        widgetId: state.widgetId,
-        storeId: state.widgetId,
-        storeBaseUrl: endpoints.storeBaseUrl,
-        workerBaseUrl: endpoints.workerBaseUrl,
-        source: 'kenax',
-        timestamp: new Date().toISOString(),
-        ...payload,
-      }),
+      body: JSON.stringify(bodyObj),
     },
     secret.apiKey
   );
+
+  // Honest disconnect detection: 401/403 or explicit connected:false revokes local Connected badge
+  const isRemoteAuthRevoked = remote.httpStatus === 401 || remote.httpStatus === 403;
+  const isRemoteDisconnectedPayload =
+    remote.data &&
+    (remote.data.connected === false ||
+      String(remote.data.remoteStatus || remote.data.status || '').toLowerCase() === 'disconnected');
+
+  if (isRemoteAuthRevoked || isRemoteDisconnectedPayload) {
+    const discMsg = remote.message || 'XADIK AI store connection is disconnected or revoked.';
+    await writeXadikHandshakeState(
+      env,
+      bucket,
+      {
+        ...state,
+        widgetEnabled: false,
+        xadikConfirmed: false,
+        botOnline: false,
+        remoteStatus: 'disconnected',
+        lastCheckedAt: nowIso,
+        lastDisconnectedAt: nowIso,
+        lastError: discMsg,
+        lastErrorCode: 'remote_disconnected',
+      },
+      fetchImpl
+    );
+    return {
+      ok: false,
+      synced: false,
+      remoteDisconnected: true,
+      eventId,
+      error: 'remote_disconnected',
+      message: discMsg,
+    };
+  }
 
   if (!remote.ok) {
     return {
       ok: false,
       synced: false,
+      eventId,
       error: remote.code,
       message: remote.message,
     };
   }
+
+  // Strictly require positive JSON confirmation before marking synced
+  const rData = remote.data && typeof remote.data === 'object' ? remote.data : {};
+  const explicitlyFailed = rData.ok === false || rData.synced === false || Boolean(rData.error);
+  const confirmed = !explicitlyFailed && (rData.synced === true || rData.ok === true || rData.accepted === true);
+  if (!confirmed) {
+    const reason = String(rData.message || rData.error || 'xadik_sync_not_confirmed');
+    return {
+      ok: false,
+      synced: false,
+      eventId,
+      error: 'xadik_sync_not_confirmed',
+      message: reason,
+    };
+  }
+
+  const nextBotName = String(rData.botName || rData.assistantName || state.botName || '').trim().slice(0, 80);
+  const nextLogo = /^https:\/\//i.test(String(rData.botLogoUrl || rData.logoUrl || ''))
+    ? String(rData.botLogoUrl || rData.logoUrl).trim().slice(0, 400)
+    : state.botLogoUrl || '';
+
+  await writeXadikHandshakeState(
+    env,
+    bucket,
+    {
+      ...state,
+      ...(nextBotName ? { botName: nextBotName } : {}),
+      ...(nextLogo ? { botLogoUrl: nextLogo } : {}),
+      ...(Number.isFinite(Number(rData.productsSynced)) ? { productsSynced: Number(rData.productsSynced) } : {}),
+      ...(rData.healthScore ? { healthScore: String(rData.healthScore) } : {}),
+      lastCheckedAt: nowIso,
+      lastSyncedAt: nowIso,
+      lastActivityAt: nowIso,
+      lastError: '',
+      lastErrorCode: '',
+    },
+    fetchImpl
+  );
+
   return {
     ok: true,
     synced: true,
+    eventId,
     error: null,
-    data: remote.data,
+    data: rData,
   };
 }
 

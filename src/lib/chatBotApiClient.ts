@@ -3,6 +3,7 @@ import { getEnvApiHeaders } from '../utils/envHelper'; import { buildBackendApiU
 import { runClientIntegrationTest } from './integrationHealthTester';
 import {
   addUnifiedStaffReply,
+  cacheInboxSnapshot,
   clearUnifiedBotConversations,
   deleteUnifiedBotConversation,
   deleteUnifiedBotConversationsByPhone,
@@ -32,7 +33,53 @@ import type {
   SiteSettings,
 } from '../types';
 
-export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated'; const backendFetch = (input: string, init?: RequestInit) => fetch(input.startsWith('/api/') ? buildBackendApiUrl(input) : input, init);
+export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated';
+
+export const DEFAULT_CHATBOT_FETCH_TIMEOUT_MS = 10_000;
+
+function ensureUtf8JsonHeaders(init?: RequestInit): Headers | undefined {
+  if (!init?.headers && typeof init?.body !== 'string') return undefined;
+  const headers = new Headers(init?.headers || {});
+  if (typeof init?.body === 'string') {
+    const ct = headers.get('content-type') || headers.get('Content-Type') || '';
+    if (!ct) {
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+    } else if (/application\/json/i.test(ct) && !/charset=/i.test(ct)) {
+      headers.set('Content-Type', `${ct}; charset=utf-8`);
+    }
+  }
+  return headers;
+}
+
+const backendFetch = async (
+  input: string,
+  init?: RequestInit,
+  timeoutMs = DEFAULT_CHATBOT_FETCH_TIMEOUT_MS
+): Promise<Response> => {
+  const url = input.startsWith('/api/') ? buildBackendApiUrl(input) : input;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort();
+        }, timeoutMs)
+      : null;
+  const headers = ensureUtf8JsonHeaders(init);
+  try {
+    return await fetch(url, {
+      ...init,
+      ...(headers ? { headers } : {}),
+      ...(controller && !init?.signal ? { signal: controller.signal } : {}),
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে (টাইমআউট)। আবার চেষ্টা করুন।');
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
 
 export function notifyAiBrainsUpdated() {
   if (typeof window !== 'undefined') {
@@ -230,11 +277,11 @@ export async function sendRealChatBotMessage(payload: {
   isTester?: boolean;
   skipInboxLog?: boolean;
 }) {
-  const res = await fetch(buildBackendApiUrl('/api/chatbot/respond'), {
+  const res = await backendFetch('/api/chatbot/respond', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
     body: JSON.stringify(payload),
-  });
+  }, 15_000);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.message || data.error || 'চ্যাট উত্তর আনা যায়নি');
   return data;
@@ -293,7 +340,11 @@ export async function fetchChatBotConversations(params: {
     const res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
-      return mergeConversationsWithUnified(serverData.items || [], params);
+      const serverItems = Array.isArray(serverData.items) ? serverData.items : [];
+      if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
+        cacheInboxSnapshot(serverItems);
+      }
+      return mergeConversationsWithUnified(serverItems, params);
     }
   } catch {
     // Fall back to unified storefront conversations
@@ -723,19 +774,17 @@ export async function fetchChatBotMemories(
   activeProvider?: string;
   xadikActive?: boolean;
   xadikConnected?: boolean;
+  sourceScope?: string;
+  sourceLabel?: string;
+  isStale?: boolean;
+  lastSyncedAt?: string | null;
 }> {
   const headers = await buildStaffAuthHeaders();
   const res = await backendFetch(
     `/api/admin/chatbot/memory${includeTest ? '?includeTest=true' : ''}`,
     { headers }
   );
-  if (!res.ok || !isJsonContentResponse(res)) {
-    return {
-      memories: [],
-      retention: { autoDeleteEnabled: false, autoDeletePeriod: '7d', memoryRetentionDays: 90 },
-    };
-  }
-  return res.json();
+  return parseJsonResponseSafe(res, 'কাস্টমার মেমোরি লোড করা যায়নি');
 }
 
 export async function updateCustomerMemoryNoteApi(
@@ -779,11 +828,11 @@ export async function captureCustomerMemoryApi(payload: {
   sourceBot?: string;
   isTest?: boolean;
 }): Promise<void> {
-  await fetch(buildBackendApiUrl('/api/chatbot/memory/capture'), {
+  await backendFetch('/api/chatbot/memory/capture', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
     body: JSON.stringify(payload),
-  }).catch(() => {});
+  }, 10_000).catch(() => {});
 }
 
 export async function fetchChatBotUnanswered(
@@ -1047,6 +1096,10 @@ export async function fetchChatBotKnowledge(params?: {
   count: number;
   totalCount: number;
   activeProvider?: string;
+  sourceScope?: string;
+  sourceLabel?: string;
+  isStale?: boolean;
+  lastSyncedAt?: string | null;
   xadikActive?: boolean;
   xadikConnected?: boolean;
 }> {
@@ -1101,4 +1154,109 @@ export async function deleteChatBotKnowledgeItem(id: string): Promise<{
     { method: 'DELETE', headers }
   );
   return parseJsonResponseSafe(res, 'জ্ঞান মুছে ফেলা যায়নি');
+}
+
+export interface XadikServerOutboxStatus {
+  ok: boolean;
+  env?: string;
+  activeProvider?: string;
+  xadikActive?: boolean;
+  connected?: boolean;
+  xadikConnected?: boolean;
+  botOnline?: boolean;
+  remoteStatus?: string;
+  widgetId?: string;
+  botName?: string | null;
+  botLogoUrl?: string | null;
+  lastCheckedAt?: string | null;
+  lastSyncedAt?: string | null;
+  lastSuccessPushAt?: string | null;
+  lastAttemptAt?: string | null;
+  lastActivityAt?: string | null;
+  lastError?: string | null;
+  pendingCount: number;
+  retryingCount?: number;
+  failedCount: number;
+  syncedCount: number;
+  totalTracked?: number;
+  lastEventAt?: string | null;
+  lastFailure?: string | null;
+  lastFailureAt?: string | null;
+  lastConfirmedAt?: string | null;
+}
+
+function normalizeServerOutboxPayload(raw: any): XadikServerOutboxStatus {
+  const src = raw?.status && typeof raw.status === 'object' ? { ...raw.status, ...raw, pendingCount: raw.status.pendingCount, retryingCount: raw.status.retryingCount, failedCount: raw.status.failedCount, syncedCount: raw.status.syncedCount, lastSuccessPushAt: raw.status.lastSuccessPushAt, lastError: raw.status.lastError || raw.lastError, connected: raw.status.connected, botOnline: raw.status.botOnline, remoteStatus: raw.status.remoteStatus, botName: raw.status.botName || raw.botName } : raw;
+  return {
+    ok: Boolean(raw?.ok),
+    env: raw?.env,
+    connected: Boolean(src?.connected ?? src?.xadikConnected),
+    xadikConnected: Boolean(src?.connected ?? src?.xadikConnected),
+    botOnline: Boolean(src?.botOnline),
+    remoteStatus: src?.remoteStatus,
+    widgetId: src?.widgetId,
+    botName: src?.botName || null,
+    botLogoUrl: src?.botLogoUrl || null,
+    lastSyncedAt: src?.lastSuccessPushAt || src?.lastSyncedAt || null,
+    lastSuccessPushAt: src?.lastSuccessPushAt || src?.lastSyncedAt || null,
+    lastConfirmedAt: src?.lastSuccessPushAt || src?.lastConfirmedAt || src?.lastSyncedAt || null,
+    lastAttemptAt: src?.lastAttemptAt || null,
+    lastError: src?.lastError || src?.lastFailure || null,
+    lastFailure: src?.lastFailure || src?.lastError || null,
+    pendingCount: Number(src?.pendingCount || 0) + Number(src?.retryingCount || 0),
+    retryingCount: Number(src?.retryingCount || 0),
+    failedCount: Number(src?.failedCount || 0),
+    syncedCount: Number(src?.syncedCount || 0),
+  };
+}
+
+export async function fetchXadikServerOutboxStatus(): Promise<XadikServerOutboxStatus> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/xadik/outbox/status', { headers });
+  const data = await parseJsonResponseSafe<any>(
+    res,
+    'XADIK সিঙ্ক স্ট্যাটাস লোড করা যায়নি'
+  );
+  return normalizeServerOutboxPayload(data);
+}
+
+export async function replayXadikServerOutbox(): Promise<
+  XadikServerOutboxStatus & { attempted?: number; succeeded?: number; synced?: number; failed?: number }
+> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/xadik/outbox/replay', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  }, 20_000);
+  const data = await parseJsonResponseSafe<any>(res, 'XADIK পেন্ডিং সিঙ্ক পুনরায় পাঠানো ব্যর্থ');
+  return {
+    ...normalizeServerOutboxPayload(data),
+    attempted: Number(data?.attempted || 0),
+    synced: Number(data?.synced ?? data?.succeeded ?? 0),
+    succeeded: Number(data?.synced ?? data?.succeeded ?? 0),
+    failed: Number(data?.failed || 0),
+  };
+}
+
+export async function triggerXadikServerBackfill(): Promise<
+  XadikServerOutboxStatus & { queued?: number; attempted?: number; succeeded?: number; synced?: number; failed?: number; skipped?: boolean; reason?: string }
+> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/xadik/backfill', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  }, 25_000);
+  const data = await parseJsonResponseSafe<any>(res, 'XADIK ব্যাকফিল সিঙ্ক ব্যর্থ');
+  return {
+    ...normalizeServerOutboxPayload(data),
+    queued: Number(data?.queued || 0),
+    attempted: Number(data?.attempted || 0),
+    synced: Number(data?.synced ?? data?.succeeded ?? 0),
+    succeeded: Number(data?.synced ?? data?.succeeded ?? 0),
+    failed: Number(data?.failed || 0),
+    skipped: Boolean(data?.skipped),
+    reason: data?.reason,
+  };
 }

@@ -950,6 +950,8 @@ export interface XadikHandshakeResponse extends ConnectorActionResponse {
   lastSyncedAt?: string | null;
   lastConnectedAt?: string | null;
   lastDisconnectedAt?: string | null;
+  botName?: string;
+  botLogoUrl?: string;
   lastAttemptedUrl?: string;
   calledUrl?: string;
   productsSynced?: number;

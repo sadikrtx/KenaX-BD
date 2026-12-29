@@ -39,6 +39,7 @@ import {
   deleteCustomIntegration,
   deleteManualCourier,
   fetchStorefrontXadikWidgetConfig,
+  fetchXadikHandshakeStatus,
   getCachedMetaCapiBadge,
   reconnectIntegration,  testIntegration,
   setCachedMetaCapiBadge,
@@ -294,6 +295,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   );
 
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastXadikRemotePollRef = useRef<number>(0);
 
   const loadHub = useCallback(async () => {
     try {
@@ -338,6 +340,35 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         };
         setXadikWidgetState(nextXadik);
         writeXadikHandshakeSnapshot(nextXadik);
+
+        // Actively probe remote XADIK status once per 15s so merchant-side disconnect shows honestly
+        const shouldPollRemote =
+          Boolean(xadikPub.widgetId) &&
+          (xadikPub.xadikConfirmed || xadikPub.connected) &&
+          Date.now() - lastXadikRemotePollRef.current > 15_000;
+        if (shouldPollRemote) {
+          lastXadikRemotePollRef.current = Date.now();
+          void fetchXadikHandshakeStatus(true)
+            .then((remote) => {
+              if (!remote || !remote.ok) return;
+              const confirmed = Boolean(remote.xadikConfirmed && remote.connected);
+              const refreshed = {
+                ...nextXadik,
+                enabled: confirmed && Boolean(remote.enabled),
+                connected: confirmed,
+                botOnline: confirmed && Boolean(remote.botOnline),
+                xadikConfirmed: confirmed,
+                remoteStatus: String(remote.remoteStatus || (confirmed ? 'connected' : 'disconnected')),
+                botName: remote.botName || nextXadik.botName,
+                botLogoUrl: remote.botLogoUrl || nextXadik.botLogoUrl,
+                lastSyncedAt: remote.lastSyncedAt || nextXadik.lastSyncedAt,
+                lastError: String(remote.lastError || remote.error || ''),
+              };
+              setXadikWidgetState(refreshed);
+              writeXadikHandshakeSnapshot(refreshed);
+            })
+            .catch(() => {});
+        }
       }
       setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);

@@ -438,9 +438,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       orders: uniqueOrderIds.size,
       unanswered: overview?.testSummary?.testUnanswered || 0,
       memories:
-        overview?.testSummary?.testMemories ??
-        overview?.testSummary?.memoryCount ??
         overview?.memoryCount ??
+        overview?.testSummary?.memoryCount ??
+        overview?.testSummary?.testMemories ??
         0,
     };
   }, [overview, clientTestOrders]);

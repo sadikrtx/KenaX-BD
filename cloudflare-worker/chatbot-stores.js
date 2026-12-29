@@ -222,9 +222,12 @@ export function normalizePhoneKey(raw) {
 // ============================================================================
 
 const inMemoryStores = new Map();
+const inMemoryStoreLoadedAt = new Map();
+const STORE_FAST_CACHE_TTL_MS = 5000;
 
 export function resetChatbotStoresForTest() {
   inMemoryStores.clear();
+  inMemoryStoreLoadedAt.clear();
 }
 
 function storeKey(bucket, name) {
@@ -271,22 +274,37 @@ function pickNewer(a, b) {
 export async function loadBucketJsonStore(env, targetEnv, storeName, defaultFactory, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const key = storeKey(bucket, storeName);
-  const kvData = await kvGetJsonSafe(env, key);
-  let fsData = null;
-  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
-    const fsRes = await readTestFirestoreDoc(env, fsDocIdFor(storeName), fetchImpl);
-    if (fsRes.ok && fsRes.payload) {
-      try { fsData = JSON.parse(fsRes.payload); } catch { fsData = null; }
-    }
-  }
-  let chosen = pickNewer(kvData, fsData);
   const mem = inMemoryStores.get(key);
+  const loadedAt = inMemoryStoreLoadedAt.get(key) || 0;
+  // Serve hot in-isolate reads instantly without redundant KV+Firestore roundtrips
+  if (mem && Date.now() - loadedAt < STORE_FAST_CACHE_TTL_MS) {
+    return mem;
+  }
+
+  const kvPromise = kvGetJsonSafe(env, key);
+  const fsPromise =
+    bucket === 'test' && isTestFirestoreAvailable(env)
+      ? readTestFirestoreDoc(env, fsDocIdFor(storeName), fetchImpl)
+          .then((fsRes) => {
+            if (fsRes.ok && fsRes.payload) {
+              try { return JSON.parse(fsRes.payload); } catch { return null; }
+            }
+            return null;
+          })
+          .catch(() => null)
+      : Promise.resolve(null);
+
+  const [kvData, fsData] = await Promise.all([kvPromise, fsPromise]);
+  let chosen = pickNewer(kvData, fsData);
   if (mem) {
     chosen = pickNewer(chosen, mem);
   }
   if (!chosen || typeof chosen !== 'object') {
-    return defaultFactory();
+    const empty = defaultFactory();
+    return empty;
   }
+  inMemoryStores.set(key, chosen);
+  inMemoryStoreLoadedAt.set(key, Date.now());
   return chosen;
 }
 
@@ -300,10 +318,13 @@ export async function saveBucketJsonStore(env, targetEnv, storeName, data, fetch
     updatedAt: data?.updatedAt && data.updatedAt > nowIso ? data.updatedAt : nowIso,
   };
   inMemoryStores.set(key, payload);
-  await kvPutJsonSafe(env, key, payload);
-  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
-    await writeTestFirestoreDoc(env, fsDocIdFor(storeName), JSON.stringify(payload), fetchImpl);
-  }
+  inMemoryStoreLoadedAt.set(key, Date.now());
+  const kvWrite = kvPutJsonSafe(env, key, payload);
+  const fsWrite =
+    bucket === 'test' && isTestFirestoreAvailable(env)
+      ? writeTestFirestoreDoc(env, fsDocIdFor(storeName), JSON.stringify(payload), fetchImpl).catch(() => null)
+      : Promise.resolve(null);
+  await Promise.all([kvWrite, fsWrite]);
   return payload;
 }
 
@@ -1077,6 +1098,42 @@ export async function saveUnansweredStore(env, targetEnv, store, fetchImpl = fet
   );
 }
 
+export async function appendUnansweredQuestion(env, targetEnv, entry, fetchImpl = fetch) {
+  const bucket = resolveEnvBucket(targetEnv);
+  const question = String(entry?.question || '').trim().slice(0, 600);
+  if (!question) return null;
+  const store = await loadUnansweredStore(env, bucket, fetchImpl);
+  const norm = question.toLowerCase().replace(/\s+/g, ' ');
+  const nowIso = new Date().toISOString();
+  const existing = store.items.find(
+    (x) => x && x.status !== 'resolved' && String(x.question || '').toLowerCase().replace(/\s+/g, ' ') === norm
+  );
+  if (existing) {
+    existing.count = (Number(existing.count) || 1) + 1;
+    existing.lastAskedAt = nowIso;
+    if (entry.conversationId) existing.conversationId = String(entry.conversationId);
+    if (entry.sourceBot) existing.sourceBot = normalizeAiProvider(entry.sourceBot);
+    await saveUnansweredStore(env, bucket, store, fetchImpl);
+    return existing;
+  }
+  const record = {
+    id: String(entry?.id || `ua-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`),
+    question,
+    conversationId: entry?.conversationId ? String(entry.conversationId) : undefined,
+    customerPhone: entry?.customerPhone ? String(entry.customerPhone).slice(0, 32) : undefined,
+    sourceBot: normalizeAiProvider(entry?.sourceBot || 'kenax'),
+    status: 'open',
+    count: 1,
+    syncStatus: entry?.syncStatus || 'local',
+    isTest: Boolean(entry?.isTest ?? bucket === 'test'),
+    createdAt: nowIso,
+    lastAskedAt: nowIso,
+  };
+  store.items.unshift(record);
+  await saveUnansweredStore(env, bucket, store, fetchImpl);
+  return record;
+}
+
 export async function loadQaStore(env, targetEnv, fetchImpl = fetch) {
   const data = await loadBucketJsonStore(env, targetEnv, 'chatbot_qa', () => ({ items: [] }), fetchImpl);
   if (!Array.isArray(data.items)) data.items = [];
@@ -1114,6 +1171,101 @@ export async function saveKnowledgeStore(env, targetEnv, store, fetchImpl = fetc
   return saveBucketJsonStore(env, targetEnv, 'chatbot_knowledge', { items }, fetchImpl);
 }
 
+export function isItemVisibleForEngine(item, activeProvider) {
+  if (!item || typeof item !== 'object') return false;
+  const prov = normalizeAiProvider(activeProvider || 'kenax');
+  if (prov === 'off') return false;
+  const itemEngine = item.engineKey ? normalizeAiProvider(item.engineKey) : '';
+  const isXadikTagged =
+    itemEngine === 'xadik_ai' ||
+    String(item.source || '').toLowerCase() === 'xadik' ||
+    (!itemEngine && item.syncStatus === 'synced');
+  if (prov === 'xadik_ai') {
+    return isXadikTagged;
+  }
+  if (isXadikTagged) return false;
+  if (itemEngine && itemEngine !== prov) return false;
+  return true;
+}
+
+export function isMemoryVisibleForEngine(mem, activeProvider) {
+  if (!mem || typeof mem !== 'object') return false;
+  const prov = normalizeAiProvider(activeProvider || 'kenax');
+  if (prov === 'off') return false;
+  const memEngine = mem.engineKey ? normalizeAiProvider(mem.engineKey) : '';
+  const memSrc = String(mem.source || '').toLowerCase();
+  const memBot = String(mem.sourceBot || mem.lastSourceBot || '').toLowerCase();
+  const isXadikTagged =
+    memEngine === 'xadik_ai' ||
+    memSrc === 'xadik' ||
+    memBot === 'xadik_ai' ||
+    (!memEngine && mem.syncStatus === 'synced');
+  if (prov === 'xadik_ai') {
+    return isXadikTagged;
+  }
+  if (memEngine && memEngine !== prov && memEngine !== 'kenax') return false;
+  if (memEngine === 'xadik_ai' || memSrc === 'xadik' || memBot === 'xadik_ai') return false;
+  return true;
+}
+
+const KNOWLEDGE_STOP_WORDS = new Set([
+  'কি', 'কী', 'কত', 'কেন', 'কেমন', 'কোথায়', 'কখন', 'করে', 'করবো', 'করব', 'হবে', 'হয়', 'আছে', 'নেই',
+  'এবং', 'অথবা', 'জন্য', 'দিয়ে', 'থেকে', 'এর', 'ও', 'এ', 'এই', 'সেই', 'আপনার', 'আপনাদের', 'আমার',
+  'what', 'how', 'when', 'where', 'why', 'which', 'the', 'is', 'are', 'was', 'can', 'could', 'do',
+  'does', 'your', 'you', 'for', 'and', 'with', 'about', 'tell', 'me', 'please', 'have', 'has', 'in', 'of', 'to', 'a', 'an',
+]);
+
+function tokenizeKnowledgeText(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[?!.,;:'"()\[\]{}\/\\|—–\-]+/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !KNOWLEDGE_STOP_WORDS.has(t));
+}
+
+export function matchKnowledgeBaseItem(question, items = []) {
+  const qRaw = String(question || '').trim().toLowerCase();
+  if (!qRaw || !Array.isArray(items) || items.length === 0) return null;
+  const qTokens = tokenizeKnowledgeText(qRaw);
+  let bestItem = null;
+  let bestScore = 0;
+
+  for (const item of items) {
+    if (!item || item.enabled === false) continue;
+    const title = String(item.title || '').trim().toLowerCase();
+    const content = String(item.content || '').trim();
+    if (!title || !content) continue;
+    const tags = Array.isArray(item.tags) ? item.tags.map((t) => String(t).toLowerCase().trim()).filter(Boolean) : [];
+    let score = 0;
+
+    // Exact phrase match against title or tag
+    if (title.length >= 4 && (qRaw.includes(title) || title.includes(qRaw))) {
+      score += 8;
+    }
+    for (const tag of tags) {
+      if (tag.length >= 2 && qRaw.includes(tag)) {
+        score += 4;
+      }
+    }
+
+    const titleTokens = new Set(tokenizeKnowledgeText(title));
+    const tagTokens = new Set(tags.flatMap((t) => tokenizeKnowledgeText(t)));
+    const contentTokens = new Set(tokenizeKnowledgeText(content));
+    for (const tok of qTokens) {
+      if (titleTokens.has(tok)) score += 3;
+      else if (tagTokens.has(tok)) score += 2.5;
+      else if (contentTokens.has(tok)) score += 0.6;
+    }
+
+    if (score >= 3 && score > bestScore) {
+      bestScore = score;
+      bestItem = item;
+    }
+  }
+  return bestItem ? { item: bestItem, score: bestScore } : null;
+}
+
 export async function upsertKnowledgeItem(env, targetEnv, entry, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const title = String(entry?.title || entry?.question || '').trim().slice(0, 140);
@@ -1130,6 +1282,11 @@ export async function upsertKnowledgeItem(env, targetEnv, entry, fetchImpl = fet
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean);
+  const rawSource = String(entry?.source || prev?.source || 'kenax').slice(0, 32);
+  const rawEngineKey =
+    entry?.engineKey ||
+    prev?.engineKey ||
+    (rawSource === 'xadik' ? 'xadik_ai' : 'kenax');
   const record = {
     id,
     title,
@@ -1137,7 +1294,8 @@ export async function upsertKnowledgeItem(env, targetEnv, entry, fetchImpl = fet
     category: String(entry?.category || prev?.category || 'general').trim().slice(0, 48) || 'general',
     tags: tagsRaw.map((t) => String(t).trim().slice(0, 32)).filter(Boolean).slice(0, 10),
     enabled: entry?.enabled !== undefined ? Boolean(entry.enabled) : prev?.enabled !== false,
-    source: String(entry?.source || prev?.source || 'kenax').slice(0, 32),
+    source: rawSource,
+    engineKey: normalizeAiProvider(rawEngineKey),
     syncStatus: String(entry?.syncStatus || prev?.syncStatus || 'local').slice(0, 24),
     isTest: prev ? Boolean(prev.isTest) : Boolean(entry?.isTest ?? bucket === 'test'),
     createdAt: prev?.createdAt || entry?.createdAt || nowIso,
@@ -1390,6 +1548,8 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
         sourceBot: incomingSourceBot,
         sourceBotLabel: incomingSourceLabel,
         matchedRuleId: payload.matchedRuleId ? String(payload.matchedRuleId) : undefined,
+        answerSource: payload.answerSource ? String(payload.answerSource).slice(0, 32) : undefined,
+        answerSourceLabel: payload.answerSourceLabel ? String(payload.answerSourceLabel).slice(0, 64) : undefined,
         text: botReplyText,
         timestamp: payload.timestamp || new Date(Date.now() + 1).toISOString(),
       });
@@ -1408,7 +1568,7 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
   store.items = [conv, ...store.items.filter((c) => c.id !== convId)];
   await saveConversationsStore(env, bucket, store, fetchImpl);
 
-  if (payload.matchedRuleId) {
+  if (payload.matchedRuleId && !payload.skipRuleIncrement) {
     await incrementRuleStat(
       env,
       bucket,
@@ -1433,6 +1593,33 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
     );
   }
   return conv;
+}
+
+export async function updateConversationSyncStatus(
+  env,
+  targetEnv,
+  convId,
+  syncStatus,
+  lastSyncError = '',
+  fetchImpl = fetch
+) {
+  const cleanId = String(convId || '').trim();
+  if (!cleanId) return null;
+  const bucket = resolveEnvBucket(targetEnv);
+  const store = await loadConversationsStore(env, bucket, fetchImpl);
+  const idx = store.items.findIndex((c) => c.id === cleanId);
+  if (idx === -1) return null;
+  const nowIso = new Date().toISOString();
+  const next = {
+    ...store.items[idx],
+    syncStatus: String(syncStatus || 'pending'),
+    lastSyncError: lastSyncError ? String(lastSyncError).slice(0, 260) : '',
+    lastSyncedAt: syncStatus === 'synced' ? nowIso : store.items[idx].lastSyncedAt || null,
+    updatedAt: nowIso,
+  };
+  store.items[idx] = next;
+  await saveConversationsStore(env, bucket, store, fetchImpl);
+  return next;
 }
 
 // ============================================================================

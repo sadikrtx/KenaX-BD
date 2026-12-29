@@ -1696,7 +1696,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       try {
         const res = await fetch('/api/gemini/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+          headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
           body: JSON.stringify({
             message: textToSend,
             language: currentLang,
@@ -1733,10 +1733,20 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             shopMemory: {
               insideDhakaFee,
               outsideDhakaFee,
-              freeDeliveryThreshold: liveDeliverySettings.isFreeDeliveryEnabled
-                ? liveDeliverySettings.freeDeliveryThreshold
-                : 0,
-              codAvailable: true,
+              ...(liveDeliverySettings.isFreeDeliveryEnabled && liveDeliverySettings.freeDeliveryThreshold > 0
+                ? { freeDeliveryThreshold: liveDeliverySettings.freeDeliveryThreshold }
+                : {}),
+              ...(typeof siteSettings.enableCod === 'boolean' ? { codAvailable: siteSettings.enableCod } : {}),
+              ...(() => {
+                const methods = (siteSettings.paymentGateways || [])
+                  .filter((g) => g.isEnabled !== false && (g.name || g.id))
+                  .map((g) => g.name || g.id);
+                if (siteSettings.enableCod === true && !methods.some((m) => /cod|ক্যাশ/i.test(m))) {
+                  methods.unshift('ক্যাশ অন ডেলিভারি');
+                }
+                return methods.length > 0 ? { paymentMethods: methods } : {};
+              })(),
+              ...(siteSettings.returnPolicy ? { returnPolicy: siteSettings.returnPolicy } : {}),
             },
             productsList: enrichedProducts,
           }),
@@ -1772,7 +1782,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         try {
           const workerRes = await fetch(buildBackendApiUrl('/api/chatbot/respond'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+            headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
             body: JSON.stringify({
               message: textToSend,
               provider: effectiveProviderKey,
@@ -1789,10 +1799,20 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               shopMemory: {
                 insideDhakaFee,
                 outsideDhakaFee,
-                freeDeliveryThreshold: liveDeliverySettings.isFreeDeliveryEnabled
-                  ? liveDeliverySettings.freeDeliveryThreshold
-                  : 0,
-                codAvailable: true,
+                ...(liveDeliverySettings.isFreeDeliveryEnabled && liveDeliverySettings.freeDeliveryThreshold > 0
+                  ? { freeDeliveryThreshold: liveDeliverySettings.freeDeliveryThreshold }
+                  : {}),
+                ...(typeof siteSettings.enableCod === 'boolean' ? { codAvailable: siteSettings.enableCod } : {}),
+                ...(() => {
+                  const methods = (siteSettings.paymentGateways || [])
+                    .filter((g) => g.isEnabled !== false && (g.name || g.id))
+                    .map((g) => g.name || g.id);
+                  if (siteSettings.enableCod === true && !methods.some((m) => /cod|ক্যাশ/i.test(m))) {
+                    methods.unshift('ক্যাশ অন ডেলিভারি');
+                  }
+                  return methods.length > 0 ? { paymentMethods: methods } : {};
+                })(),
+                ...(siteSettings.returnPolicy ? { returnPolicy: siteSettings.returnPolicy } : {}),
               },
               botSettings: {
                 provider: effectiveProviderKey,
@@ -2786,13 +2806,24 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 isNearTop ? 'order-2 mt-3' : 'order-1 mb-3'
               }`}
             >
-              <div className="w-8 h-8 rounded-xl bg-white text-slate-900 flex items-center justify-center shrink-0 border border-slate-200">
-                <IntegrationLogo id={activeEngineMeta.logoId} name={botName} size={22} />
+              <div className="w-8 h-8 rounded-xl bg-white text-slate-900 flex items-center justify-center shrink-0 border border-slate-200 overflow-hidden">
+                {isXadikActive && xadikWidgetState.botLogoUrl && /^https:\/\//i.test(xadikWidgetState.botLogoUrl) ? (
+                  <img
+                    src={xadikWidgetState.botLogoUrl}
+                    alt={botName}
+                    className="w-6 h-6 rounded-lg object-cover"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                ) : (
+                  <IntegrationLogo id={activeEngineMeta.logoId} name={botName} size={22} />
+                )}
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <p className="font-extrabold text-white text-[11px]">{botName}</p>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <p className="font-extrabold text-white text-[11px] truncate">{botName}</p>
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
                 </div>
                 <p className="text-slate-300 text-[10px] mt-0.5 leading-snug">
                   পণ্য সম্পর্কে জানতে, সরাসরি অর্ডার দিতে বা এজেন্টের সাথে কথা বলতে ক্লিক করুন!
@@ -2833,7 +2864,18 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   {/* Brand Avatar: Active Engine logo or store logo */}
                   <div className="relative shrink-0 flex items-center">
                     {isXadikActive ? (
-                      <IntegrationLogo id="xadik_ai" name="XADIK AI" size={32} />
+                      xadikWidgetState.botLogoUrl && /^https:\/\//i.test(xadikWidgetState.botLogoUrl) ? (
+                        <img
+                          src={xadikWidgetState.botLogoUrl}
+                          alt={resolvedXadikBotName}
+                          className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                        />
+                      ) : (
+                        <IntegrationLogo id="xadik_ai" name={resolvedXadikBotName} size={32} />
+                      )
                     ) : siteSettings?.customLogo && activeEngineMeta.key === 'kenax' ? (
                       <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName={siteSettings?.siteName || 'KenaX BD'} />
                     ) : (
@@ -2854,8 +2896,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       <span>
                         {isXadikActive
                           ? selectedLanguage === 'en'
-                            ? 'XADIK AI • Online Support'
-                            : 'XADIK AI • অনলাইন সাপোর্ট'
+                            ? `${resolvedXadikBotName} • Online Support`
+                            : `${resolvedXadikBotName} • অনলাইন সাপোর্ট`
                           : widgetHeaderSubtitle ||
                             (selectedLanguage === 'en'
                               ? `${effectiveSourceLabel} • Online`
@@ -4623,7 +4665,18 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   style={{ filter: 'none', boxShadow: 'none' }}
                 >
                   {isXadikActive ? (
-                    <IntegrationLogo id="xadik_ai" name="XADIK AI" size={30} />
+                    xadikWidgetState.botLogoUrl && /^https:\/\//i.test(xadikWidgetState.botLogoUrl) ? (
+                      <img
+                        src={xadikWidgetState.botLogoUrl}
+                        alt={resolvedXadikBotName}
+                        className="w-8 h-8 sm:w-9 sm:h-9 object-cover rounded-full pointer-events-none"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ) : (
+                      <IntegrationLogo id="xadik_ai" name={resolvedXadikBotName} size={30} />
+                    )
                   ) : siteSettings?.customLogo && activeEngineMeta.key === 'kenax' ? (
                     <img
                       src={siteSettings.customLogo}
