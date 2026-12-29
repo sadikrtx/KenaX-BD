@@ -3,6 +3,8 @@ import {
   Check,
   Copy,
   Edit3,
+  Eye,
+  EyeOff,
   ExternalLink,
   Loader2,
   MapPin,
@@ -113,6 +115,11 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
   const [xadikActive, setXadikActive] = useState<boolean>(activeBrain?.provider === 'xadik_ai');
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [showFullPhone, setShowFullPhone] = useState(false);
+
+  useEffect(() => {
+    setShowFullPhone(false);
+  }, [selectedPhone]);
 
   const autoBackfillSigRef = useRef<string>('');
 
@@ -348,8 +355,17 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
               <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 tabular-nums">
                   <Phone className="w-3.5 h-3.5 text-[#0F766E]" />
-                  {cust.phone}
+                  {showFullPhone ? cust.phone : maskPhoneForList(cust.phone)}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setShowFullPhone((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#0F766E] cursor-pointer"
+                  aria-label={showFullPhone ? 'নম্বর লুকান' : 'সম্পূর্ণ নম্বর দেখুন'}
+                >
+                  {showFullPhone ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  {showFullPhone ? 'লুকান' : 'দেখান'}
+                </button>
                 <button
                   type="button"
                   onClick={() => handleCopyPhone(cust.phone)}
@@ -558,7 +574,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="যেমন: 01887-713212 বা customer-এর নাম"
+              placeholder="যেমন: 01XXXXXXXXX বা ক্রেতার নাম"
               className="w-full h-11 pl-10 pr-4 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] tabular-nums"
             />
           </div>

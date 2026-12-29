@@ -1094,6 +1094,75 @@ export async function saveQaStore(env, targetEnv, store, fetchImpl = fetch) {
 }
 
 // ============================================================================
+// 6b. PER-STORE KNOWLEDGE BASE STORE (TEACH BOT -> SYNC TO XADIK WHEN ACTIVE)
+// ============================================================================
+
+export async function loadKnowledgeStore(env, targetEnv, fetchImpl = fetch) {
+  const data = await loadBucketJsonStore(
+    env,
+    targetEnv,
+    'chatbot_knowledge',
+    () => ({ items: [] }),
+    fetchImpl
+  );
+  if (!Array.isArray(data.items)) data.items = [];
+  return data;
+}
+
+export async function saveKnowledgeStore(env, targetEnv, store, fetchImpl = fetch) {
+  const items = (Array.isArray(store?.items) ? store.items : []).slice(0, 200);
+  return saveBucketJsonStore(env, targetEnv, 'chatbot_knowledge', { items }, fetchImpl);
+}
+
+export async function upsertKnowledgeItem(env, targetEnv, entry, fetchImpl = fetch) {
+  const bucket = resolveEnvBucket(targetEnv);
+  const title = String(entry?.title || entry?.question || '').trim().slice(0, 140);
+  const content = String(entry?.content || entry?.answer || '').trim().slice(0, 2400);
+  if (!title || !content) return { ok: false, error: 'title_and_content_required' };
+  const store = await loadKnowledgeStore(env, bucket, fetchImpl);
+  const nowIso = new Date().toISOString();
+  const id = String(entry?.id || '').trim() || `kn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const idx = store.items.findIndex((x) => String(x.id) === id);
+  const prev = idx === -1 ? null : store.items[idx];
+  const tagsRaw = Array.isArray(entry?.tags)
+    ? entry.tags
+    : String(entry?.tags || '')
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+  const record = {
+    id,
+    title,
+    content,
+    category: String(entry?.category || prev?.category || 'general').trim().slice(0, 48) || 'general',
+    tags: tagsRaw.map((t) => String(t).trim().slice(0, 32)).filter(Boolean).slice(0, 10),
+    enabled: entry?.enabled !== undefined ? Boolean(entry.enabled) : prev?.enabled !== false,
+    source: String(entry?.source || prev?.source || 'kenax').slice(0, 32),
+    syncStatus: String(entry?.syncStatus || prev?.syncStatus || 'local').slice(0, 24),
+    isTest: prev ? Boolean(prev.isTest) : Boolean(entry?.isTest ?? bucket === 'test'),
+    createdAt: prev?.createdAt || entry?.createdAt || nowIso,
+    updatedAt: entry?.updatedAt || nowIso,
+  };
+  if (idx === -1) {
+    store.items.unshift(record);
+  } else {
+    store.items[idx] = record;
+  }
+  await saveKnowledgeStore(env, bucket, store, fetchImpl);
+  return { ok: true, item: record, count: store.items.length };
+}
+
+export async function deleteKnowledgeItem(env, targetEnv, id, fetchImpl = fetch) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return 0;
+  const store = await loadKnowledgeStore(env, targetEnv, fetchImpl);
+  const before = store.items.length;
+  store.items = store.items.filter((x) => String(x.id) !== cleanId);
+  await saveKnowledgeStore(env, targetEnv, store, fetchImpl);
+  return before - store.items.length;
+}
+
+// ============================================================================
 // 7. PURE RULE EVALUATOR (WORKS WITH OR WITHOUT EXTERNAL AI KEY)
 // ============================================================================
 
@@ -1479,6 +1548,7 @@ export function computeChatbotOverviewAnalytics({
       testConversations: test.length,
       testUnanswered,
       testMemories,
+      memoryCount: (Array.isArray(memoryItems) ? memoryItems : []).length,
       testOrderIds: [
         ...new Set([
           ...test.map((c) => c.orderId).filter(Boolean),
@@ -1486,6 +1556,7 @@ export function computeChatbotOverviewAnalytics({
         ]),
       ],
     },
+    memoryCount: (Array.isArray(memoryItems) ? memoryItems : []).length,
     unansweredOpen,
   };
 }

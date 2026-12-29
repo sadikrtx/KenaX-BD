@@ -1780,7 +1780,7 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
     testMethodBn: 'Gemini Models API দিয়ে Key বৈধতা যাচাই (কোনো ক্রেডিট খরচ হয় না)',
     fields: [
       { key: 'apiKey', labelBn: 'Gemini API Key', type: 'password', secret: true, required: true, placeholder: 'AIza...' },
-      { key: 'model', labelBn: 'মডেল (ঐচ্ছিক)', type: 'text', placeholder: 'gemini-2.5-flash' },
+      { key: 'model', labelBn: 'মডেল (ঐচ্ছিক)', type: 'text', placeholder: 'gemini-4-hydrogen' },
     ],
   },
   {

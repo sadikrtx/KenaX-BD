@@ -4,6 +4,7 @@ import {
   Sliders,
   ListChecks,
   Brain,
+  BookOpen,
   HelpCircle,
   ShoppingBag,
   AlertTriangle,
@@ -60,6 +61,7 @@ import { ChatBotSettingsPanel } from './chatbot/ChatBotSettingsPanel';
 import { ChatBotRuleMatrixPanel } from './chatbot/ChatBotRuleMatrixPanel';
 import { ChatBotConversationsPanel } from './chatbot/ChatBotConversationsPanel';
 import { ChatBotMemoryPanel } from './chatbot/ChatBotMemoryPanel';
+import { ChatBotKnowledgePanel } from './chatbot/ChatBotKnowledgePanel';
 import { ChatBotUnansweredPanel } from './chatbot/ChatBotUnansweredPanel';
 import { ChatBotOrdersAnalyticsPanel } from './chatbot/ChatBotOrdersAnalyticsPanel';
 
@@ -88,6 +90,7 @@ type SubTabKey =
   | 'settings'
   | 'rules'
   | 'memory'
+  | 'knowledge'
   | 'unanswered'
   | 'orders';
 
@@ -421,7 +424,11 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       conversations: overview?.testSummary?.testConversations || 0,
       orders: uniqueOrderIds.size,
       unanswered: overview?.testSummary?.testUnanswered || 0,
-      memories: overview?.testSummary?.testMemories || 0,
+      memories:
+        overview?.testSummary?.testMemories ??
+        overview?.testSummary?.memoryCount ??
+        overview?.memoryCount ??
+        0,
     };
   }, [overview, clientTestOrders]);
 
@@ -763,6 +770,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     { key: 'settings', label: 'সেটিংস ও বট', icon: Sliders },
     { key: 'rules', label: 'রুল ও টেস্টার', icon: ListChecks },
     { key: 'memory', label: 'মেমরি', icon: Brain },
+    { key: 'knowledge', label: 'জ্ঞান ভান্ডার', icon: BookOpen },
     {
       key: 'unanswered',
       label: 'উত্তর হয়নি',
@@ -913,6 +921,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                 setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
               }
             />
+          )}
+
+          {activeSubTab === 'knowledge' && (
+            <ChatBotKnowledgePanel activeBrain={activeBrain} />
           )}
 
           {activeSubTab === 'unanswered' && (

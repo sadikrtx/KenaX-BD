@@ -70,6 +70,7 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
   const apiKeyLast4 = String(extra.apiKeyLast4 || '').slice(-4);
   const lastError = String(extra.lastError || '').trim();
   const lastSyncedAt = String(extra.lastSyncedAt || '');
+  const lastAttemptedUrlExtra = String(extra.lastAttemptedUrl || '');
   const healthChecked = Boolean(extra.healthChecked);
   const permissionsChecked = Boolean(extra.permissionsChecked);
 
@@ -78,6 +79,11 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
   const [confirmDisconnect, setConfirmDisconnect] = useState<boolean>(false);
   const [copiedField, setCopiedField] = useState<'store' | 'worker' | null>(null);
   const [inlineNotice, setInlineNotice] = useState<{ ok: boolean; pending?: boolean; text: string } | null>(null);
+  const [diagUrl, setDiagUrl] = useState<string>(lastAttemptedUrlExtra);
+
+  useEffect(() => {
+    if (lastAttemptedUrlExtra) setDiagUrl(lastAttemptedUrlExtra);
+  }, [lastAttemptedUrlExtra]);
 
   useEffect(() => {
     setWidgetIdInput(savedWidgetId);
@@ -106,6 +112,9 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
       if (!silent) setBusyAction('poll');
       try {
         const res = await fetchXadikHandshakeStatus(true);
+        if (res.calledUrl || res.lastAttemptedUrl) {
+          setDiagUrl(String(res.calledUrl || res.lastAttemptedUrl || ''));
+        }
         await onRefreshHub();
         if (res.confirmed || (res.connected === true && res.xadikConfirmed === true)) {
           const msg = t(
@@ -183,6 +192,9 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
     setInlineNotice(null);
     try {
       const res = await connectXadikTwoWay(cleanId);
+      if (res.calledUrl || res.lastAttemptedUrl) {
+        setDiagUrl(String(res.calledUrl || res.lastAttemptedUrl || ''));
+      }
       await onRefreshHub();
       if (res.ok && (res.confirmed || (res.connected === true && res.xadikConfirmed === true))) {
         const msg = t(
@@ -369,11 +381,21 @@ export const XadikManageModal: React.FC<XadikManageModalProps> = ({
               </div>
             )}
 
-            {lastSyncedAt && (
-              <p className="text-[11px] text-slate-400">
-                {t('সর্বশেষ সিঙ্ক:', 'Last synced:')}{' '}
-                {new Date(lastSyncedAt).toLocaleString()}
-              </p>
+            {(lastSyncedAt || diagUrl) && (
+              <div className="space-y-1 text-[11px] text-slate-400">
+                {lastSyncedAt && (
+                  <p>
+                    {t('সর্বশেষ সিঙ্ক:', 'Last synced:')}{' '}
+                    {new Date(lastSyncedAt).toLocaleString()}
+                  </p>
+                )}
+                {diagUrl && (
+                  <p className="font-mono break-all text-[10.5px] text-slate-500 dark:text-slate-400">
+                    {t('কল করা API:', 'Last endpoint:')}{' '}
+                    {diagUrl.split('?')[0]}
+                  </p>
+                )}
+              </div>
             )}
           </div>
 

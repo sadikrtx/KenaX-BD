@@ -77,7 +77,7 @@ async function run() {
         candidates: [{ content: { parts: [{ text: 'Gemini AI reply OK' }] } }],
       });
     }
-    if (u.startsWith('https://xadik-ai.web.app/')) {
+    if (u.startsWith('https://xadik-ai.mbnobab52.workers.dev/')) {
       outboundCalls.push({ url: u, body: parsedBody });
       return makeJsonResponse({
         ok: true,

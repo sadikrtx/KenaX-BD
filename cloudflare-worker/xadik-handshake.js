@@ -20,8 +20,12 @@ import {
 
 export const TEST_STORE_BASE_URL = 'https://gen-lang-client-0077501500.web.app';
 export const TEST_WORKER_BASE_URL = 'https://kenax-bd.sadikrtx3060.workers.dev/test';
-export const DEFAULT_XADIK_API_BASE = 'https://xadik-ai.web.app';
-export const DEFAULT_XADIK_ALLOWED_HOSTS = new Set(['xadik-ai.web.app', 'xadik-bd.web.app']);
+export const DEFAULT_XADIK_API_BASE = 'https://xadik-ai.mbnobab52.workers.dev';
+export const DEFAULT_XADIK_ALLOWED_HOSTS = new Set([
+  'xadik-ai.mbnobab52.workers.dev',
+  'xadik-ai.web.app',
+  'xadik-bd.web.app',
+]);
 export const XADIK_WIDGET_ID_RE = /^[A-Za-z0-9_-]{3,80}$/;
 
 export const XADIK_TEST_STATE_DOC = 'worker_test_xadik_ai_widget';
@@ -128,23 +132,25 @@ export function validateXadikRemoteUrl(rawUrl, env = {}) {
   return { ok: true, url: parsed.toString() };
 }
 
+export function formatSafeUrlForDiag(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return String(rawUrl || '').split('?')[0].slice(0, 180);
+  }
+}
+
 export function resolveXadikEndpoints(env = {}, bucket = 'test') {
   const b = resolveBucket(bucket);
   if (b !== 'test') {
     return { ok: false, error: 'xadik_handshake_test_only' };
   }
-  const baseRaw = String(
-    env.XADIK_API_BASE_URL_TEST || env.XADIK_API_BASE_URL || DEFAULT_XADIK_API_BASE
-  ).replace(/\/+$/, '');
-  const connectRaw = String(
-    env.XADIK_CONNECT_URL_TEST || `${baseRaw}/api/store-connection/connect`
-  ).trim();
-  const statusRaw = String(
-    env.XADIK_STATUS_URL_TEST || `${baseRaw}/api/store-connection/status`
-  ).trim();
-  const disconnectRaw = String(
-    env.XADIK_DISCONNECT_URL_TEST || `${baseRaw}/api/store-connection/disconnect`
-  ).trim();
+  const envBase = String(env.XADIK_API_BASE_URL_TEST || env.XADIK_API_BASE_URL || '').trim();
+  const baseRaw = (envBase || DEFAULT_XADIK_API_BASE).replace(/\/+$/, '');
+  const connectRaw = String(env.XADIK_CONNECT_URL_TEST || '').trim() || `${baseRaw}/api/store-connection/connect`;
+  const statusRaw = String(env.XADIK_STATUS_URL_TEST || '').trim() || `${baseRaw}/api/store-connection/status`;
+  const disconnectRaw = String(env.XADIK_DISCONNECT_URL_TEST || '').trim() || `${baseRaw}/api/store-connection/disconnect`;
 
   const cCheck = validateXadikRemoteUrl(connectRaw, env);
   if (!cCheck.ok) return { ok: false, error: cCheck.error };
@@ -153,11 +159,12 @@ export function resolveXadikEndpoints(env = {}, bucket = 'test') {
   const dCheck = validateXadikRemoteUrl(disconnectRaw, env);
   if (!dCheck.ok) return { ok: false, error: dCheck.error };
 
-  const workerBaseRaw = String(env.KENAX_WORKER_PUBLIC_URL_TEST || TEST_WORKER_BASE_URL).replace(/\/+$/, '');
-  const storeBaseRaw = String(env.KENAX_STORE_BASE_URL_TEST || TEST_STORE_BASE_URL).replace(/\/+$/, '');
+  const workerBaseRaw = String(env.KENAX_WORKER_PUBLIC_URL_TEST || TEST_WORKER_BASE_URL).trim().replace(/\/+$/, '');
+  const storeBaseRaw = String(env.KENAX_STORE_BASE_URL_TEST || TEST_STORE_BASE_URL).trim().replace(/\/+$/, '');
 
   return {
     ok: true,
+    apiBaseUrl: baseRaw,
     storeBaseUrl: storeBaseRaw,
     workerBaseUrl: workerBaseRaw,
     connectUrl: cCheck.url,
@@ -167,6 +174,7 @@ export function resolveXadikEndpoints(env = {}, bucket = 'test') {
     syncSettingsUrl: `${baseRaw}/api/store-connection/sync/settings`,
     syncTemplatesUrl: `${baseRaw}/api/store-connection/sync/templates`,
     syncMemoryUrl: `${baseRaw}/api/store-connection/sync/memory`,
+    syncKnowledgeUrl: `${baseRaw}/api/store-connection/sync/knowledge`,
     syncOrderUrl: `${baseRaw}/api/store-connection/sync/order`,
     healthEndpoint: `${workerBaseRaw}/api/integration/health`,
     permissionsEndpoint: `${workerBaseRaw}/api/integration/permissions`,
@@ -230,6 +238,9 @@ function buildPublicState(raw, bucket) {
     lastSyncedAt: cfg.lastSyncedAt || null,
     lastConnectedAt: cfg.lastConnectedAt || null,
     lastDisconnectedAt: cfg.lastDisconnectedAt || null,
+    lastAttemptedUrl: String(cfg.lastAttemptedUrl || ''),
+    productsSynced: Number.isFinite(Number(cfg.productsSynced)) ? Number(cfg.productsSynced) : undefined,
+    healthScore: cfg.healthScore ? String(cfg.healthScore) : undefined,
     lastError,
     lastErrorCode,
     updatedAt: cfg.updatedAt || null,
@@ -429,6 +440,7 @@ export async function verifyIncomingXadikApiKey(env, targetEnv, providedKey, fet
 }
 
 async function fetchJsonStrict(fetchImpl, url, init, secretToRedact = '') {
+  const calledUrl = formatSafeUrlForDiag(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
@@ -440,10 +452,11 @@ async function fetchJsonStrict(fetchImpl, url, init, secretToRedact = '') {
       return {
         ok: false,
         httpStatus: resp.status,
+        calledUrl,
         code: isHtml ? 'xadik_endpoint_not_json' : 'xadik_invalid_content_type',
         message: isHtml
-          ? 'XADIK handshake endpoint returned HTML instead of JSON (xadik_endpoint_not_json). Deploy a JSON API route (no SPA fallback) returning {connected, botOnline, error} or set XADIK_API_BASE_URL_TEST to that API origin.'
-          : `XADIK endpoint returned non-JSON response (HTTP ${resp.status}).`,
+          ? `XADIK handshake endpoint returned HTML instead of JSON (xadik_endpoint_not_json) from ${calledUrl}. Confirm XADIK_API_BASE_URL_TEST points to the JSON Worker API origin (default: ${DEFAULT_XADIK_API_BASE}).`
+          : `XADIK endpoint returned non-JSON response (HTTP ${resp.status}) from ${calledUrl}.`,
         data: null,
       };
     }
@@ -455,8 +468,9 @@ async function fetchJsonStrict(fetchImpl, url, init, secretToRedact = '') {
       return {
         ok: false,
         httpStatus: resp.status,
+        calledUrl,
         code: 'xadik_invalid_json',
-        message: `XADIK endpoint returned malformed JSON (HTTP ${resp.status}).`,
+        message: `XADIK endpoint returned malformed JSON (HTTP ${resp.status}) from ${calledUrl}.`,
         data: null,
       };
     }
@@ -464,8 +478,9 @@ async function fetchJsonStrict(fetchImpl, url, init, secretToRedact = '') {
       return {
         ok: false,
         httpStatus: resp.status,
+        calledUrl,
         code: 'xadik_invalid_json',
-        message: `XADIK endpoint returned an empty or non-object JSON payload (HTTP ${resp.status}).`,
+        message: `XADIK endpoint returned an empty or non-object JSON payload (HTTP ${resp.status}) from ${calledUrl}.`,
         data: null,
       };
     }
@@ -477,21 +492,23 @@ async function fetchJsonStrict(fetchImpl, url, init, secretToRedact = '') {
       return {
         ok: false,
         httpStatus: resp.status,
+        calledUrl,
         code: (typeof data.error === 'string' && data.error) || `xadik_http_${resp.status}`,
         message: errText,
         data,
       };
     }
-    return { ok: true, httpStatus: resp.status, code: '', message: '', data };
+    return { ok: true, httpStatus: resp.status, calledUrl, code: '', message: '', data };
   } catch (err) {
     const isAbort = err && err.name === 'AbortError';
     return {
       ok: false,
       httpStatus: 0,
+      calledUrl,
       code: isAbort ? 'xadik_timeout' : 'xadik_unreachable',
       message: isAbort
-        ? 'XADIK merchant store-connection endpoint timed out.'
-        : redactSecret((err && err.message) || 'Could not reach XADIK merchant endpoint.', secretToRedact),
+        ? `XADIK merchant store-connection endpoint timed out (${calledUrl}).`
+        : redactSecret((err && err.message) || `Could not reach XADIK merchant endpoint (${calledUrl}).`, secretToRedact),
       data: null,
     };
   } finally {
@@ -568,6 +585,7 @@ export async function performXadikConnectHandshake({
     };
   }
 
+  const current = await readXadikHandshakeState(env, bucket, fetchImpl);
   const endpoints = resolveXadikEndpoints(env, bucket);
   if (!endpoints.ok) {
     return {
@@ -578,6 +596,7 @@ export async function performXadikConnectHandshake({
     };
   }
 
+  const calledUrl = formatSafeUrlForDiag(endpoints.connectUrl);
   const generatedKey = generateXadikStoreApiKey(bucket);
   const storeRes = await storeEncryptedXadikSecret(
     env,
@@ -591,6 +610,7 @@ export async function performXadikConnectHandshake({
       ok: false,
       status: storeRes.status || 503,
       error: storeRes.error,
+      calledUrl,
       message: storeRes.message || 'Could not encrypt and persist generated XADIK store API key.',
     };
   }
@@ -636,6 +656,9 @@ export async function performXadikConnectHandshake({
         healthChecked: false,
         permissionsChecked: false,
         lastCheckedAt: nowIso,
+        lastSyncedAt: current.lastSyncedAt || null,
+        lastConnectedAt: current.lastConnectedAt || null,
+        lastAttemptedUrl: remote.calledUrl || calledUrl,
         lastError: remote.message,
         lastErrorCode: remote.code,
       },
@@ -645,6 +668,7 @@ export async function performXadikConnectHandshake({
       ok: false,
       status: remote.httpStatus >= 400 && remote.httpStatus < 500 ? 400 : 502,
       error: remote.code,
+      calledUrl: remote.calledUrl || calledUrl,
       message: remote.message,
       state: saved.state,
     };
@@ -671,6 +695,9 @@ export async function performXadikConnectHandshake({
         lastCheckedAt: nowIso,
         lastSyncedAt: nowIso,
         lastConnectedAt: nowIso,
+        lastAttemptedUrl: remote.calledUrl || calledUrl,
+        productsSynced: Number.isFinite(Number(remote.data.productsSynced)) ? Number(remote.data.productsSynced) : current.productsSynced,
+        healthScore: remote.data.healthScore ? String(remote.data.healthScore) : current.healthScore,
         lastError: '',
         lastErrorCode: '',
       },
@@ -683,6 +710,7 @@ export async function performXadikConnectHandshake({
       pending: false,
       connected: true,
       botOnline,
+      calledUrl: remote.calledUrl || calledUrl,
       error: null,
       message: 'XADIK AI confirmed the store connection on both sides.',
       state: saved.state,
@@ -705,6 +733,9 @@ export async function performXadikConnectHandshake({
         healthChecked: Boolean(remote.data.healthChecked),
         permissionsChecked: Boolean(remote.data.permissionsChecked),
         lastCheckedAt: nowIso,
+        lastSyncedAt: current.lastSyncedAt || null,
+        lastConnectedAt: current.lastConnectedAt || null,
+        lastAttemptedUrl: remote.calledUrl || calledUrl,
         lastError: '',
         lastErrorCode: '',
       },
@@ -715,6 +746,7 @@ export async function performXadikConnectHandshake({
       status: 202,
       confirmed: false,
       pending: true,
+      calledUrl: remote.calledUrl || calledUrl,
       message: 'Handshake sent. Waiting for XADIK AI to finish health & permissions verification.',
       state: saved.state,
     };
@@ -742,6 +774,9 @@ export async function performXadikConnectHandshake({
       healthChecked: Boolean(remote.data && remote.data.healthChecked),
       permissionsChecked: Boolean(remote.data && remote.data.permissionsChecked),
       lastCheckedAt: nowIso,
+      lastSyncedAt: current.lastSyncedAt || null,
+      lastConnectedAt: current.lastConnectedAt || null,
+      lastAttemptedUrl: remote.calledUrl || calledUrl,
       lastError: rejectMsg,
       lastErrorCode: 'xadik_not_confirmed',
     },
@@ -751,6 +786,7 @@ export async function performXadikConnectHandshake({
     ok: false,
     status: 502,
     error: 'xadik_not_confirmed',
+    calledUrl: remote.calledUrl || calledUrl,
     message: rejectMsg,
     state: saved.state,
   };
@@ -820,6 +856,7 @@ export async function pollXadikRemoteStatus({
   statusUrl.searchParams.set('storeId', current.widgetId);
 
   const nowIso = new Date().toISOString();
+  const calledUrl = formatSafeUrlForDiag(endpoints.statusUrl);
   const remote = await fetchJsonStrict(
     fetchImpl,
     statusUrl.toString(),
@@ -837,6 +874,9 @@ export async function pollXadikRemoteStatus({
         xadikConfirmed: false,
         remoteStatus: 'error',
         lastCheckedAt: nowIso,
+        lastSyncedAt: current.lastSyncedAt || null,
+        lastConnectedAt: current.lastConnectedAt || null,
+        lastAttemptedUrl: remote.calledUrl || calledUrl,
         lastError: remote.message,
         lastErrorCode: remote.code,
       },
@@ -846,6 +886,7 @@ export async function pollXadikRemoteStatus({
       ok: false,
       status: 502,
       error: remote.code,
+      calledUrl: remote.calledUrl || calledUrl,
       message: remote.message,
       state: saved.state,
     };
@@ -1051,6 +1092,7 @@ export async function pushXadikSyncEvent({
     settings: endpoints.syncSettingsUrl,
     templates: endpoints.syncTemplatesUrl,
     memory: endpoints.syncMemoryUrl,
+    knowledge: endpoints.syncKnowledgeUrl,
     order: endpoints.syncOrderUrl,
   };
   const targetUrl = urlMap[String(kind || '').toLowerCase()];

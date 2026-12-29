@@ -141,6 +141,12 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [orders, workerBotOrders, showTestOrders]);
 
+  const reconciledOrderCount = Math.max(analytics.totals.orders, botOrders.length);
+  const reconciledConversionRate =
+    analytics.totals.conversations > 0
+      ? Math.min(100, Math.round((reconciledOrderCount / analytics.totals.conversations) * 100))
+      : analytics.totals.conversionRate;
+
   const maxDailyConv = useMemo(
     () => Math.max(1, ...analytics.daily.map((d) => d.conversations || 0)),
     [analytics.daily]
@@ -186,7 +192,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
           <div className="p-3.5 rounded-xl bg-[#0F766E]/8 border border-[#0F766E]/20">
             <div className="text-[11px] font-semibold text-slate-600">বটের অর্ডার</div>
             <div className="text-xl font-bold text-[#0F766E] mt-1 tabular-nums">
-              {analytics.totals.orders}
+              {reconciledOrderCount}
             </div>
           </div>
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
@@ -194,7 +200,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
               কনভার্সন হার
             </div>
             <div className="text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
-              {analytics.totals.conversionRate}%
+              {reconciledConversionRate}%
             </div>
           </div>
           <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200/80">

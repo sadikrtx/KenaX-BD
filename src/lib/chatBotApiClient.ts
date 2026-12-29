@@ -194,8 +194,10 @@ export interface ChatBotOverviewResponse {
     testConversations: number;
     testUnanswered: number;
     testMemories: number;
+    memoryCount?: number;
     testOrderIds: string[];
   };
+  memoryCount?: number;
   unansweredOpen: number;
 }
 
@@ -1020,4 +1022,83 @@ export async function syncChatBotMemoryFromOrdersApi(
     body: JSON.stringify({ orders, force: Boolean(options?.force) }),
   });
   return parseJsonResponseSafe(res, 'কাস্টমার মেমোরি সিঙ্ক ব্যর্থ');
+}
+
+export interface ChatBotKnowledgeItem {
+  id: string;
+  title: string;
+  content: string;
+  category: string;
+  tags: string[];
+  enabled: boolean;
+  source?: string;
+  syncStatus?: string;
+  isTest?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export async function fetchChatBotKnowledge(params?: {
+  q?: string;
+  category?: string;
+}): Promise<{
+  ok: boolean;
+  items: ChatBotKnowledgeItem[];
+  count: number;
+  totalCount: number;
+  activeProvider?: string;
+  xadikActive?: boolean;
+  xadikConnected?: boolean;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set('q', params.q);
+  if (params?.category && params.category !== 'all') qs.set('category', params.category);
+  const res = await backendFetch(
+    `/api/admin/chatbot/knowledge${qs.toString() ? `?${qs.toString()}` : ''}`,
+    { headers }
+  );
+  return parseJsonResponseSafe(res, 'জ্ঞান ভান্ডার লোড করা যায়নি');
+}
+
+export async function saveChatBotKnowledgeItem(payload: {
+  id?: string;
+  title: string;
+  content: string;
+  category?: string;
+  tags?: string[] | string;
+  enabled?: boolean;
+}): Promise<{
+  ok: boolean;
+  item: ChatBotKnowledgeItem;
+  count: number;
+  xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string; error?: string };
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const isUpdate = Boolean(payload.id);
+  const res = await backendFetch(
+    isUpdate
+      ? `/api/admin/chatbot/knowledge/${encodeURIComponent(String(payload.id))}`
+      : '/api/admin/chatbot/knowledge',
+    {
+      method: isUpdate ? 'PUT' : 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseJsonResponseSafe(res, 'জ্ঞান সংরক্ষণ করা যায়নি');
+}
+
+export async function deleteChatBotKnowledgeItem(id: string): Promise<{
+  ok: boolean;
+  removed: number;
+  id: string;
+  xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string };
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    `/api/admin/chatbot/knowledge/${encodeURIComponent(id)}`,
+    { method: 'DELETE', headers }
+  );
+  return parseJsonResponseSafe(res, 'জ্ঞান মুছে ফেলা যায়নি');
 }

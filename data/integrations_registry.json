@@ -76,7 +76,7 @@
       "lastActivityAt": null,
       "lastActivitySummary": null,
       "publicConfig": {
-        "model": "gemini-2.5-flash"
+        "model": "gemini-4-hydrogen"
       },
       "secretMeta": {
         "apiKey": {

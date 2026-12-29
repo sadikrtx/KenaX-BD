@@ -39,6 +39,7 @@ import {
   backfillCustomerMemoriesOnce,
   computeChatbotOverviewAnalytics,
   deleteCustomerMemory,
+  deleteKnowledgeItem,
   evaluateRulesOnWorker,
   extractBdPhonesFromText,
   findOwnCustomerMemoryByPhone,
@@ -50,6 +51,7 @@ import {
   loadChatbotRulesStore,
   loadChatbotSettingsStore,
   loadConversationsStore,
+  loadKnowledgeStore,
   loadMemoryStore,
   loadQaStore,
   loadRetentionStore,
@@ -73,6 +75,7 @@ import {
   toAsciiDigits,
   updateCustomerMemoryNote,
   upsertCustomerMemory,
+  upsertKnowledgeItem,
   writeActiveEngine,
 } from './chatbot-stores.js';
 
@@ -1184,8 +1187,21 @@ export async function handleAiAndChatRoutes({
         activeProvider: activeEngine.activeProvider,
         activeEngine,
         error: cfg.error,
+        lastError: cfg.lastError || '',
+        lastErrorCode: cfg.lastErrorCode || '',
         xadikConfirmed: cfg.xadikConfirmed,
         remoteStatus: cfg.remoteStatus,
+        apiKeyConfigured: Boolean(cfg.apiKeyConfigured),
+        apiKeyLast4: cfg.apiKeyLast4 || '',
+        healthChecked: Boolean(cfg.healthChecked),
+        permissionsChecked: Boolean(cfg.permissionsChecked),
+        lastCheckedAt: cfg.lastCheckedAt || null,
+        lastSyncedAt: cfg.lastSyncedAt || null,
+        lastConnectedAt: cfg.lastConnectedAt || null,
+        lastDisconnectedAt: cfg.lastDisconnectedAt || null,
+        lastAttemptedUrl: cfg.lastAttemptedUrl || '',
+        productsSynced: cfg.productsSynced,
+        healthScore: cfg.healthScore,
         scriptUrl: 'https://xadik-ai.web.app/widget.js',
         updatedAt: cfg.updatedAt,
       },
@@ -1242,6 +1258,9 @@ export async function handleAiAndChatRoutes({
         lastSyncedAt: cfg.lastSyncedAt,
         lastConnectedAt: cfg.lastConnectedAt,
         lastDisconnectedAt: cfg.lastDisconnectedAt,
+        lastAttemptedUrl: cfg.lastAttemptedUrl || '',
+        productsSynced: cfg.productsSynced,
+        healthScore: cfg.healthScore,
         lastError: cfg.lastError,
         lastErrorCode: cfg.lastErrorCode,
       },
@@ -1262,6 +1281,7 @@ export async function handleAiAndChatRoutes({
           pending: Boolean(polled.pending),
           remoteDisconnected: Boolean(polled.remoteDisconnected),
           error: polled.error || undefined,
+          calledUrl: polled.calledUrl || polled.state?.lastAttemptedUrl || undefined,
           message: polled.message || undefined,
           ...formatXadikResponse(polled.state),
         },
@@ -1323,6 +1343,7 @@ export async function handleAiAndChatRoutes({
           confirmed: Boolean(hs.confirmed),
           pending: Boolean(hs.pending),
           error: hs.error || undefined,
+          calledUrl: hs.calledUrl || hs.state?.lastAttemptedUrl || undefined,
           message: hs.message,
           ...formatXadikResponse(hs.state),
         },
@@ -1457,6 +1478,7 @@ export async function handleAiAndChatRoutes({
           ruleStatsDetailed: computed.ruleStatsDetailed,
           analytics: computed.analytics,
           testSummary: computed.testSummary,
+          memoryCount: computed.memoryCount,
           unansweredOpen: computed.unansweredOpen,
         },
         200,
@@ -1746,6 +1768,133 @@ export async function handleAiAndChatRoutes({
         });
       }
       return jsonResponse({ ok: true, removed, phone: normalizedPhone, xadikSync }, 200, request, env);
+    }
+
+    // Per-store Knowledge Base (জ্ঞান ভান্ডার) CRUD — syncs to XADIK ONLY when XADIK is active & connected.
+    if (pathname === '/api/admin/chatbot/knowledge' && request.method === 'GET') {
+      const [knStore, activeEngine, routeInfo] = await Promise.all([
+        loadKnowledgeStore(env, bucket, fetchImpl),
+        readActiveEngine(env, bucket, fetchImpl),
+        shouldRouteToXadik(env, bucket, fetchImpl),
+      ]);
+      const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+      const cat = String(url.searchParams.get('category') || '').trim().toLowerCase();
+      const items = (knStore.items || []).filter((item) => {
+        if (cat && cat !== 'all' && String(item.category || '').toLowerCase() !== cat) return false;
+        if (q) {
+          const hay = [item.title, item.content, item.category, ...(item.tags || [])].filter(Boolean).join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      return jsonResponse(
+        {
+          ok: true,
+          env: bucket,
+          items,
+          count: items.length,
+          totalCount: (knStore.items || []).length,
+          activeProvider: activeEngine.activeProvider,
+          xadikActive: Boolean(routeInfo.route),
+          xadikConnected: Boolean(routeInfo.xadik?.connected && routeInfo.xadik?.widgetId),
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    if (pathname === '/api/admin/chatbot/knowledge' && request.method === 'POST') {
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      const res = await upsertKnowledgeItem(
+        env,
+        bucket,
+        {
+          ...body,
+          source: body.source || 'kenax',
+          syncStatus: routeInfo.route ? 'synced' : 'local',
+          isTest: bucket === 'test',
+        },
+        fetchImpl
+      );
+      if (!res.ok) {
+        return jsonResponse(
+          { ok: false, error: res.error, message: 'শিরোনাম এবং বিস্তারিত তথ্য উভয়ই দিতে হবে।' },
+          400,
+          request,
+          env
+        );
+      }
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'knowledge',
+          payload: { items: [res.item] },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse({ ok: true, item: res.item, count: res.count, xadikSync }, 200, request, env);
+    }
+
+    const knowledgeItemMatch = pathname.match(/^\/api\/admin\/chatbot\/knowledge\/([^/]+)$/);
+    if (knowledgeItemMatch && (request.method === 'PUT' || request.method === 'PATCH')) {
+      const itemId = decodeURIComponent(knowledgeItemMatch[1]);
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      const res = await upsertKnowledgeItem(
+        env,
+        bucket,
+        {
+          ...body,
+          id: itemId,
+          syncStatus: routeInfo.route ? 'synced' : 'local',
+        },
+        fetchImpl
+      );
+      if (!res.ok) {
+        return jsonResponse(
+          { ok: false, error: res.error, message: 'শিরোনাম এবং বিস্তারিত তথ্য উভয়ই দিতে হবে।' },
+          400,
+          request,
+          env
+        );
+      }
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'knowledge',
+          payload: { items: [res.item] },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse({ ok: true, item: res.item, count: res.count, xadikSync }, 200, request, env);
+    }
+
+    if (knowledgeItemMatch && request.method === 'DELETE') {
+      const itemId = decodeURIComponent(knowledgeItemMatch[1]);
+      const removed = await deleteKnowledgeItem(env, bucket, itemId, fetchImpl);
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route && removed > 0) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'knowledge',
+          payload: { action: 'delete', deleted: true, id: itemId },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse({ ok: true, removed, id: itemId, xadikSync }, 200, request, env);
     }
 
     if (pathname === '/api/admin/chatbot/unanswered' && request.method === 'GET') {
@@ -2855,13 +3004,20 @@ export async function handleAiAndChatRoutes({
       memoryPromptSection += `\nLive Shop Memory (authoritative):\n- Inside Dhaka delivery: ৳${Number(shopMemory.insideDhakaFee ?? settings.deliveryInsideDhaka ?? 60)}\n- Outside Dhaka delivery: ৳${Number(shopMemory.outsideDhakaFee ?? settings.deliveryOutsideDhaka ?? 120)}\n- Free delivery threshold: ${shopMemory.freeDeliveryThreshold ? `৳${Number(shopMemory.freeDeliveryThreshold)}` : 'Disabled'}\n- COD: Available\n- Return policy: ${shopMemory.returnPolicy || 'ডেলিভারির সময় যাচাই করে সহজ রিটার্ন/এক্সচেঞ্জ সুবিধা'}`;
     }
 
+    const [knowledgeStore] = await Promise.all([loadKnowledgeStore(env, bucket, fetchImpl)]);
+    const activeKnowledgeItems = (knowledgeStore.items || []).filter((k) => k && k.enabled !== false);
+    const structuredKnowledgeText = activeKnowledgeItems
+      .slice(0, 40)
+      .map((k) => `[${k.category || 'general'}] ${k.title}: ${k.content}`)
+      .join('\n');
+
     const ruleHit = isOtherCustomerProbe ? { matched: false } : evaluateRulesOnWorker(question, mergedRules, productsList);
 
     const merged = {
       ...body,
       model: settings.model || body.model || (activeEngine.activeProvider === provider ? activeEngine.activeModel : spec.defaultModel),
       systemPrompt: settings.systemPrompt || body.systemPrompt,
-      knowledgeBase: `${String(settings.knowledgeBase || body.knowledgeBase || '')}\n${memoryPromptSection}`.trim(),
+      knowledgeBase: `${String(settings.knowledgeBase || body.knowledgeBase || '')}\n${structuredKnowledgeText ? `\nStore Knowledge Base (authoritative):\n${structuredKnowledgeText}` : ''}\n${memoryPromptSection}`.trim(),
       temperature: settings.temperature ?? body.temperature,
       maxTokens: settings.maxTokens ?? body.maxTokens,
       baseUrl: settings.customApiEndpoint || body.baseUrl || body.customApiEndpoint,

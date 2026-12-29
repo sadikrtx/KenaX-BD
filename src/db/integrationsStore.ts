@@ -1295,7 +1295,7 @@ export class IntegrationsStore {
         lastTestMessageBn: 'সংযুক্ত (Server Environment GEMINI_API_KEY)',
         lastActivityAt: null,
         lastActivitySummary: null,
-        publicConfig: { model: 'gemini-2.5-flash' },
+        publicConfig: { model: 'gemini-4-hydrogen' },
         secretMeta: meta,
         updatedAt: now,
       };

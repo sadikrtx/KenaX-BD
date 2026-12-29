@@ -177,15 +177,39 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [integrations, setIntegrations] = useState<IntegrationPublicState[]>([]);
   const [manualCouriers, setManualCouriers] = useState<ManualCourierEntry[]>([]);
   const [museWorkerSnippet, setMuseWorkerSnippet] = useState<string>('');
-  const [musePermissionsActive, setMusePermissionsActive] = useState<boolean>(false);
   const [xadikWidgetState, setXadikWidgetState] = useState<{
     checked: boolean;
     enabled: boolean;
+    connected: boolean;
+    botOnline: boolean;
     widgetId: string;
     xadikConfirmed: boolean;
     remoteStatus: string;
-  }>({ checked: false, enabled: false, widgetId: '', xadikConfirmed: false, remoteStatus: 'not_connected' });
+    apiKeyConfigured: boolean;
+    apiKeyLast4: string;
+    healthChecked: boolean;
+    permissionsChecked: boolean;
+    lastSyncedAt: string | null;
+    lastAttemptedUrl: string;
+    lastError: string;
+  }>({
+    checked: false,
+    enabled: false,
+    connected: false,
+    botOnline: false,
+    widgetId: '',
+    xadikConfirmed: false,
+    remoteStatus: 'not_connected',
+    apiKeyConfigured: false,
+    apiKeyLast4: '',
+    healthChecked: false,
+    permissionsChecked: false,
+    lastSyncedAt: null,
+    lastAttemptedUrl: '',
+    lastError: '',
+  });
   const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>({});
+  const [aiKeysLoaded, setAiKeysLoaded] = useState<boolean>(false);
   const [workerMetaStatus, setWorkerMetaStatus] = useState<{
     checked: boolean;
     configured: boolean;
@@ -237,21 +261,33 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const loadHub = useCallback(async () => {
     try {
       setLoadError(null);
-      const [data, musePermSnap, museMetaSnap, metaStatusRes, xadikPub, aiKeys] = await Promise.all([
+      const [data, metaStatusRes, xadikPub, aiKeys] = await Promise.all([
         resolveCanonicalIntegrationsHub(),
-        getDoc(doc(db, 'settings', 'musePermissions')).catch(() => null),
-        getDoc(doc(db, 'settings', 'musePermissionMeta')).catch(() => null),
         fetch(buildBackendApiUrl('/api/meta/status'), { cache: 'no-store' }).catch(() => null),
-        fetchStorefrontXadikWidgetConfig().catch(() => ({ ok: false, enabled: false, widgetId: '', xadikConfirmed: false, remoteStatus: 'error' })),
-        fetchAiAssistantKeyStatus().catch(() => ({})),
+        fetchStorefrontXadikWidgetConfig().catch(() => null),
+        fetchAiAssistantKeyStatus()
+          .then((res) => ({ ok: true as const, data: res || {} }))
+          .catch(() => ({ ok: false as const, data: {} })),
       ]);
-      setAiKeyStatuses(aiKeys || {});
+      if (aiKeys.ok) {
+        setAiKeyStatuses(aiKeys.data);
+        setAiKeysLoaded(true);
+      }
       setXadikWidgetState({
-        checked: true,
+        checked: Boolean(xadikPub?.ok),
         enabled: Boolean(xadikPub?.enabled && xadikPub?.widgetId && xadikPub?.xadikConfirmed),
+        connected: Boolean(xadikPub?.connected && xadikPub?.widgetId && xadikPub?.xadikConfirmed),
+        botOnline: Boolean(xadikPub?.botOnline && xadikPub?.xadikConfirmed),
         widgetId: String(xadikPub?.widgetId || '').trim(),
         xadikConfirmed: Boolean(xadikPub?.xadikConfirmed && xadikPub?.widgetId),
         remoteStatus: String(xadikPub?.remoteStatus || (xadikPub?.xadikConfirmed ? 'connected' : 'not_connected')),
+        apiKeyConfigured: Boolean(xadikPub?.apiKeyConfigured),
+        apiKeyLast4: String(xadikPub?.apiKeyLast4 || ''),
+        healthChecked: Boolean(xadikPub?.healthChecked),
+        permissionsChecked: Boolean(xadikPub?.permissionsChecked),
+        lastSyncedAt: xadikPub?.lastSyncedAt || null,
+        lastAttemptedUrl: String(xadikPub?.lastAttemptedUrl || ''),
+        lastError: String(xadikPub?.lastError || (xadikPub?.ok ? '' : xadikPub?.error || '')),
       });
       setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);
@@ -298,15 +334,6 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       } else {
         setWorkerMetaStatus({ checked: true, configured: recentCached && Boolean(cached?.configured), last4: recentCached ? cached?.last4 || '' : '', status: recentCached ? cached?.status || 'partial' : 'not_connected' });
       }
-      const metaData = museMetaSnap?.exists() ? (museMetaSnap.data() as Record<string, any>) : null;
-      const metaStatus = String(metaData?.status || '').toLowerCase();
-      setMusePermissionsActive(
-        Boolean(
-          (musePermSnap?.exists() || museMetaSnap?.exists()) &&
-            metaStatus !== 'disconnected' &&
-            metaStatus !== 'error'
-        )
-      );
     } catch (err: any) {
       setLoadError(err?.message || t('ইন্টিগ্রেশন তালিকা লোড করা যায়নি।', 'Failed to load integrations.'));
     } finally {
@@ -474,68 +501,85 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
-    // Reconcile Muse from settings/musePermissions
+    // Muse AI Chatbot Hub status must reflect real saved API key (never permissions doc alone).
     const museCat = CATALOGUE_BY_ID['muse'];
     const museExisting = byId.get('muse');
-    if (museCat && musePermissionsActive && !museExisting?.disconnected) {
-      if (museExisting) {
-        if (museExisting.status !== 'connected') {
-          byId.set('muse', {
-            ...museExisting,
-            status: 'connected',
-            lastTestOk: true,
-            lastTestMessageBn: museExisting.lastTestMessageBn || 'Muse সংযুক্ত (পারমিশন সক্রিয়)',
-          });
-        }
-      } else {
-        byId.set('muse', {
-          id: museCat.id,
-          name: museCat.name,
-          kind: museCat.kind,
-          kindLabelBn: museCat.kindLabelBn,
-          status: 'connected',
-          disconnected: false,
-          lastTestedAt: null,
-          lastTestOk: true,
-          lastTestMessageBn: 'Muse সংযুক্ত (পারমিশন সক্রিয়)',
-          lastActivityAt: null,
-          lastActivitySummary: null,
-          publicConfig: {},
-          secretMeta: {},
-          permissionsSectionKey: museCat.permissionsSectionKey,
-          gatedSidebarTab: museCat.gatedSidebarTab,
-        });
-      }
+    if (museCat && museExisting && aiKeysLoaded && !aiKeyStatuses?.muse_custom?.configured) {
+      byId.set('muse', {
+        ...museExisting,
+        status: 'not_connected',
+        disconnected: true,
+        lastTestOk: null,
+        lastTestMessageBn: 'Muse AI API key সংরক্ষণ করা হয়নি',
+        secretMeta: {
+          ...(museExisting.secretMeta || {}),
+          apiKey: { configured: false, last4: '' },
+        },
+      });
     }
 
-    // Reconcile XADIK AI honestly: Connected ONLY when XADIK confirms the two-way handshake
+    // Reconcile XADIK AI honestly from the live Worker handshake state so Hub card & modal ALWAYS match 1:1
     const xadikCat = CATALOGUE_BY_ID['xadik_ai'];
     const xadikExisting = byId.get('xadik_ai');
+    const useLiveXadik = xadikWidgetState.checked;
     const savedWidgetId = String(
-      xadikExisting?.extraMetrics?.widgetId ||
+      (useLiveXadik ? xadikWidgetState.widgetId : '') ||
+        xadikExisting?.extraMetrics?.widgetId ||
         xadikExisting?.publicConfig?.widgetId ||
         xadikWidgetState.widgetId ||
         ''
     ).trim();
     const xadikConfirmed = Boolean(
-      (xadikExisting?.extraMetrics?.xadikConfirmed ??
-        xadikExisting?.publicConfig?.xadikConfirmed ??
-        xadikWidgetState.xadikConfirmed) &&
-        savedWidgetId
+      savedWidgetId &&
+        (useLiveXadik
+          ? xadikWidgetState.xadikConfirmed
+          : xadikExisting?.extraMetrics?.xadikConfirmed ?? xadikExisting?.publicConfig?.xadikConfirmed)
     );
     const remoteStatus = String(
-      xadikExisting?.extraMetrics?.remoteStatus ||
-        xadikExisting?.publicConfig?.remoteStatus ||
-        xadikWidgetState.remoteStatus ||
-        (xadikConfirmed ? 'connected' : 'not_connected')
+      useLiveXadik
+        ? xadikWidgetState.remoteStatus
+        : xadikExisting?.extraMetrics?.remoteStatus ||
+            xadikExisting?.publicConfig?.remoteStatus ||
+            (xadikConfirmed ? 'connected' : 'not_connected')
     ).toLowerCase();
     const savedWidgetEnabled = Boolean(
       xadikConfirmed &&
-        (xadikExisting?.extraMetrics?.widgetEnabled ??
-          xadikExisting?.publicConfig?.widgetEnabled ??
-          xadikWidgetState.enabled)
+        (useLiveXadik
+          ? xadikWidgetState.enabled
+          : xadikExisting?.extraMetrics?.widgetEnabled ?? xadikExisting?.publicConfig?.widgetEnabled)
     );
-    const lastError = String(xadikExisting?.extraMetrics?.lastError || '').trim();
+    const botOnline = Boolean(
+      xadikConfirmed &&
+        (useLiveXadik
+          ? xadikWidgetState.botOnline
+          : xadikExisting?.extraMetrics?.botOnline ?? xadikExisting?.publicConfig?.botOnline)
+    );
+    const lastError = String(
+      (useLiveXadik ? xadikWidgetState.lastError : '') || xadikExisting?.extraMetrics?.lastError || ''
+    ).trim();
+    const lastSyncedAt =
+      (useLiveXadik ? xadikWidgetState.lastSyncedAt : null) ||
+      (xadikExisting?.extraMetrics?.lastSyncedAt as string | null | undefined) ||
+      null;
+    const lastAttemptedUrl = String(
+      (useLiveXadik ? xadikWidgetState.lastAttemptedUrl : '') ||
+        xadikExisting?.extraMetrics?.lastAttemptedUrl ||
+        ''
+    );
+    const apiKeyConfigured = useLiveXadik
+      ? xadikWidgetState.apiKeyConfigured
+      : Boolean(xadikExisting?.extraMetrics?.apiKeyConfigured);
+    const apiKeyLast4 = String(
+      (useLiveXadik ? xadikWidgetState.apiKeyLast4 : '') ||
+        xadikExisting?.extraMetrics?.apiKeyLast4 ||
+        ''
+    );
+    const healthChecked = useLiveXadik
+      ? xadikWidgetState.healthChecked
+      : Boolean(xadikExisting?.extraMetrics?.healthChecked);
+    const permissionsChecked = useLiveXadik
+      ? xadikWidgetState.permissionsChecked
+      : Boolean(xadikExisting?.extraMetrics?.permissionsChecked);
     if (xadikCat) {
       const honestStatus: IntegrationPublicState['status'] = xadikConfirmed
         ? 'connected'
@@ -557,6 +601,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         ...(xadikExisting?.publicConfig || {}),
         ...(savedWidgetId ? { widgetId: savedWidgetId } : {}),
         widgetEnabled: savedWidgetEnabled,
+        connected: xadikConfirmed,
+        botOnline,
         xadikConfirmed,
         remoteStatus,
       };
@@ -564,14 +610,23 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         ...(xadikExisting?.extraMetrics || {}),
         ...(savedWidgetId ? { widgetId: savedWidgetId } : {}),
         widgetEnabled: savedWidgetEnabled,
+        connected: xadikConfirmed,
+        botOnline,
         xadikConfirmed,
         remoteStatus,
+        apiKeyConfigured,
+        apiKeyLast4,
+        healthChecked,
+        permissionsChecked,
+        lastError,
+        lastSyncedAt,
+        lastAttemptedUrl,
       };
       if (xadikExisting) {
         byId.set('xadik_ai', {
           ...xadikExisting,
           status: honestStatus,
-          disconnected: !xadikConfirmed,
+          disconnected: !xadikConfirmed && remoteStatus === 'disconnected',
           lastTestOk: xadikConfirmed ? true : remoteStatus === 'error' ? false : null,
           lastTestMessageBn: xadikConfirmed ? msg : lastError || msg,
           publicConfig: mergedPublicConfig,
@@ -584,8 +639,8 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           kind: xadikCat.kind,
           kindLabelBn: xadikCat.kindLabelBn,
           status: honestStatus,
-          disconnected: !xadikConfirmed,
-          lastTestedAt: null,
+          disconnected: !xadikConfirmed && remoteStatus === 'disconnected',
+          lastTestedAt: lastSyncedAt,
           lastTestOk: xadikConfirmed ? true : remoteStatus === 'error' ? false : null,
           lastTestMessageBn: msg,
           lastActivityAt: null,
@@ -599,7 +654,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       }
     }
 
-    // Reconcile AI Assistant saved provider keys (Gemini, OpenAI, Muse/Custom) so Hub matches AI Assistant Setup
+    // Reconcile AI Assistant saved provider keys (Gemini, OpenAI, Muse/Custom) in BOTH directions
     const aiHubMap: Array<{ key: string; hubId: string; defaultModel: string }> = [
       { key: 'gemini', hubId: 'gemini', defaultModel: 'gemini-4-hydrogen' },
       { key: 'openai', hubId: 'openai', defaultModel: 'gpt-5-mini' },
@@ -608,9 +663,25 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     for (const mapping of aiHubMap) {
       const ks: any = aiKeyStatuses?.[mapping.key];
       const cat = CATALOGUE_BY_ID[mapping.hubId];
-      if (!ks?.configured || !cat) continue;
+      if (!cat) continue;
       const existing = byId.get(mapping.hubId);
-      if (existing?.disconnected && !ks.configured) continue;
+      if (aiKeysLoaded && !ks?.configured) {
+        if (existing && existing.status === 'connected') {
+          byId.set(mapping.hubId, {
+            ...existing,
+            status: 'not_connected',
+            disconnected: false,
+            lastTestOk: null,
+            lastTestMessageBn: `${cat.name} API key সংরক্ষণ করা হয়নি`,
+            secretMeta: {
+              ...(existing.secretMeta || {}),
+              apiKey: { configured: false, last4: '' },
+            },
+          });
+        }
+        continue;
+      }
+      if (!ks?.configured) continue;
       const model = String(ks.model || existing?.publicConfig?.model || mapping.defaultModel);
       const last4 = String(ks.maskedKey || '').replace(/[^A-Za-z0-9]/g, '').slice(-4);
       const msg = `${cat.name} সংযুক্ত (${model})`;
@@ -655,7 +726,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     }
 
     return Array.from(byId.values());
-  }, [integrations, settings, orders, musePermissionsActive, workerMetaStatus, xadikWidgetState, aiKeyStatuses]);
+  }, [integrations, settings, orders, workerMetaStatus, xadikWidgetState, aiKeyStatuses, aiKeysLoaded]);
 
   const integrationById = useMemo(() => {
     const map: Record<string, IntegrationPublicState> = {};

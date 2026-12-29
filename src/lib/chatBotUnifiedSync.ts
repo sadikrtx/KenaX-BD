@@ -539,7 +539,7 @@ export function buildUnifiedBotOverviewFallback(params: {
       name: configuredBotName,
       provider: 'gemini_builtin',
       connectionMethod: 'api_key',
-      model: hasAiModel ? 'gemini-2.5-flash' : 'rules-catalog-engine',
+      model: hasAiModel ? 'gemini-4-hydrogen' : 'rules-catalog-engine',
       isConnected: botEnabled,
       hasKey: botEnabled,
       lastTestedAt:

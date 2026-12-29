@@ -28,13 +28,16 @@ import {
   loadBotOrdersStore,
   loadChatbotRulesStore,
   loadChatbotSettingsStore,
+  loadKnowledgeStore,
   loadMemoryStore,
   normalizeBdPhone11,
   readActiveEngine,
   recordBotOrderInStore,
+  deleteKnowledgeItem,
   saveChatbotRulesStore,
   saveChatbotSettingsStore,
   upsertCustomerMemory,
+  upsertKnowledgeItem,
 } from './chatbot-stores.js';
 
 const TEST_PROJECT_ID = 'gen-lang-client-0077501500';
@@ -180,6 +183,7 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
     '/xadik/sync-settings',
     '/xadik/sync-templates',
     '/xadik/sync-memory',
+    '/xadik/sync-knowledge',
     '/xadik/sync-order',
   ]);
   if (xadikPostOnlyRoutes.has(route)) {
@@ -493,6 +497,62 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
         if (saved) {
           syncedCount += 1;
           syncedItems.push(saved);
+        }
+      }
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        synced: true,
+        syncedCount,
+        deletedCount,
+        items: syncedItems,
+      });
+    }
+
+    if (route === '/xadik/sync-knowledge') {
+      if (request.method === 'GET') {
+        const kn = await loadKnowledgeStore(env, 'test', fetchImpl);
+        return jsonResponse(request, 200, {
+          ok: true,
+          environment: 'test',
+          count: kn.items.length,
+          items: kn.items,
+        });
+      }
+      const body = await request.json().catch(() => ({}));
+      const action = String(body.action || '').trim().toLowerCase();
+      if (action === 'delete' || body.deleted === true) {
+        const ids = Array.isArray(body.ids) ? body.ids : body.id ? [body.id] : [];
+        let deletedCount = 0;
+        for (const id of ids) {
+          deletedCount += await deleteKnowledgeItem(env, 'test', id, fetchImpl);
+        }
+        return jsonResponse(request, 200, { ok: true, environment: 'test', synced: true, action: 'delete', deletedCount });
+      }
+      const list = Array.isArray(body.items) ? body.items : Array.isArray(body.entries) ? body.entries : [body];
+      let syncedCount = 0;
+      let deletedCount = 0;
+      const syncedItems = [];
+      for (const entry of list.slice(0, 100)) {
+        if (!entry) continue;
+        if (entry.deleted === true || entry.action === 'delete') {
+          if (entry.id) deletedCount += await deleteKnowledgeItem(env, 'test', entry.id, fetchImpl);
+          continue;
+        }
+        const saved = await upsertKnowledgeItem(
+          env,
+          'test',
+          {
+            ...entry,
+            source: entry.source || 'xadik',
+            syncStatus: 'synced',
+            isTest: true,
+          },
+          fetchImpl
+        );
+        if (saved.ok && saved.item) {
+          syncedCount += 1;
+          syncedItems.push(saved.item);
         }
       }
       return jsonResponse(request, 200, {

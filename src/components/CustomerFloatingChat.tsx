@@ -754,11 +754,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         text: initialWelcomeText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         status: 'read',
-        quickReplies: [
-          { label: '👶 বেবি ও বাচ্চাদের প্রোডাক্ট', text: 'বাচ্চাদের জন্য কী কী প্রোডাক্ট আছে দেখান' },
-          { label: '🔥 সকল পণ্যসমূহ দেখুন', text: 'আপনাদের স্টোরে কী কী প্রোডাক্ট আছে দেখান' },
-          { label: '💳 পেমেন্ট ও ক্যাশ অন ডেলিভারি', text: 'পেমেন্ট কীভাবে করা যায়?' },
-        ],
       },
     ];
   });

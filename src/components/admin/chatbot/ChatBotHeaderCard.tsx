@@ -117,7 +117,7 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
                   </strong>
                 </span>
               )}
-              <span>প্রস্তুত ইঞ্জিন: {connectedCount}/৭</span>
+              <span>প্রস্তুত মোড: {connectedCount}/৮</span>
               <span>
                 {isOff
                   ? 'স্টোরফ্রন্ট চ্যাট বাবল লুকানো এবং AI উত্তর বন্ধ আছে'

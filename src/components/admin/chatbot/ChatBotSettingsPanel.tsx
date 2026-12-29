@@ -126,6 +126,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
 
   // Merge exact 8-engine list with live backend status + key statuses
   const allEightEngines: AiBrainConfig[] = useMemo(() => {
+    const hasServerActive = brains.some((b) => b.isActive);
     return AI_ENGINE_LIST.map((spec) => {
       const found = brains.find(
         (b) =>
@@ -137,9 +138,9 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
         aiKeyStatuses[spec.frontendKey] ||
         aiKeyStatuses[spec.brainId];
 
-      const isActive = Boolean(
-        found?.isActive || draft.aiBotActiveBrainId === spec.brainId
-      );
+      const isActive = hasServerActive
+        ? Boolean(found?.isActive)
+        : draft.aiBotActiveBrainId === spec.brainId;
 
       if (spec.isOff) {
         return {
@@ -244,6 +245,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   >({});
   const [activeInstructionTab, setActiveInstructionTab] =
     useState<InstructionTabKey>('greeting');
+  const [previewTemplateOpen, setPreviewTemplateOpen] = useState(false);
 
   useEffect(() => {
     if (!allEightEngines.some((e) => e.id === selectedBrainId) && activeEngine?.id) {
@@ -878,24 +880,34 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                   <FileText className="w-4 h-4 text-[#0F766E]" />
                   <span>বটের নির্দেশনা টেমপ্লেট (ট্যাব দিলে লেখা যায়)</span>
                 </div>
-                {isTabCustomised && (
+                <div className="flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={() =>
-                      updateSelectedProfile({
-                        templateTabs: {
-                          ...(selectedProfile.templateTabs || {}),
-                          [activeInstructionTab]:
-                            DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab],
-                        },
-                      })
-                    }
-                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    onClick={() => setPreviewTemplateOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0F766E] cursor-pointer"
                   >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>ডিফল্ট ফিরিয়ে আনুন</span>
+                    {previewTemplateOpen ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{previewTemplateOpen ? 'প্রিভিউ লুকান' : 'প্রিভিউ'}</span>
                   </button>
-                )}
+                  {isTabCustomised && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedProfile({
+                          templateTabs: {
+                            ...(selectedProfile.templateTabs || {}),
+                            [activeInstructionTab]:
+                              DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab],
+                          },
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>ডিফল্ট ফিরিয়ে আনুন</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -949,6 +961,22 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 placeholder="যেমন: ক্রেতাকে ধন্যবাদ দিয়ে সহজ ভাষায় উত্তর দিন..."
                 className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-white leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
               />
+              {previewTemplateOpen && (
+                <div className="rounded-lg bg-[#FFF9EC] border border-[#F2A007]/40 p-3 space-y-1">
+                  <div className="text-[11px] font-bold text-amber-900">
+                    ক্রেতার কাছে যেভাবে দেখাবে (প্রিভিউ)
+                  </div>
+                  <p className="text-xs text-slate-800 whitespace-pre-line leading-relaxed">
+                    {currentTabText
+                      .replace(/\{botName\}/g, selectedProfile.botNameOverride || draft.aiBotName || 'KenaX AI')
+                      .replace(/\{shopName\}/g, siteSettings.siteName || 'KenaX BD')
+                      .trim() || 'কোনো লেখা নেই'}
+                  </p>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500">
+                পরিবর্তন সংরক্ষণ করতে নিচের &ldquo;সব সেটিংস সংরক্ষণ করুন&rdquo; বাটনে ক্লিক করুন।
+              </p>
             </div>
 
             <div>

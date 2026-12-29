@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   SiWhatsapp,
   SiTelegram,
@@ -105,9 +105,14 @@ export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
 }) => {
   const key = String(id || '').trim().toLowerCase();
   const sz = SIZE_CLASSES[resolveLogoSizeKey(size)];
-
   const officialImg = OFFICIAL_IMAGE_LOGOS[key];
-  if (officialImg) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [officialImg?.src]);
+
+  if (officialImg && !imgError) {
     const boxCls =
       uniform || !officialImg.wide
         ? `${sz.box} ${officialImg.paddingClass || 'p-1.5'}`
@@ -122,10 +127,52 @@ export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
           alt={name || ''}
           decoding="async"
           draggable={false}
+          onError={() => setImgError(true)}
           className="max-w-full max-h-full w-auto h-auto object-contain select-none pointer-events-none"
         />
       </div>
     );
+  }
+
+  if (officialImg && imgError) {
+    if (key === 'claude' || key === 'anthropic') {
+      return (
+        <div
+          className={`${sz.box} bg-[#FAF4EE] border border-[#EED9C8] flex items-center justify-center shrink-0 shadow-2xs ${className}`}
+          aria-hidden="true"
+        >
+          <svg viewBox="0 0 24 24" className={sz.icon} fill="none">
+            <path
+              d="M12 3L13.9 9.1L20 7.2L15.4 11.8L20.5 15.6L14.2 15L14.6 21.2L11.2 15.8L6.2 19.6L8.4 13.7L2.5 11.5L8.9 10.2L8.1 3.9L11.6 9.1L12 3Z"
+              fill="#D97757"
+            />
+          </svg>
+        </div>
+      );
+    }
+    if (key === 'xadik_ai') {
+      return (
+        <div
+          className={`${sz.box} bg-[#0F766E] text-white border border-[#0F766E] flex items-center justify-center shrink-0 shadow-2xs ${className}`}
+          aria-hidden="true"
+        >
+          <svg viewBox="0 0 24 24" className={sz.icon} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 5l14 14M19 5L5 19" />
+            <circle cx="12" cy="12" r="2.2" fill="#F2A007" stroke="none" />
+          </svg>
+        </div>
+      );
+    }
+    if (key === 'muse') {
+      return (
+        <div
+          className={`${sz.box} bg-violet-600/10 border border-violet-200/70 flex items-center justify-center shrink-0 shadow-2xs ${className}`}
+          aria-hidden="true"
+        >
+          <Sparkles className={sz.icon} color="#7C3AED" />
+        </div>
+      );
+    }
   }
 
   const wrap = (bgClass: string, children: React.ReactNode) => (

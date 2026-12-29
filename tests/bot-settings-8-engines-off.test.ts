@@ -75,7 +75,7 @@ async function run() {
         choices: [{ message: { content: 'OpenAI OK' } }],
       });
     }
-    if (u.startsWith('https://xadik-ai.web.app/')) {
+    if (u.startsWith('https://xadik-ai.mbnobab52.workers.dev/')) {
       xadikCalls.push({ url: u, body: parsedBody });
       return makeJsonResponse({
         ok: true,

@@ -950,6 +950,10 @@ export interface XadikHandshakeResponse extends ConnectorActionResponse {
   lastSyncedAt?: string | null;
   lastConnectedAt?: string | null;
   lastDisconnectedAt?: string | null;
+  lastAttemptedUrl?: string;
+  calledUrl?: string;
+  productsSynced?: number;
+  healthScore?: string;
   lastError?: string;
   lastErrorCode?: string;
 }
@@ -1050,9 +1054,22 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
     activeModel: string;
   };
   error?: string | null;
+  lastError?: string;
+  lastErrorCode?: string;
   widgetId: string;
   xadikConfirmed?: boolean;
   remoteStatus?: string;
+  apiKeyConfigured?: boolean;
+  apiKeyLast4?: string;
+  healthChecked?: boolean;
+  permissionsChecked?: boolean;
+  lastCheckedAt?: string | null;
+  lastSyncedAt?: string | null;
+  lastConnectedAt?: string | null;
+  lastDisconnectedAt?: string | null;
+  lastAttemptedUrl?: string;
+  productsSynced?: number;
+  healthScore?: string;
 }> {
   const res = await fetch(buildBackendApiUrl('/api/storefront/xadik-widget'), {
     method: 'GET',
@@ -1083,9 +1100,22 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
     activeProvider: typeof data?.activeProvider === 'string' ? data.activeProvider : undefined,
     activeEngine: data?.activeEngine && typeof data.activeEngine === 'object' ? data.activeEngine : undefined,
     error: typeof data?.error === 'string' ? data.error : null,
+    lastError: typeof data?.lastError === 'string' ? data.lastError : '',
+    lastErrorCode: typeof data?.lastErrorCode === 'string' ? data.lastErrorCode : '',
     widgetId: typeof data?.widgetId === 'string' ? data.widgetId : '',
     xadikConfirmed: Boolean(data?.xadikConfirmed),
     remoteStatus: typeof data?.remoteStatus === 'string' ? data.remoteStatus : undefined,
+    apiKeyConfigured: Boolean(data?.apiKeyConfigured),
+    apiKeyLast4: typeof data?.apiKeyLast4 === 'string' ? data.apiKeyLast4 : '',
+    healthChecked: Boolean(data?.healthChecked),
+    permissionsChecked: Boolean(data?.permissionsChecked),
+    lastCheckedAt: typeof data?.lastCheckedAt === 'string' ? data.lastCheckedAt : null,
+    lastSyncedAt: typeof data?.lastSyncedAt === 'string' ? data.lastSyncedAt : null,
+    lastConnectedAt: typeof data?.lastConnectedAt === 'string' ? data.lastConnectedAt : null,
+    lastDisconnectedAt: typeof data?.lastDisconnectedAt === 'string' ? data.lastDisconnectedAt : null,
+    lastAttemptedUrl: typeof data?.lastAttemptedUrl === 'string' ? data.lastAttemptedUrl : '',
+    productsSynced: Number.isFinite(Number(data?.productsSynced)) ? Number(data.productsSynced) : undefined,
+    healthScore: typeof data?.healthScore === 'string' ? data.healthScore : undefined,
   };
 }
 

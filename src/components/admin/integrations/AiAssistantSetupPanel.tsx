@@ -30,6 +30,7 @@ import type {
   TelegramStaffAlertsConfig,
 } from '../../../types/index.ts';
 import {
+  AI_BRAINS_UPDATED_EVENT,
   activateAiEngineApi,
   fetchActiveAiEngineApi,
   fetchAiAssistantKeyStatus,
@@ -45,6 +46,7 @@ import { connectIntegration, fetchStorefrontXadikWidgetConfig } from '../../../l
 import { runClientIntegrationTest } from '../../../lib/integrationHealthTester.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 import { getEngineMeta } from '../../../lib/aiEngineRegistry.ts';
+import { INTEGRATIONS_UPDATED_EVENT } from '../../../lib/integrationsApiClient.ts';
 
 type AiProviderKey = AiAssistantProviderKey;
 type BubbleIconKey = ChatWidgetAppearanceConfig['bubbleIcon'];
@@ -305,42 +307,49 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
     setHandoff(resolveDefaultHandoffSettings(settings));
   }, [settings.chatHandoffSettings]);
 
-  useEffect(() => {
-    fetchAiAssistantKeyStatus().then((map) => setKeyStatusMap(map));
-  }, []);
-
   const [activeEngine, setActiveEngine] = useState<ActiveEngineInfo | null>(null);
   const [xadikConnected, setXadikConnected] = useState<boolean>(false);
   const [xadikBotOnline, setXadikBotOnline] = useState<boolean>(false);
   const [xadikWidgetId, setXadikWidgetId] = useState<string>('');
   const [activatingEngine, setActivatingEngine] = useState<boolean>(false);
 
-  useEffect(() => {
-    let alive = true;
+  const refreshLiveAiState = React.useCallback(() => {
+    void fetchAiAssistantKeyStatus()
+      .then((map) => setKeyStatusMap(map || {}))
+      .catch(() => {});
     void fetchActiveAiEngineApi()
       .then((res) => {
-        if (!alive) return;
         if (res?.activeEngine) setActiveEngine(res.activeEngine);
       })
       .catch(() => {});
     void fetchStorefrontXadikWidgetConfig()
       .then((res) => {
-        if (!alive) return;
         setXadikConnected(Boolean(res?.connected && res?.widgetId));
         setXadikBotOnline(Boolean(res?.botOnline));
         setXadikWidgetId(String(res?.widgetId || ''));
         if (res?.activeEngine) setActiveEngine((prev) => prev || (res.activeEngine as ActiveEngineInfo));
       })
       .catch(() => {});
-    return () => {
-      alive = false;
-    };
   }, []);
+
+  useEffect(() => {
+    refreshLiveAiState();
+    const onSync = () => refreshLiveAiState();
+    window.addEventListener(AI_BRAINS_UPDATED_EVENT, onSync);
+    window.addEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
+    return () => {
+      window.removeEventListener(AI_BRAINS_UPDATED_EVENT, onSync);
+      window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
+    };
+  }, [refreshLiveAiState]);
 
   const currentProviderMeta =
     PROVIDER_META_MAP[assistant.provider] || PROVIDER_META_MAP.kenax_default;
   const currentEngineMeta = getEngineMeta(assistant.provider);
-  const currentKeyStatus = keyStatusMap[assistant.provider];
+  const currentKeyStatus =
+    keyStatusMap[assistant.provider] ||
+    keyStatusMap[currentEngineMeta.key] ||
+    keyStatusMap[currentEngineMeta.frontendKey];
   const PreviewIcon =
     BUBBLE_ICONS.find((i) => i.id === appearance.bubbleIcon)?.Icon || MessageCircle;
   const isCustomProvider = assistant.provider === 'muse_custom';
@@ -598,8 +607,19 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
                 AI Sales Assistant (RAG + Auto Reply)
               </h2>
               <p className="text-[12px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                {assistant.enabled ? 'Enabled' : 'Paused'} · Engine: {currentProviderMeta.shortLabel}
-                {assistant.model ? ` (${assistant.model})` : ''}
+                {activeEngine ? (
+                  <>
+                    Active: <span className="font-semibold text-[#0F766E]">{activeEngine.activeShortLabel}</span>
+                    {activeEngine.activeModel && activeEngine.activeProvider !== 'off' ? ` (${activeEngine.activeModel})` : ''}
+                    {' · '}Editing: {currentProviderMeta.shortLabel}
+                    {assistant.model && assistant.provider !== 'off' ? ` (${assistant.model})` : ''}
+                  </>
+                ) : (
+                  <>
+                    Editing: {currentProviderMeta.shortLabel}
+                    {assistant.model && assistant.provider !== 'off' ? ` (${assistant.model})` : ''}
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -610,24 +630,36 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border ${
                 assistant.provider === 'off'
                   ? 'bg-slate-100 border-slate-200 text-slate-700'
-                  : assistant.provider === 'kenax_default' || currentKeyStatus?.configured
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                  : isXadikProvider
+                    ? xadikConnected
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                    : assistant.provider === 'kenax_default' || currentKeyStatus?.configured
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
               }`}
             >
-              {assistant.provider === 'kenax_default' || currentKeyStatus?.configured ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5" />
-              )}
+              {isXadikProvider
+                ? xadikConnected
+                  ? <CheckCircle2 className="w-3.5 h-3.5" />
+                  : <AlertTriangle className="w-3.5 h-3.5" />
+                : assistant.provider === 'kenax_default' || currentKeyStatus?.configured
+                  ? <CheckCircle2 className="w-3.5 h-3.5" />
+                  : <AlertTriangle className="w-3.5 h-3.5" />}
               <span>
                 {assistant.provider === 'off'
                   ? 'চ্যাটবট বন্ধ (OFF)'
-                  : assistant.provider === 'kenax_default'
-                    ? 'KenaX Engine Active'
-                    : currentKeyStatus?.configured
-                      ? 'Key Saved'
-                      : 'API Key Required'}
+                  : isXadikProvider
+                    ? xadikConnected
+                      ? 'Connected'
+                      : 'Not Connected'
+                    : assistant.provider === 'kenax_default'
+                      ? isCurrentEngineActive
+                        ? 'Active (Built-in)'
+                        : 'Built-in Ready'
+                      : currentKeyStatus?.configured
+                        ? 'Key Saved'
+                        : 'API Key Required'}
               </span>
             </span>
 
