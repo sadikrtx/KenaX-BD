@@ -2833,7 +2833,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <p className="font-extrabold text-white text-[11px] truncate">{botName}</p>
+                  <p data-no-translate="true" className="font-extrabold text-white text-[11px] truncate">{botName}</p>
                   <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
                 </div>
                 <p className="text-slate-300 text-[10px] mt-0.5 leading-snug">
@@ -2896,7 +2896,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   </div>
 
                   <div className="min-w-0 flex flex-col justify-center">
-                    <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate leading-tight">
+                    <h3 data-no-translate="true" className="font-extrabold text-sm text-slate-900 dark:text-white truncate leading-tight">
                       {widgetHeaderTitle}
                     </h3>
                     <p
@@ -2904,7 +2904,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       style={{ color: isXadikActive ? '#0F766E' : widgetBubbleColor }}
                     >
                       <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={12} />
-                      <span>
+                      <span data-no-translate="true">
                         {isXadikActive
                           ? selectedLanguage === 'en'
                             ? `${resolvedXadikBotName} • Online Support`
@@ -3010,7 +3010,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               </div>
 
               {/* Chat Messages Body */}
-              <div ref={aiScrollRef} className="flex-1 p-3 overflow-y-auto space-y-3 bg-[#F8FAFC] dark:bg-slate-950 flex flex-col">
+              <div
+                ref={aiScrollRef}
+                data-no-translate="true"
+                data-chat-content="true"
+                className="flex-1 p-3 overflow-y-auto space-y-3 bg-[#F8FAFC] dark:bg-slate-950 flex flex-col"
+              >
                 {/* Animated Brand Logo Header */}
                 <div className="flex flex-col items-center justify-center pt-2 pb-1">
                   <div
@@ -3041,9 +3046,11 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       }`}
                     >
                       {msg.sender === 'customer' ? (
-                        <p className="whitespace-pre-line text-xs font-medium">{msg.text}</p>
+                        <p data-no-translate="true" data-message-text="true" className="whitespace-pre-line text-xs font-medium">{msg.text}</p>
                       ) : (
-                        renderFormattedMessage(msg.text)
+                        <div data-no-translate="true" data-message-text="true">
+                          {renderFormattedMessage(msg.text)}
+                        </div>
                       )}
 
                       {/* 1. SUGGESTED PRODUCT CARDS (STYLISH, MODERN & COMPACT) */}

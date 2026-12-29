@@ -59,20 +59,35 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
   );
   const testFailed = Boolean(!isOff && activeBrain && activeBrain.lastTestOk === false);
 
+  const xadikSnap = isXadik ? readXadikHandshakeSnapshot() : null;
+  const xadikLogo =
+    isXadik && xadikSnap?.botLogoUrl && /^https:\/\//i.test(xadikSnap.botLogoUrl)
+      ? xadikSnap.botLogoUrl
+      : '';
+  const displayTitle = isXadik
+    ? xadikSnap?.botName || activeBrain?.name || engineMeta.labelBn
+    : activeBrain?.name || engineMeta.labelBn;
+
   return (
     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-4 sm:p-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5 min-w-0">
           <div className="shrink-0 mt-0.5">
-            <IntegrationLogo id={engineMeta.logoId} name={engineMeta.label} size={44} />
+            {xadikLogo ? (
+              <img
+                src={xadikLogo}
+                alt={displayTitle}
+                className="w-11 h-11 rounded-xl object-cover border border-[#E5EAF1] dark:border-slate-700"
+              />
+            ) : (
+              <IntegrationLogo id={engineMeta.logoId} name={displayTitle} size={44} />
+            )}
           </div>
 
           <div className="min-w-0 space-y-1.5">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-[18px] font-bold text-[#0F172A] dark:text-white tracking-tight">
-                {isXadik
-                  ? readXadikHandshakeSnapshot()?.botName || activeBrain?.name || engineMeta.labelBn
-                  : activeBrain?.name || engineMeta.labelBn}
+              <h1 data-no-translate="true" className="text-[18px] font-bold text-[#0F172A] dark:text-white tracking-tight">
+                {displayTitle}
               </h1>
 
               {isOff ? (

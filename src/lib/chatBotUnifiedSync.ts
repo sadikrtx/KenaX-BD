@@ -158,6 +158,7 @@ export function recordStorefrontChatExchange(params: {
     };
     nextMessages.push(botItem);
   }
+  const dedupedMessages = dedupeConversationMessages(nextMessages);
 
   const humanRequested = Boolean(
     params.humanRequested ||
@@ -176,7 +177,7 @@ export function recordStorefrontChatExchange(params: {
     botName: existing?.botName || params.botName || 'KenaX AI Assistant',
     sourceBot: existing?.sourceBot || srcBot,
     sourceBotLabel: existing?.sourceBotLabel || srcLabel,
-    messages: nextMessages.slice(-60),
+    messages: dedupedMessages.slice(-60),
     sessionMemory: existing?.sessionMemory || {},
     outcome:
       params.outcome ||
@@ -188,7 +189,10 @@ export function recordStorefrontChatExchange(params: {
     takenOverAt: existing?.takenOverAt,
     humanRequested,
     humanRequestedAt: humanRequested ? existing?.humanRequestedAt || nowIso : undefined,
-    unreadCount: (existing?.unreadCount || 0) + 1,
+    unreadCount:
+      dedupedMessages.length > (existing?.messages?.length || 0)
+        ? (existing?.unreadCount || 0) + 1
+        : existing?.unreadCount || 0,
     customerBlocked: existing?.customerBlocked || false,
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso,
@@ -350,38 +354,142 @@ export function normalizeSearchText(input?: string | null): string {
   return String(input || '').normalize('NFC').toLowerCase().trim();
 }
 
-function dedupeMessagesList(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
+export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
   const out: ChatBotMessage[] = [];
   const seenIds = new Set<string>();
+  const seenPairs = new Set<string>();
   const norm = (s?: string) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
-  for (const m of msgs) {
+
+  const getMsgKeys = (m: ChatBotMessage): string[] => {
+    const anyM = m as ChatBotMessage & { eventId?: string };
+    return [m.externalMessageId, anyM.eventId, m.id]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+  };
+
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
     if (!m) continue;
-    const keyId = String(m.externalMessageId || m.id || '').trim();
-    if (keyId && seenIds.has(keyId)) continue;
+    const keys = getMsgKeys(m);
+    if (keys.some((k) => seenIds.has(k))) continue;
+
     const mNorm = norm(m.text);
     const mMs = Date.parse(m.timestamp || '') || 0;
+
+    // Detect replayed identical (customer -> bot) exchange pair at ANY later timestamp
+    const nextMsg = msgs[i + 1];
+    if (m.sender === 'customer' && mNorm && nextMsg && nextMsg.sender === 'bot') {
+      const nextNorm = norm(nextMsg.text);
+      if (nextNorm) {
+        const pairKey = `${mNorm}\u0000${nextNorm}`;
+        if (seenPairs.has(pairKey)) {
+          // Skip both replayed customer and bot messages
+          keys.forEach((k) => seenIds.add(k));
+          getMsgKeys(nextMsg).forEach((k) => seenIds.add(k));
+          i += 1;
+          continue;
+        }
+        seenPairs.add(pairKey);
+      }
+    }
+
     const dupIdx = mNorm
       ? out.findIndex((existing) => {
           if (existing.sender !== m.sender) return false;
           const eNorm = norm(existing.text);
-          if (eNorm !== mNorm && !eNorm.includes(mNorm) && !mNorm.includes(eNorm)) return false;
+          if (!eNorm) return false;
+          const isExact = eNorm === mNorm;
+          const isSub = eNorm.includes(mNorm) || mNorm.includes(eNorm);
+          if (!isExact && !isSub) return false;
           const eMs = Date.parse(existing.timestamp || '') || 0;
-          return !mMs || !eMs || Math.abs(mMs - eMs) <= 120_000;
+          if (!mMs || !eMs) return true;
+          const diff = Math.abs(mMs - eMs);
+          // Same-exchange replay window (2 min exact/sub; 60 min for truncated parenthetical tail match)
+          if (diff <= 120_000) return true;
+          if (!isExact && diff <= 3_600_000 && Math.min(eNorm.length, mNorm.length) >= 6) return true;
+          return false;
         })
       : -1;
+
     if (dupIdx >= 0) {
       // Always keep the fuller Bangla/UTF-8 text
       const existing = out[dupIdx];
       if (mNorm.length > norm(existing.text).length) {
         out[dupIdx] = { ...existing, ...m, text: m.text };
       }
-      if (keyId) seenIds.add(keyId);
+      keys.forEach((k) => seenIds.add(k));
       continue;
     }
-    if (keyId) seenIds.add(keyId);
+
+    keys.forEach((k) => seenIds.add(k));
     out.push(m);
   }
   return out;
+}
+
+function dedupeMessagesList(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
+  return dedupeConversationMessages(msgs);
+}
+
+export function isConversationHumanNeeded(c: ChatBotConversation): boolean {
+  return (
+    !c.humanTakeover &&
+    (c.humanRequested === true || (c.outcome === 'agent_handoff' && c.humanRequested !== false))
+  );
+}
+
+export function computeInboxFilterCounts(convs: ChatBotConversation[]): ChatInboxFilterCounts {
+  const humanTakeoverCount = convs.filter((c) => Boolean(c.humanTakeover)).length;
+  return {
+    all: convs.length,
+    unread: convs.filter((c) => (c.unreadCount || 0) > 0).length,
+    human_needed: convs.filter(isConversationHumanNeeded).length,
+    ai_active: convs.length - humanTakeoverCount,
+    human_takeover: humanTakeoverCount,
+  };
+}
+
+export function filterAndSearchConversations(
+  convs: ChatBotConversation[],
+  params: {
+    filter?: string;
+    search?: string;
+    outcome?: string;
+    botId?: string;
+  }
+): ChatBotConversation[] {
+  let list = convs;
+  if (params.filter === 'unread') {
+    list = list.filter((c) => (c.unreadCount || 0) > 0);
+  } else if (params.filter === 'human_needed') {
+    list = list.filter(isConversationHumanNeeded);
+  } else if (params.filter === 'ai_active') {
+    list = list.filter((c) => !c.humanTakeover);
+  }
+
+  if (params.outcome && params.outcome !== 'all') {
+    list = list.filter((c) => c.outcome === params.outcome);
+  }
+  if (params.botId && params.botId !== 'all') {
+    list = list.filter((c) => c.botId === params.botId);
+  }
+  if (params.search && params.search.trim()) {
+    const q = normalizeSearchText(params.search);
+    list = list.filter(
+      (c) =>
+        normalizeSearchText(c.customerName).includes(q) ||
+        normalizeSearchText(c.customerPhone).includes(q) ||
+        normalizeSearchText(c.visitorIp).includes(q) ||
+        normalizeSearchText(c.botName).includes(q) ||
+        (c.messages || []).some((m) => normalizeSearchText(m.text).includes(q))
+    );
+  }
+
+  return [...list].sort(
+    (a, b) =>
+      new Date(b.updatedAt || b.createdAt || 0).getTime() -
+      new Date(a.updatedAt || a.createdAt || 0).getTime()
+  );
 }
 
 function mergeMessagesPreservingFullText(
@@ -514,52 +622,13 @@ export function mergeConversationsWithUnified(
     baseMerged = baseMerged.filter((c) => !c.isTest);
   }
 
-  const isHumanNeeded = (c: ChatBotConversation) =>
-    !c.humanTakeover && (c.humanRequested === true || (c.outcome === 'agent_handoff' && c.humanRequested !== false));
-
-  const humanTakeoverCount = baseMerged.filter((c) => Boolean(c.humanTakeover)).length;
-  const filterCounts: ChatInboxFilterCounts = {
-    all: baseMerged.length,
-    unread: baseMerged.filter((c) => (c.unreadCount || 0) > 0).length,
-    human_needed: baseMerged.filter(isHumanNeeded).length,
-    ai_active: baseMerged.length - humanTakeoverCount,
-    human_takeover: humanTakeoverCount,
-  };
-
-  let merged = baseMerged;
-  if (params.filter === 'unread') {
-    merged = merged.filter((c) => (c.unreadCount || 0) > 0);
-  } else if (params.filter === 'human_needed') {
-    merged = merged.filter(isHumanNeeded);
-  } else if (params.filter === 'ai_active') {
-    merged = merged.filter((c) => !c.humanTakeover);
-  }
-
-  if (params.outcome && params.outcome !== 'all') {
-    merged = merged.filter((c) => c.outcome === params.outcome);
-  }
-
-  if (params.botId && params.botId !== 'all') {
-    merged = merged.filter((c) => c.botId === params.botId);
-  }
-
-  if (params.search && params.search.trim()) {
-    const q = normalizeSearchText(params.search);
-    merged = merged.filter(
-      (c) =>
-        normalizeSearchText(c.customerName).includes(q) ||
-        normalizeSearchText(c.customerPhone).includes(q) ||
-        normalizeSearchText(c.visitorIp).includes(q) ||
-        normalizeSearchText(c.botName).includes(q) ||
-        (c.messages || []).some((m) => normalizeSearchText(m.text).includes(q))
-    );
-  }
-
-  merged.sort(
-    (a, b) =>
-      new Date(b.updatedAt || b.createdAt || 0).getTime() -
-      new Date(a.updatedAt || a.createdAt || 0).getTime()
-  );
+  const filterCounts = computeInboxFilterCounts(baseMerged);
+  const merged = filterAndSearchConversations(baseMerged, {
+    filter: params.filter,
+    outcome: params.outcome,
+    botId: params.botId,
+    search: params.search,
+  });
 
   const page = Math.max(1, params.page || 1);
   const limit = Math.max(1, params.limit || 50);

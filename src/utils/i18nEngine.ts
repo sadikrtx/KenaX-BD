@@ -35,6 +35,18 @@ function isAllowedTechnicalParenthetical(inner: string): boolean {
  * 3. "বাংলা / English" or "English / বাংলা" -> single active language
  * 4. "বাংলা · English" or "English · বাংলা" -> single active language
  */
+/**
+ * Checks whether a Bangla + (English) pair looks like genuine user/message text
+ * (e.g., "ডেলিভারি চার্জ কত? (sync test 4)") rather than a static UI dual label
+ * (e.g., "ড্যাশবোর্ড (Dashboard)").
+ */
+function isNaturalMessagePair(bnSegment: string, enSegment: string): boolean {
+  if (/[?？!।]/.test(bnSegment)) return true;
+  if (/\d/.test(enSegment) && /[A-Za-z]/.test(enSegment)) return true;
+  if (/\b(?:test|sync|msg|reply|order|id|note|demo)\b/i.test(enSegment)) return true;
+  return false;
+}
+
 export function stripDualLabel(raw: string, lang: Language): string {
   if (!raw || typeof raw !== 'string') return raw;
   if (!BN_REGEX.test(raw) || !EN_ALPHA_REGEX.test(raw)) return raw;
@@ -48,6 +60,9 @@ export function stripDualLabel(raw: string, lang: Language): string {
     const bnPart = m1[1].trim();
     const enPart = m1[2].trim();
     const suffix = m1[3] || '';
+    if (isNaturalMessagePair(bnPart, enPart)) {
+      return raw;
+    }
     if (!isAllowedTechnicalParenthetical(enPart)) {
       return (lang === 'bn' ? bnPart : enPart) + suffix;
     }
@@ -66,6 +81,9 @@ export function stripDualLabel(raw: string, lang: Language): string {
     const enPart = m2[1].trim();
     const bnPart = m2[2].trim();
     const suffix = m2[3] || '';
+    if (isNaturalMessagePair(bnPart, enPart)) {
+      return raw;
+    }
     // Keep pure leading emoji/number prefix if present on enPart when switching to bn
     const leadingPrefixMatch = enPart.match(/^([0-9]+\.\s+|[^\w\s]+\s+)/);
     const prefix = leadingPrefixMatch ? leadingPrefixMatch[1] : '';
@@ -77,10 +95,10 @@ export function stripDualLabel(raw: string, lang: Language): string {
   if (text.includes('(') && text.includes(')')) {
     // Inline Bangla followed by English in parens at the end
     text = text.replace(
-      /([\u0980-\u09FF][^\n()]*?)\s*\(([A-Za-z][A-Za-z\s/&,\-']+)\)/g,
+      /([\u0980-\u09FF][^\n()]*?)\s*\(([A-Za-z][A-Za-z0-9\s/&,\-']+)\)/g,
       (full, bnSegment: string, enSegment: string) => {
         const cleanEn = enSegment.trim();
-        if (isAllowedTechnicalParenthetical(cleanEn)) return full;
+        if (isAllowedTechnicalParenthetical(cleanEn) || isNaturalMessagePair(bnSegment, cleanEn)) return full;
         return lang === 'bn' ? bnSegment.trim() : cleanEn;
       }
     );
@@ -90,6 +108,7 @@ export function stripDualLabel(raw: string, lang: Language): string {
       (full, enSegment: string, bnSegment: string) => {
         const cleanEn = enSegment.trim();
         const cleanBn = bnSegment.trim();
+        if (isNaturalMessagePair(cleanBn, cleanEn)) return full;
         if (isAllowedTechnicalParenthetical(cleanEn)) {
           return lang === 'bn' ? `${cleanEn} (${cleanBn})` : cleanEn;
         }
@@ -628,6 +647,7 @@ function isSkippedElement(el: Element | null): boolean {
     tag === 'SCRIPT' ||
     tag === 'STYLE' ||
     tag === 'TEXTAREA' ||
+    tag === 'INPUT' ||
     tag === 'CODE' ||
     tag === 'PRE' ||
     tag === 'SVG' ||
@@ -635,7 +655,11 @@ function isSkippedElement(el: Element | null): boolean {
   ) {
     return true;
   }
-  if (el.closest('[data-no-translate="true"], [contenteditable="true"], .kenax-policy-prose, code, pre')) {
+  if (
+    el.closest(
+      '[data-no-translate="true"], [data-chat-content="true"], [data-message-text="true"], [data-testid^="chat-conv-row-"], [data-testid="xadik-sync-status-bar"], [contenteditable="true"], .kenax-policy-prose, code, pre'
+    )
+  ) {
     return true;
   }
   return false;
