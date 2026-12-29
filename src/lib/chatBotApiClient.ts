@@ -1718,7 +1718,7 @@ export async function syncInboundXadikMerchantEvents(params?: {
 
     // Pull merchant replies from XADIK Worker (storeSyncEvents lives in XADIK Firebase, not KenaX)
     try {
-      const sk = params?.storeKey || (typeof window !== 'undefined' ? window.location.hostname : '');
+      const sk = (typeof window !== 'undefined' ? window.location.hostname : '') || params?.storeKey || '';
       const rres = await fetch(`https://xadik-ai.mbnobab52.workers.dev/api/store-connection/replies?storeKey=${encodeURIComponent(sk)}`, { cache: 'no-store', headers: { Accept: 'application/json' } }).catch(() => null);
       if (rres && rres.ok) {
         const rdata = await rres.json().catch(() => ({}));
