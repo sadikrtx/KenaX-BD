@@ -796,7 +796,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   // KenaX Built-in AI is always available so the admin workspace stays accessible.
 
   return (
-    <div className="kx-chat-settings space-y-4 sm:space-y-5 pb-8">
+    <div className="space-y-3 sm:space-y-4 pb-6">
       {/* Feedback Banner */}
       {banner && (
         <div
@@ -817,7 +817,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
 
       {/* Clean Compact Sub-Navigation (defaults directly to full-height Inbox) */}
       <div className="flex items-center justify-between gap-2 overflow-x-auto scrollbar-none">
-        <div className="inline-flex items-center gap-1 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.05)] min-w-max">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 min-w-max">
           {subTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeSubTab === tab.key;
@@ -826,7 +826,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                 key={tab.key}
                 type="button"
                 onClick={() => requestTabChange(tab.key)}
-                className={`h-9 px-3.5 rounded-xl text-[13.5px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                className={`h-8 px-3 rounded-lg text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   isActive
                     ? 'bg-[#FFF1F4] dark:bg-[#B23A55]/20 text-[#B23A55] dark:text-[#F48AA4] font-semibold'
                     : 'text-[#475569] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-slate-800'

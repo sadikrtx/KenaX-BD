@@ -77,7 +77,7 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
               <img
                 src={xadikLogo}
                 alt={displayTitle}
-                className="w-11 h-11 rounded-2xl object-cover border border-[#E5EAF1] dark:border-slate-700"
+                className="w-11 h-11 rounded-xl object-cover border border-[#E5EAF1] dark:border-slate-700"
               />
             ) : (
               <IntegrationLogo id={engineMeta.logoId} name={displayTitle} size={44} />
@@ -126,7 +126,7 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[#64748B] dark:text-slate-400 tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#64748B] dark:text-slate-400 tabular-nums">
               {!isOff && (
                 <span>
                   মডেল:{' '}
@@ -153,7 +153,7 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
             type="button"
             disabled={!activeBrain || testingConnection || isOff}
             onClick={onRunConnectionTest}
-            className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13.5px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-default transition-colors"
+            className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-default transition-colors"
           >
             {testingConnection ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -167,7 +167,7 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
             <button
               type="button"
               onClick={onNavigateToIntegration}
-              className="h-9 px-3.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#334155] dark:text-slate-200 text-[13.5px] font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="h-9 px-3.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#334155] dark:text-slate-200 text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Plug className="w-3.5 h-3.5 text-[#64748B]" />
               <span>ইন্টিগ্রেশন</span>

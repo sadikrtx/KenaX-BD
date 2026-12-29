@@ -2239,16 +2239,3 @@ html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) figcaption {
   background-color: var(--sv-accent-hover);
 }
 
-
-/* KenaX chat settings — organised, professional polish (2026-12-30) */
-.kx-chat-settings{font-family:'Hind Siliguri','Plus Jakarta Sans',system-ui,sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
-.kx-chat-settings h2,.kx-chat-settings h3,.kx-chat-settings h4{letter-spacing:-0.01em;line-height:1.35}
-.kx-chat-settings p{line-height:1.6}
-.kx-chat-settings button{transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
-.kx-chat-settings button:active{transform:translateY(0.5px)}
-.kx-chat-settings input,.kx-chat-settings textarea,.kx-chat-settings select{line-height:1.5}
-.kx-chat-settings input:focus,.kx-chat-settings textarea:focus,.kx-chat-settings select:focus{outline:none;box-shadow:0 0 0 3px rgba(15,118,110,.16);border-color:#0F766E}
-.kx-chat-settings ::-webkit-scrollbar{height:6px;width:6px}
-.kx-chat-settings ::-webkit-scrollbar-thumb{background:rgba(100,116,139,.35);border-radius:999px}
-@media (min-width:1024px){.kx-chat-settings{max-width:1180px;margin-inline:auto;width:100%}}
-@media (max-width:640px){.kx-chat-settings button{min-height:40px}}
