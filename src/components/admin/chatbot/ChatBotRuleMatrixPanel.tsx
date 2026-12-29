@@ -32,16 +32,29 @@ import {
 } from '../../../lib/chatBotBrainEngine';
 import { evaluateChatBotRules } from '../../../lib/chatBotRuleMatcher';
 import { recordBotOrderLink, sendRealChatBotMessage } from '../../../lib/chatBotApiClient';
+import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
+
+function extractRuleHitCount(stat: unknown): number {
+  if (typeof stat === 'number') return Number.isFinite(stat) ? stat : 0;
+  if (stat && typeof stat === 'object') {
+    const rec = stat as Record<string, unknown>;
+    const raw = rec.hitCount ?? rec.hits ?? rec.count ?? 0;
+    return Number.isFinite(Number(raw)) ? Number(raw) : 0;
+  }
+  return 0;
+}
 
 interface ChatBotRuleMatrixPanelProps {
   rules: ChatBotRule[];
-  ruleStats: Record<string, ChatBotRuleStat>;
+  ruleStats: Record<string, ChatBotRuleStat | number>;
   orderFlow: ChatBotOrderFlowConfig;
   siteSettings: SiteSettings;
   products: Product[];
   activeBrain: AiBrainConfig | null;
   onUpdateRules: (nextRules: ChatBotRule[]) => void;
   onUpdateOrderFlow: (nextFlow: ChatBotOrderFlowConfig) => void;
+  onSaveOrderFlow?: (nextFlow?: ChatBotOrderFlowConfig) => Promise<void> | void;
+  savingOrderFlow?: boolean;
   onCreateTestOrder?: (order: Order) => Promise<Order | void>;
   onRefreshOverview?: () => Promise<void>;
 }
@@ -85,6 +98,8 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
   activeBrain,
   onUpdateRules,
   onUpdateOrderFlow,
+  onSaveOrderFlow,
+  savingOrderFlow = false,
   onCreateTestOrder,
   onRefreshOverview,
 }) => {
@@ -237,12 +252,18 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     ]);
 
     try {
+      const activeSpec = getEngineMeta(activeBrain?.provider || activeBrain?.id || 'kenax');
       const res = await sendRealChatBotMessage({
         message: msg,
         conversationId: testerConvId,
-        brainId: activeBrain?.id,
+        brainId: activeBrain?.id || activeSpec.brainId,
+        provider: activeSpec.key,
+        model: activeBrain?.model || activeSpec.defaultModel,
+        isTester: true,
         botSettings: {
           ...siteSettings,
+          provider: activeSpec.key,
+          model: activeBrain?.model || activeSpec.defaultModel,
           aiBotOrderFlow: orderFlow,
         },
         rules,
@@ -301,12 +322,14 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
           isV2Order: true,
           isAiBotOrder: true,
           orderSource: 'chatbot',
-          botId: res.botId || activeBrain?.id || 'brain-gemini-default',
+          sourceBot: getEngineMeta(activeBrain?.provider || activeBrain?.id).key,
+          sourceBotLabel: getSourceBotBadgeLabel(activeBrain?.provider || activeBrain?.id),
+          botId: res.botId || activeBrain?.id || 'brain-kenax-default',
           botName: res.botName || activeBrain?.name || siteSettings.aiBotName || 'KenaX AI Bot',
           botConversationId: res.conversationId,
           isTest: true,
           isTestOrder: true,
-          createdByStaffName: 'Ordered by KenaX Bot',
+          createdByStaffName: `Ordered by ${getSourceBotBadgeLabel(activeBrain?.provider || activeBrain?.id)}`,
           notes: 'Rule Tester টেস্ট অর্ডার (লাইভ হিসাব থেকে আলাদা)',
         };
 
@@ -317,6 +340,8 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
           conversationId: res.conversationId,
           botId: testOrder.botId,
           botName: testOrder.botName,
+          sourceBot: testOrder.sourceBot,
+          sourceBotLabel: testOrder.sourceBotLabel,
           customerPhone: testOrder.customerMobile,
           customerName: testOrder.customerName,
           customerAddress: testOrder.deliveryAddress,
@@ -324,27 +349,34 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
         });
       }
 
+      const matchedRuleLabel =
+        res.matchedRule?.name ||
+        (res as any).matchedRuleName ||
+        rules.find((r) => r.id === (res as any).matchedRuleId)?.nameBn ||
+        '';
       const metaParts: string[] = [];
-      if (res.matchedRule?.name) metaParts.push(`রুল: ${res.matchedRule.name}`);
-      if (res.guardrailTriggered) metaParts.push('গার্ডরেইল সক্রিয়');
+      if (matchedRuleLabel) metaParts.push(`রুল: ${matchedRuleLabel}`);
+      if (res.guardrailTriggered || (res as any).isGuardrail) metaParts.push('গার্ডরেইল সক্রিয়');
       if (res.savedQaId) metaParts.push('সংরক্ষিত প্রশ্ন-উত্তর');
       if (res.unansweredRecorded) metaParts.push('উত্তর হয়নি তালিকায় যোগ হয়েছে');
-      if (res.source && !res.matchedRule?.name && !res.guardrailTriggered) {
-        metaParts.push(`উৎস: ${res.source}`);
+      const engineMetaLabel =
+        (res as any).engineLabel || res.sourceBotLabel || res.source || activeBrain?.shortLabel;
+      if (engineMetaLabel) {
+        metaParts.push(`ইঞ্জিন: ${engineMetaLabel}`);
       }
 
       const finalBotText = placedTestOrderId
         ? String(res.reply || '').replace(/\{\{orderId\}\}/g, placedTestOrderId)
-        : String(res.reply || '');
+        : String(res.reply || res.message || '');
 
       setTesterMessages((prev) => [
         ...prev,
         {
           id: `tb-${Date.now()}`,
           sender: 'bot',
-          text: finalBotText,
+          text: finalBotText || 'উত্তর পাওয়া যায়নি।',
           meta: metaParts.join(' · '),
-          guardrail: Boolean(res.guardrailTriggered),
+          guardrail: Boolean(res.guardrailTriggered || (res as any).isGuardrail),
           orderId: placedTestOrderId,
         },
       ]);
@@ -366,7 +398,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     }
   };
 
-  const hasAnyRecordedHits = Object.values(ruleStats || {}).some((s) => (s?.hitCount || 0) > 0);
+  const hasAnyRecordedHits = Object.values(ruleStats || {}).some((s) => extractRuleHitCount(s) > 0);
 
   return (
     <div className="space-y-5">
@@ -489,8 +521,8 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {groupRules.map((rule) => {
-                  const stat = ruleStats[rule.id];
-                  const hitCount = stat?.hitCount || 0;
+                  const stat = (ruleStats || {})[rule.id];
+                  const hitCount = extractRuleHitCount(stat);
                   return (
                     <div
                       key={rule.id}
@@ -574,7 +606,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
       </div>
 
       {/* §4 Order Placement Assistant Editable Flow View */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-4 h-4 text-[#0F766E]" />
@@ -582,9 +614,26 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
               অর্ডার প্লেসমেন্ট অ্যাসিস্ট্যান্ট ফ্লো
             </h2>
           </div>
-          <span className="text-xs font-semibold text-[#0F766E] bg-[#0F766E]/10 px-2.5 py-1 rounded-lg">
-            নাম → নম্বর → ঠিকানা → সারাংশ কনফার্ম → Pending অর্ডার
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-[#0F766E] bg-[#0F766E]/10 px-2.5 py-1 rounded-lg">
+              নাম → নম্বর → ঠিকানা → সারাংশ কনফার্ম → Pending অর্ডার
+            </span>
+            {onSaveOrderFlow && (
+              <button
+                type="button"
+                disabled={savingOrderFlow}
+                onClick={() => void onSaveOrderFlow(orderFlow)}
+                className="h-8 px-3.5 rounded-lg bg-[#B23A55] hover:bg-[#992F47] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {savingOrderFlow ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                <span>টেমপ্লেট সংরক্ষণ করুন</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">

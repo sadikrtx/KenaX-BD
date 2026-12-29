@@ -21,6 +21,21 @@ import {
   verifyIncomingXadikApiKey,
   writeXadikHandshakeState,
 } from './xadik-handshake.js';
+import {
+  appendChatExchange,
+  deleteCustomerMemory,
+  findOwnCustomerMemoryByPhone,
+  loadBotOrdersStore,
+  loadChatbotRulesStore,
+  loadChatbotSettingsStore,
+  loadMemoryStore,
+  normalizeBdPhone11,
+  readActiveEngine,
+  recordBotOrderInStore,
+  saveChatbotRulesStore,
+  saveChatbotSettingsStore,
+  upsertCustomerMemory,
+} from './chatbot-stores.js';
 
 const TEST_PROJECT_ID = 'gen-lang-client-0077501500';
 let cachedToken = null;
@@ -156,9 +171,23 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
     return jsonResponse(request, 200, { ok: true, connected: false, botOnline: false, error: null });
   }
 
-  const isXadikPostRoute = route === '/xadik/confirm' || route === '/xadik/disconnect';
-  if (isXadikPostRoute) {
+  const xadikPostOnlyRoutes = new Set([
+    '/xadik/confirm',
+    '/xadik/disconnect',
+    '/xadik/sync-message',
+  ]);
+  const xadikGetOrPostRoutes = new Set([
+    '/xadik/sync-settings',
+    '/xadik/sync-templates',
+    '/xadik/sync-memory',
+    '/xadik/sync-order',
+  ]);
+  if (xadikPostOnlyRoutes.has(route)) {
     if (request.method !== 'POST') return jsonResponse(request, 405, { ok: false, connected: false, botOnline: false, error: 'method_not_allowed' });
+  } else if (xadikGetOrPostRoutes.has(route)) {
+    if (request.method !== 'GET' && request.method !== 'POST') {
+      return jsonResponse(request, 405, { ok: false, connected: false, botOnline: false, error: 'method_not_allowed' });
+    }
   } else if (request.method !== 'GET') {
     return jsonResponse(request, 405, { ok: false, connected: false, botOnline: false, error: 'method_not_allowed' });
   }
@@ -300,6 +329,229 @@ export async function handleIntegrationApiRequest(request, env = {}, fetchImpl =
         error: null,
         status: 'disconnected',
         disconnectedAt: nowIso,
+      });
+    }
+
+    // ── Two-Way Per-Store Sync Routes (TEST only, idempotent, deduplicated) ──
+    if (route === '/xadik/sync-message' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const xadikState = await readXadikHandshakeState(env, 'test', fetchImpl);
+      const bodyWidgetId = String(body.widgetId || body.storeId || xadikState.widgetId || '').trim();
+      if (xadikState.widgetId && bodyWidgetId && bodyWidgetId !== xadikState.widgetId) {
+        return jsonResponse(request, 400, { ok: false, error: 'widget_id_mismatch' });
+      }
+      const sender = String(body.sender || 'customer').trim().toLowerCase();
+      const text = String(body.text || body.message || '').trim();
+      const extId = String(body.externalMessageId || body.messageId || '').trim();
+      if (!text && !body.customerText && !body.botReplyText && !body.staffReplyText) {
+        return jsonResponse(request, 400, { ok: false, error: 'empty_message' });
+      }
+      const conv = await appendChatExchange(
+        env,
+        'test',
+        {
+          conversationId: body.conversationId || body.threadId || (bodyWidgetId ? `xadik-${bodyWidgetId}-${body.customerPhone || 'visitor'}` : undefined),
+          customerText: body.customerText ?? (sender === 'customer' ? text : ''),
+          botReplyText: body.botReplyText ?? (sender === 'bot' || sender === 'ai' ? text : ''),
+          staffReplyText: body.staffReplyText ?? (sender === 'staff' || sender === 'human' || sender === 'agent' ? text : ''),
+          staffName: body.staffName || (sender === 'human' || sender === 'staff' ? 'XADIK Human Agent' : undefined),
+          customerExternalMessageId: sender === 'customer' ? extId : body.customerExternalMessageId,
+          botExternalMessageId: sender === 'bot' || sender === 'ai' ? extId : body.botExternalMessageId,
+          staffExternalMessageId: sender === 'staff' || sender === 'human' || sender === 'agent' ? extId : body.staffExternalMessageId,
+          customerName: body.customerName,
+          customerPhone: body.customerPhone,
+          sourceBot: sender === 'human' || sender === 'staff' || sender === 'agent' ? 'human' : 'xadik_ai',
+          sourceBotLabel: sender === 'human' || sender === 'staff' || sender === 'agent' ? 'Human' : 'XADIK',
+          botId: 'brain-xadik-ai',
+          botName: 'XADIK AI',
+          forceBotMessage: sender === 'bot' || sender === 'ai',
+          syncStatus: 'synced',
+          timestamp: body.timestamp,
+          isTest: true,
+        },
+        request,
+        fetchImpl
+      );
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        synced: true,
+        conversationId: conv.id,
+        messageCount: conv.messageCount,
+        sourceBot: conv.sourceBot,
+        sourceBotLabel: conv.sourceBotLabel,
+      });
+    }
+
+    if (route === '/xadik/sync-settings') {
+      if (request.method === 'GET') {
+        const [settings, activeEngine] = await Promise.all([
+          loadChatbotSettingsStore(env, 'test', fetchImpl),
+          readActiveEngine(env, 'test', fetchImpl),
+        ]);
+        return jsonResponse(request, 200, { ok: true, environment: 'test', settings, activeEngine });
+      }
+      const body = await request.json().catch(() => ({}));
+      const incoming = body.settings && typeof body.settings === 'object' ? body.settings : body;
+      const result = await saveChatbotSettingsStore(
+        env,
+        'test',
+        { ...incoming, updatedBy: 'xadik', respectLww: Boolean(body.respectLww ?? true) },
+        fetchImpl
+      );
+      return jsonResponse(request, 200, { ok: true, environment: 'test', applied: result.applied, settings: result.settings });
+    }
+
+    if (route === '/xadik/sync-templates') {
+      if (request.method === 'GET') {
+        const rules = await loadChatbotRulesStore(env, 'test', fetchImpl);
+        return jsonResponse(request, 200, { ok: true, environment: 'test', ...rules });
+      }
+      const body = await request.json().catch(() => ({}));
+      const saved = await saveChatbotRulesStore(
+        env,
+        'test',
+        {
+          rules: body.rules || body.templates,
+          guardrails: body.guardrails,
+          orderFlow: body.orderFlow,
+          fallbackMessage: body.fallbackMessage,
+          mergeById: body.mergeById !== false,
+          updatedBy: 'xadik',
+        },
+        fetchImpl
+      );
+      return jsonResponse(request, 200, { ok: true, environment: 'test', synced: true, ...saved });
+    }
+
+    if (route === '/xadik/sync-memory') {
+      if (request.method === 'GET') {
+        const mem = await loadMemoryStore(env, 'test', fetchImpl);
+        return jsonResponse(request, 200, {
+          ok: true,
+          environment: 'test',
+          count: mem.items.length,
+          backfilledAt: mem.backfilledAt || null,
+          lastBackfillCount: Number(mem.lastBackfillCount || 0),
+          items: mem.items,
+        });
+      }
+      const body = await request.json().catch(() => ({}));
+      const action = String(body.action || '').trim().toLowerCase();
+      if (action === 'delete' || body.deleted === true) {
+        const rawPhones = Array.isArray(body.phones)
+          ? body.phones
+          : body.phone || body.customerPhone
+            ? [body.phone || body.customerPhone]
+            : [];
+        let deletedCount = 0;
+        for (const p of rawPhones) {
+          deletedCount += await deleteCustomerMemory(env, 'test', p, fetchImpl);
+        }
+        return jsonResponse(request, 200, {
+          ok: true,
+          environment: 'test',
+          synced: true,
+          action: 'delete',
+          deletedCount,
+        });
+      }
+      const list = Array.isArray(body.items) ? body.items : Array.isArray(body.memories) ? body.memories : [body];
+      let syncedCount = 0;
+      let deletedCount = 0;
+      const syncedItems = [];
+      for (const entry of list.slice(0, 100)) {
+        if (!entry) continue;
+        const phoneKey = normalizeBdPhone11(entry.phone || entry.customerPhone || entry.customerMobile);
+        if (!phoneKey) continue;
+        if (entry.deleted === true || entry.action === 'delete') {
+          deletedCount += await deleteCustomerMemory(env, 'test', phoneKey, fetchImpl);
+          continue;
+        }
+        const existing = await findOwnCustomerMemoryByPhone(env, 'test', phoneKey, fetchImpl);
+        if (
+          existing?.updatedAt &&
+          entry.updatedAt &&
+          String(entry.updatedAt) < String(existing.updatedAt) &&
+          body.respectLww !== false
+        ) {
+          syncedItems.push(existing);
+          continue;
+        }
+        const saved = await upsertCustomerMemory(
+          env,
+          'test',
+          {
+            ...entry,
+            phone: phoneKey,
+            sourceBot: entry.sourceBot || 'xadik_ai',
+            syncStatus: 'synced',
+            isTest: true,
+          },
+          fetchImpl
+        );
+        if (saved) {
+          syncedCount += 1;
+          syncedItems.push(saved);
+        }
+      }
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        synced: true,
+        syncedCount,
+        deletedCount,
+        items: syncedItems,
+      });
+    }
+
+    if (route === '/xadik/sync-order') {
+      if (request.method === 'GET') {
+        const store = await loadBotOrdersStore(env, 'test', fetchImpl);
+        return jsonResponse(request, 200, { ok: true, environment: 'test', count: store.items.length, orders: store.items });
+      }
+      const body = await request.json().catch(() => ({}));
+      const res = await recordBotOrderInStore(
+        env,
+        'test',
+        {
+          ...body,
+          orderId: body.orderId || body.id,
+          sourceBot: 'xadik_ai',
+          sourceBotLabel: 'XADIK',
+          botId: 'brain-xadik-ai',
+          botName: 'XADIK AI',
+          syncStatus: 'synced',
+          isTest: true,
+        },
+        fetchImpl
+      );
+      if (!res.ok) return jsonResponse(request, 400, { ok: false, error: res.error });
+      if (body.conversationId) {
+        await appendChatExchange(
+          env,
+          'test',
+          {
+            conversationId: body.conversationId,
+            customerName: res.order.customerName,
+            customerPhone: res.order.customerPhone,
+            orderId: res.order.orderId,
+            outcome: 'ordered',
+            sourceBot: 'xadik_ai',
+            sourceBotLabel: 'XADIK',
+            syncStatus: 'synced',
+            isTest: true,
+          },
+          request,
+          fetchImpl
+        );
+      }
+      return jsonResponse(request, 200, {
+        ok: true,
+        environment: 'test',
+        synced: true,
+        duplicate: res.duplicate,
+        order: res.order,
       });
     }
 

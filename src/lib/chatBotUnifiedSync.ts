@@ -89,6 +89,8 @@ export function recordStorefrontChatExchange(params: {
   botReplyText: string;
   botId?: string;
   botName?: string;
+  sourceBot?: string;
+  sourceBotLabel?: string;
   customerName?: string;
   customerPhone?: string;
   outcome?: ChatBotConversation['outcome'];
@@ -105,10 +107,14 @@ export function recordStorefrontChatExchange(params: {
   const existingList = loadUnifiedBotConversations();
   const idx = existingList.findIndex((c) => c.id === convId);
   const existing = idx >= 0 ? existingList[idx] : null;
+  const srcBot = params.sourceBot || existing?.sourceBot || params.botId || 'kenax';
+  const srcLabel = params.sourceBotLabel || existing?.sourceBotLabel || params.botName || 'KenaX Built-in';
 
   const userItem: ChatBotMessage = {
     id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     sender: 'customer',
+    sourceBot: 'customer',
+    sourceBotLabel: 'Customer',
     text: params.customerText,
     timestamp: nowIso,
   };
@@ -117,6 +123,8 @@ export function recordStorefrontChatExchange(params: {
     const botItem: ChatBotMessage = {
       id: `msg-b-${Date.now() + 1}-${Math.random().toString(36).slice(2, 5)}`,
       sender: 'bot',
+      sourceBot: params.sourceBot || srcBot,
+      sourceBotLabel: params.sourceBotLabel || srcLabel,
       text: params.botReplyText,
       ruleMatchedId: params.matchedRuleId,
       readStatus: 'read',
@@ -138,8 +146,10 @@ export function recordStorefrontChatExchange(params: {
     customerName:
       params.customerName || existing?.customerName || 'স্টোরফ্রন্ট ক্রেতা',
     visitorIp: existing?.visitorIp || 'browser',
-    botId: params.botId || existing?.botId || 'brain-gemini-default',
-    botName: params.botName || existing?.botName || 'KenaX AI Assistant',
+    botId: existing?.botId || params.botId || 'brain-kenax-default',
+    botName: existing?.botName || params.botName || 'KenaX AI Assistant',
+    sourceBot: existing?.sourceBot || srcBot,
+    sourceBotLabel: existing?.sourceBotLabel || srcLabel,
     messages: nextMessages.slice(-60),
     sessionMemory: existing?.sessionMemory || {},
     outcome:
@@ -190,6 +200,8 @@ export function addUnifiedStaffReply(
       {
         id: `staff-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         sender: 'staff' as const,
+        sourceBot: 'human',
+        sourceBotLabel: 'Human',
         text: text.trim(),
         staffName,
         imageUrl: imageUrl || undefined,
@@ -341,6 +353,8 @@ export function mergeConversationsWithUnified(
       map.set(item.id, {
         ...prev,
         ...item,
+        sourceBot: item.sourceBot || prev?.sourceBot,
+        sourceBotLabel: item.sourceBotLabel || prev?.sourceBotLabel,
         unreadCount: item.unreadCount ?? prev?.unreadCount ?? 0,
         humanRequested: item.humanRequested ?? prev?.humanRequested ?? false,
         customerBlocked: item.customerBlocked ?? prev?.customerBlocked ?? false,

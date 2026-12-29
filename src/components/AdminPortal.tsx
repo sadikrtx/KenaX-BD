@@ -5538,6 +5538,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onNavigateToOrders={() => navigateAdminTab('orders')}
               onNavigateToCustomers={() => navigateAdminTab('customers')}
               onNavigateToIntegration={() => navigateAdminTab('integration-settings')}
+              onNavigateToStoreSettings={() => navigateAdminTab('settings')}
               onCreateOrderFromChat={(cust) => {
                 const nowIso = new Date().toISOString();
                 setPendingCreateOrderPrefill({

@@ -37,6 +37,7 @@ export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated'; const backendF
 export function notifyAiBrainsUpdated() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(AI_BRAINS_UPDATED_EVENT));
+    window.dispatchEvent(new CustomEvent('kenax-integrations-updated'));
   }
 }
 
@@ -54,10 +55,24 @@ async function parseJsonResponseSafe<T>(res: Response, errMsg: string): Promise<
   return res.json();
 }
 
+export interface ActiveEngineInfo {
+  env: string;
+  activeProvider: string;
+  activeFrontendKey?: string;
+  activeBrainId: string;
+  activeLabel: string;
+  activeShortLabel: string;
+  activeModel: string;
+  models: string[];
+  isOff?: boolean;
+  updatedAt?: string | null;
+}
+
 export interface AiBrainsPublicStatus {
   hasConnectedBrain: boolean;
   connectedCount: number;
   totalCount: number;
+  activeEngine?: ActiveEngineInfo;
   activeBrainId: string | null;
   activeBrainName: string | null;
   activeModel: string | null;
@@ -145,21 +160,26 @@ export async function deleteAdminAiBrain(brainId: string): Promise<boolean> {
 
 export interface ChatBotOverviewResponse {
   brains: AiBrainConfig[];
+  activeEngine?: ActiveEngineInfo;
+  settings?: Record<string, any>;
   connectedCount: number;
   retention: ChatBotRetentionConfig;
   cleanupJustRan: boolean;
   cleanupJustRemoved: number;
-  ruleStats: Record<string, ChatBotRuleStat>;
+  ruleStats: Record<string, ChatBotRuleStat | number>;
+  ruleStatsDetailed?: Record<string, ChatBotRuleStat>;
   analytics: {
     daily: ChatBotDailyAggregate[];
     byBot: Array<{
       botId: string;
+      sourceBot?: string;
       botName: string;
       conversations: number;
       orders: number;
-      unanswered: number;
-      agentHandoffs: number;
-      conversionRate: number;
+      unanswered?: number;
+      agentHandoffs?: number;
+      handoffs?: number;
+      conversionRate?: number;
     }>;
     totals: {
       conversations: number;
@@ -193,13 +213,20 @@ export async function fetchChatBotOverview(params?: {
 
 export async function sendRealChatBotMessage(payload: {
   message: string;
+  provider?: string;
+  model?: string;
   conversationId?: string;
   brainId?: string;
+  customerName?: string;
+  customerPhone?: string;
   botSettings?: Partial<SiteSettings>;
   rules?: ChatBotRule[];
   productsList?: Product[];
-  sessionMemory?: ChatBotSessionMemory;
+  sessionMemory?: ChatBotSessionMemory & Record<string, any>;
+  shopMemory?: Record<string, any>;
   isTest?: boolean;
+  isTester?: boolean;
+  skipInboxLog?: boolean;
 }) {
   const res = await fetch(buildBackendApiUrl('/api/chatbot/respond'), {
     method: 'POST',
@@ -207,7 +234,7 @@ export async function sendRealChatBotMessage(payload: {
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'চ্যাট উত্তর আনা যায়নি');
+  if (!res.ok) throw new Error(data.message || data.error || 'চ্যাট উত্তর আনা যায়নি');
   return data;
 }
 
@@ -216,9 +243,13 @@ export async function recordBotOrderLink(payload: {
   conversationId?: string;
   botId?: string;
   botName?: string;
+  sourceBot?: string;
+  sourceBotLabel?: string;
+  totalAmount?: number;
   customerPhone?: string;
   customerName?: string;
   customerAddress?: string;
+  items?: Array<{ name: string; quantity: number; price: number }>;
   isTest?: boolean;
 }) {
   await fetch(buildBackendApiUrl('/api/chatbot/record-order'), {
@@ -422,6 +453,13 @@ export interface AiProviderKeyStatus {
   configured: boolean;
   maskedKey: string;
   updatedAt?: string;
+  lastTestOk?: boolean | null;
+  lastTestedAt?: string | null;
+  lastTestMessage?: string | null;
+  baseUrl?: string;
+  model?: string;
+  isActive?: boolean;
+  isOff?: boolean;
 }
 
 export type AiAssistantProviderParam =
@@ -431,7 +469,8 @@ export type AiAssistantProviderParam =
   | 'xai_grok'
   | 'anthropic'
   | 'muse_custom'
-  | 'xadik_ai';
+  | 'xadik_ai'
+  | 'off';
 
 export async function fetchAiAssistantKeyStatus(): Promise<Record<string, AiProviderKeyStatus>> {
   try {
@@ -481,7 +520,14 @@ export async function testAiAssistantConnection(payload: {
   model: string;
   apiKey?: string;
   customApiEndpoint?: string;
-}): Promise<{ ok: boolean; message: string; latencyMs?: number; engineLabel?: string }> {
+}): Promise<{
+  ok: boolean;
+  message: string;
+  latencyMs?: number;
+  engineLabel?: string;
+  lastTestOk?: boolean;
+  lastTestedAt?: string;
+}> {
   try {
     const headers = await buildStaffAuthHeaders();
     const res = await fetch(buildBackendApiUrl('/api/admin/ai-assistant/test-connection'), {
@@ -491,11 +537,14 @@ export async function testAiAssistantConnection(payload: {
     });
     if (isJsonContentResponse(res)) {
       const data = await res.json();
+      notifyAiBrainsUpdated();
       return {
         ok: Boolean(data?.ok),
         message: String(data?.message || data?.error || (data?.ok ? 'Connected' : 'Connection test failed')),
         latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
         engineLabel: typeof data?.engineLabel === 'string' ? data.engineLabel : undefined,
+        lastTestOk: typeof data?.lastTestOk === 'boolean' ? data.lastTestOk : Boolean(data?.ok),
+        lastTestedAt: typeof data?.lastTestedAt === 'string' ? data.lastTestedAt : undefined,
       };
     }
     return {
@@ -580,6 +629,10 @@ export async function logStorefrontChatExchangeToBackend(payload: {
   botReplyText?: string;
   botId?: string;
   botName?: string;
+  sourceBot?: string;
+  sourceBotLabel?: string;
+  matchedRuleId?: string;
+  matchedRuleName?: string;
   customerName?: string;
   customerPhone?: string;
   outcome?: string;
@@ -660,9 +713,17 @@ export async function updateChatBotRetention(
 
 export async function fetchChatBotMemories(
   includeTest = false
-): Promise<{ memories: ChatBotCustomerMemory[]; retention: ChatBotRetentionConfig }> {
+): Promise<{
+  memories: ChatBotCustomerMemory[];
+  retention?: ChatBotRetentionConfig;
+  backfilledAt?: string | null;
+  lastBackfillCount?: number;
+  activeProvider?: string;
+  xadikActive?: boolean;
+  xadikConnected?: boolean;
+}> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
+  const res = await backendFetch(
     `/api/admin/chatbot/memory${includeTest ? '?includeTest=true' : ''}`,
     { headers }
   );
@@ -675,6 +736,23 @@ export async function fetchChatBotMemories(
   return res.json();
 }
 
+export async function updateCustomerMemoryNoteApi(
+  phone: string,
+  patch: { notes?: string; name?: string; address?: string; area?: string; district?: string }
+): Promise<{
+  ok: boolean;
+  memory?: ChatBotCustomerMemory;
+  xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string };
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(`/api/admin/chatbot/memory/${encodeURIComponent(phone)}`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(patch),
+  });
+  return parseJsonResponseSafe(res, 'কাস্টমার মেমরি নোট সংরক্ষণ ব্যর্থ');
+}
+
 export async function forgetCustomerMemoryApi(phone: string): Promise<boolean> {
   const headers = await buildStaffAuthHeaders();
   const res = await backendFetch(`/api/admin/chatbot/memory/${encodeURIComponent(phone)}`, {
@@ -684,18 +762,44 @@ export async function forgetCustomerMemoryApi(phone: string): Promise<boolean> {
   return res.ok && isJsonContentResponse(res);
 }
 
+export async function captureCustomerMemoryApi(payload: {
+  phone?: string;
+  customerPhone?: string;
+  customerMobile?: string;
+  customerName?: string;
+  customerAddress?: string;
+  area?: string;
+  district?: string;
+  orderId?: string;
+  items?: Array<{ name?: string; productName?: string; quantity?: number; price?: number; selectedColor?: string; selectedSize?: string; variant?: string }>;
+  totalAmount?: number;
+  lastOrderDate?: string;
+  sourceBot?: string;
+  isTest?: boolean;
+}): Promise<void> {
+  await fetch(buildBackendApiUrl('/api/chatbot/memory/capture'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
 export async function fetchChatBotUnanswered(
   includeTest = false
 ): Promise<{ unanswered: ChatBotUnansweredItem[]; savedQAs: ChatBotSavedQA[] }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
+  const res = await backendFetch(
     `/api/admin/chatbot/unanswered${includeTest ? '?includeTest=true' : ''}`,
     { headers }
   );
   if (!res.ok || !isJsonContentResponse(res)) {
     return { unanswered: [], savedQAs: [] };
   }
-  return res.json();
+  const data = await res.json();
+  return {
+    unanswered: Array.isArray(data.unanswered) ? data.unanswered : Array.isArray(data.items) ? data.items : [],
+    savedQAs: Array.isArray(data.savedQAs) ? data.savedQAs : Array.isArray(data.qa) ? data.qa : [],
+  };
 }
 
 export async function resolveUnansweredItemApi(
@@ -704,12 +808,12 @@ export async function resolveUnansweredItemApi(
   question?: string
 ): Promise<{ item: ChatBotUnansweredItem; qa: ChatBotSavedQA }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await fetch(
+  const res = await backendFetch(
     `/api/admin/chatbot/unanswered/${encodeURIComponent(unansweredId)}/resolve`,
     {
       method: 'POST',
       headers,
-      body: JSON.stringify({ reply, question }),
+      body: JSON.stringify({ reply, answer: reply, question }),
     }
   );
   return parseJsonResponseSafe<{ item: ChatBotUnansweredItem; qa: ChatBotSavedQA }>(
@@ -783,4 +887,137 @@ export async function blockVisitorIpViaIpTab(ip: string, reason: string): Promis
     body: JSON.stringify({ ip, reason }),
   });
   return res.ok;
+}
+
+export async function fetchActiveAiEngineApi(): Promise<{
+  ok: boolean;
+  activeEngine: ActiveEngineInfo;
+  brains: AiBrainConfig[];
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/ai-assistant/active-engine', { headers });
+  return parseJsonResponseSafe(res, 'সক্রিয় ইঞ্জিন তথ্য লোড ব্যর্থ');
+}
+
+export async function activateAiEngineApi(payload: {
+  provider: string;
+  model?: string;
+  allowUnconfigured?: boolean;
+}): Promise<{
+  ok: boolean;
+  activeEngine: ActiveEngineInfo;
+  brains: AiBrainConfig[];
+  message: string;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/ai-assistant/activate-engine', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonResponseSafe<{
+    ok: boolean;
+    activeEngine: ActiveEngineInfo;
+    brains: AiBrainConfig[];
+    message: string;
+  }>(res, 'ইঞ্জিন সক্রিয় করা যায়নি');
+  notifyAiBrainsUpdated();
+  return data;
+}
+
+export async function saveChatBotSettingsApi(payload: Record<string, any>): Promise<{
+  ok: boolean;
+  settings: Record<string, any>;
+  xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string; error?: string };
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/settings', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponseSafe(res, 'বট সেটিংস সংরক্ষণ ব্যর্থ');
+}
+
+export async function saveChatBotRulesApi(payload: {
+  rules: ChatBotRule[];
+  guardrails?: any[];
+  orderFlow?: any;
+  fallbackMessage?: string;
+  updatedAt?: string;
+}): Promise<{
+  ok: boolean;
+  saved: boolean;
+  updatedAt?: string;
+  xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string; error?: string };
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/rules', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponseSafe(res, 'রুল টেমপ্লেট সংরক্ষণ ব্যর্থ');
+}
+
+export async function fetchChatBotRulesApi(): Promise<{
+  ok: boolean;
+  rules: ChatBotRule[];
+  guardrails: any[];
+  orderFlow?: any;
+  fallbackMessage?: string;
+  ruleStats: Record<string, any>;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/rules', { headers });
+  return parseJsonResponseSafe(res, 'রুল টেমপ্লেট লোড ব্যর্থ');
+}
+
+export async function fetchChatBotOrdersApi(): Promise<{
+  ok: boolean;
+  orders: Array<{
+    orderId: string;
+    customerName: string;
+    customerPhone: string;
+    customerAddress?: string;
+    totalAmount: number;
+    status: string;
+    sourceBot: string;
+    sourceBotLabel: string;
+    botId: string;
+    botName: string;
+    syncStatus?: string;
+    isTest?: boolean;
+    createdAt: string;
+  }>;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/orders', { headers });
+  if (!res.ok || !isJsonContentResponse(res)) {
+    return { ok: false, orders: [] };
+  }
+  return res.json();
+}
+
+export async function syncChatBotMemoryFromOrdersApi(
+  orders: Array<Record<string, any>>,
+  options?: { force?: boolean }
+): Promise<{
+  ok: boolean;
+  syncedCount: number;
+  newlyCreatedCount?: number;
+  lastBackfillCount?: number;
+  backfilledAt?: string | null;
+  activeProvider?: string;
+  xadikActive?: boolean;
+  memories: ChatBotCustomerMemory[];
+  xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string };
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/chatbot/memory/sync', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ orders, force: Boolean(options?.force) }),
+  });
+  return parseJsonResponseSafe(res, 'কাস্টমার মেমোরি সিঙ্ক ব্যর্থ');
 }

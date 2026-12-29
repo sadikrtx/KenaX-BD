@@ -1,18 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ShoppingBag,
   TrendingUp,
-  Bot,
   MessageSquare,
   Calendar,
   ExternalLink,
   Printer,
 } from 'lucide-react';
-import type { ChatBotDailyAggregate, Order } from '../../../types';
+import type { AiBrainConfig, ChatBotDailyAggregate, Order } from '../../../types';
 import { isTestOrderRecord } from '../../../lib/chatBotBrainEngine';
+import { fetchChatBotOrdersApi } from '../../../lib/chatBotApiClient';
+import { CHATBOT_UNIFIED_UPDATED_EVENT } from '../../../lib/chatBotUnifiedSync';
+import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
+import { IntegrationLogo } from '../integrations/IntegrationLogo';
 
 interface ChatBotOrdersAnalyticsPanelProps {
   orders: Order[];
+  activeBrain?: AiBrainConfig | null;
   analytics: {
     daily: ChatBotDailyAggregate[];
     byBot: Array<{
@@ -20,9 +24,9 @@ interface ChatBotOrdersAnalyticsPanelProps {
       botName: string;
       conversations: number;
       orders: number;
-      unanswered: number;
-      agentHandoffs: number;
-      conversionRate: number;
+      unanswered?: number;
+      agentHandoffs?: number;
+      conversionRate?: number;
     }>;
     totals: {
       conversations: number;
@@ -74,22 +78,68 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
   onPrintInvoice,
 }) => {
   const [showTestOrders, setShowTestOrders] = useState(false);
+  const [workerBotOrders, setWorkerBotOrders] = useState<Order[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadWorkerOrders = async () => {
+      try {
+        const res = await fetchChatBotOrdersApi();
+        if (!active) return;
+        const normalized: Order[] = (res.orders || []).map((rec: any) => ({
+          ...(rec as Order),
+          id: String(rec.id || rec.orderId || ''),
+          customerName: String(rec.customerName || 'কাস্টমার'),
+          customerMobile: String(rec.customerMobile || rec.customerPhone || ''),
+          totalAmount: Number(rec.totalAmount || 0),
+          orderStatus: rec.orderStatus || 'Pending',
+          createdAt: rec.createdAt || new Date().toISOString(),
+          isAiBotOrder: true,
+          orderSource: 'chatbot',
+          botId: rec.botId,
+          botName: rec.botName,
+          sourceBot: rec.sourceBot,
+          sourceBotLabel: rec.sourceBotLabel,
+          botConversationId: rec.botConversationId || rec.conversationId,
+          isTest: Boolean(rec.isTest),
+          isTestOrder: Boolean(rec.isTest || rec.isTestOrder),
+        })).filter((o) => Boolean(o.id));
+        setWorkerBotOrders(normalized);
+      } catch {}
+    };
+    loadWorkerOrders();
+    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, loadWorkerOrders);
+    return () => {
+      active = false;
+      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, loadWorkerOrders);
+    };
+  }, []);
 
   const deletedSet = useMemo(
     () => new Set(analytics.deletedConversationIds || []),
     [analytics.deletedConversationIds]
   );
 
-  // §8: Only bot-converted orders, newest first; §1A: test orders excluded unless টেস্ট toggle is ON
+  // Merge Firestore orders + Worker/XADIK bot orders, newest first
   const botOrders = useMemo(() => {
-    return (orders || [])
+    const mergedMap = new Map<string, Order>();
+    for (const o of orders || []) {
+      if (o && o.id && isBotOrder(o)) {
+        mergedMap.set(o.id, o);
+      }
+    }
+    for (const wo of workerBotOrders) {
+      if (!wo || !wo.id) continue;
+      const existing = mergedMap.get(wo.id);
+      mergedMap.set(wo.id, existing ? { ...wo, ...existing, sourceBot: existing.sourceBot || wo.sourceBot, sourceBotLabel: existing.sourceBotLabel || wo.sourceBotLabel } : wo);
+    }
+    return Array.from(mergedMap.values())
       .filter((o) => {
-        if (!isBotOrder(o)) return false;
         const isT = isTestOrderRecord(o);
         return showTestOrders ? isT : !isT;
       })
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  }, [orders, showTestOrders]);
+  }, [orders, workerBotOrders, showTestOrders]);
 
   const maxDailyConv = useMemo(
     () => Math.max(1, ...analytics.daily.map((d) => d.conversations || 0)),
@@ -167,25 +217,33 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
               </div>
             ) : (
               <div className="space-y-3">
-                {analytics.byBot.map((b) => (
-                  <div key={b.botId} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                        {b.botName}
-                      </span>
-                      <span className="tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
-                        {b.conversations} চ্যাট → {b.orders} অর্ডার (
-                        <strong className="text-[#0F766E]">{b.conversionRate}%</strong>)
-                      </span>
+                {analytics.byBot.map((b) => {
+                  const rate =
+                    typeof b.conversionRate === 'number'
+                      ? b.conversionRate
+                      : b.conversations > 0
+                        ? Math.round((b.orders / b.conversations) * 1000) / 10
+                        : 0;
+                  return (
+                    <div key={b.botId} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                          {b.botName}
+                        </span>
+                        <span className="tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
+                          {b.conversations} চ্যাট → {b.orders} অর্ডার (
+                          <strong className="text-[#0F766E]">{rate}%</strong>)
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#0F766E]"
+                          style={{ width: `${Math.min(100, Math.max(4, rate))}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[#0F766E]"
-                        style={{ width: `${Math.min(100, Math.max(4, b.conversionRate))}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -300,10 +358,17 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
                         <div className="text-[11px] text-slate-500">{ord.customerMobile}</div>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] font-semibold">
-                          <Bot className="w-3 h-3" />
-                          <span>{ord.botName || 'বটের অর্ডার'}</span>
-                        </span>
+                        {(() => {
+                          const botKey = ord.sourceBot || ord.botId || 'kenax';
+                          const meta = getEngineMeta(botKey);
+                          const label = getSourceBotBadgeLabel(botKey, ord.sourceBotLabel || ord.botName);
+                          return (
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 text-[#0F172A] dark:text-slate-200 font-semibold">
+                              <IntegrationLogo id={meta.logoId} name={meta.label} size={13} />
+                              <span>{label}</span>
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-4 font-bold tabular-nums text-slate-900 dark:text-white">
                         ৳{Number(ord.totalAmount || 0).toLocaleString('en-US')}

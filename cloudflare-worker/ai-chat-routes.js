@@ -24,46 +24,61 @@ import {
   disconnectXadikTwoWay,
   performXadikConnectHandshake,
   pollXadikRemoteStatus,
+  pushXadikSyncEvent,
   readXadikHandshakeState,
   resetXadikHandshakeCacheForTest,
   writeXadikHandshakeState,
   XADIK_WIDGET_ID_RE,
 } from './xadik-handshake.js';
+import {
+  AI_ENGINE_REGISTRY,
+  AI_PROVIDER_DEFAULTS,
+  AI_PROVIDER_LABELS,
+  AI_PROVIDER_MODELS,
+  appendChatExchange,
+  backfillCustomerMemoriesOnce,
+  computeChatbotOverviewAnalytics,
+  deleteCustomerMemory,
+  evaluateRulesOnWorker,
+  extractBdPhonesFromText,
+  findOwnCustomerMemoryByPhone,
+  getChatConversationsKvKey,
+  getEngineSpec,
+  getSourceBotLabel,
+  incrementRuleStat,
+  loadBotOrdersStore,
+  loadChatbotRulesStore,
+  loadChatbotSettingsStore,
+  loadConversationsStore,
+  loadMemoryStore,
+  loadQaStore,
+  loadRetentionStore,
+  loadRuleStatsStore,
+  loadUnansweredStore,
+  MAX_CHAT_TEXT_LENGTH,
+  MAX_MESSAGES_PER_CONVERSATION,
+  normalizeAiProvider,
+  normalizeBdPhone11,
+  PROVIDER_FRONTEND_ALIASES,
+  readActiveEngine,
+  recordBotOrderInStore,
+  resetChatbotStoresForTest,
+  resolveEnvBucket,
+  saveChatbotRulesStore,
+  saveChatbotSettingsStore,
+  saveConversationsStore,
+  saveQaStore,
+  saveRetentionStore,
+  saveUnansweredStore,
+  toAsciiDigits,
+  updateCustomerMemoryNote,
+  upsertCustomerMemory,
+  writeActiveEngine,
+} from './chatbot-stores.js';
 
-const AI_PROVIDER_LABELS = {
-  kenax: 'KenaX Built-in AI',
-  gemini: 'Google Gemini',
-  openai: 'OpenAI',
-  grok: 'xAI Grok',
-  claude: 'Anthropic Claude',
-  custom: 'Muse AI / Custom Provider',
-  xadik_ai: 'XADIK AI',
-};
-
-const AI_PROVIDER_DEFAULTS = {
-  kenax: 'gemini-4-hydrogen',
-  gemini: 'gemini-4-hydrogen',
-  openai: 'gpt-5-mini',
-  grok: 'grok-4.7',
-  claude: 'claude-sonnet-5-6',
-  custom: 'gpt-5-mini',
-  xadik_ai: 'xadik-widget',
-};
-
-const PROVIDER_FRONTEND_ALIASES = {
-  kenax_default: 'kenax',
-  gemini: 'gemini',
-  openai: 'openai',
-  xai_grok: 'grok',
-  anthropic: 'claude',
-  muse_custom: 'custom',
-  xadik_ai: 'xadik_ai',
-};
+export { getChatConversationsKvKey, normalizeAiProvider, resolveEnvBucket };
 
 const AI_ALLOWED_MODELS_HINT = 'gemini-4-hydrogen or gemini-4-helium';
-const MAX_STORED_CONVERSATIONS = 100;
-const MAX_MESSAGES_PER_CONVERSATION = 80;
-const MAX_CHAT_TEXT_LENGTH = 2000;
 const KV_CACHE_TTL_MIN_SECONDS = 60;
 const KV_VERIFY_RETRY_DELAYS_MS = [0, 120, 300, 600];
 const KV_LIMIT_BACKOFF_MS = 60_000;
@@ -71,18 +86,29 @@ const KV_LIMIT_BACKOFF_MS = 60_000;
 // In-isolate caches eliminate KV eventual-consistency lag right after save/put
 // without ever leaking across `test` and `production` buckets.
 const inMemoryAiConfigs = new Map();
-const inMemoryXadikWidget = { test: null, production: null };
-const inMemoryConversations = { test: null, production: null };
 let kvLimitBackoffUntil = 0;
 
 export function resetAiChatCachesForTest() {
   inMemoryAiConfigs.clear();
-  inMemoryXadikWidget.test = null;
-  inMemoryXadikWidget.production = null;
-  inMemoryConversations.test = null;
-  inMemoryConversations.production = null;
   kvLimitBackoffUntil = 0;
   resetXadikHandshakeCacheForTest();
+  resetChatbotStoresForTest();
+}
+
+async function shouldRouteToXadik(env, targetEnv, fetchImpl = fetch) {
+  const bucket = resolveEnvBucket(targetEnv);
+  if (bucket !== 'test') return { route: false, reason: 'test_only', active: null, xadik: null };
+  const [active, xadik] = await Promise.all([
+    readActiveEngine(env, bucket, fetchImpl),
+    readXadikHandshakeState(env, bucket, fetchImpl),
+  ]);
+  if (active.activeProvider !== 'xadik_ai') {
+    return { route: false, reason: 'xadik_not_active', active, xadik };
+  }
+  if (!xadik.connected || !xadik.widgetId) {
+    return { route: false, reason: 'xadik_not_connected', active, xadik };
+  }
+  return { route: true, reason: 'ok', active, xadik };
 }
 
 function isKvLimitError(err) {
@@ -192,24 +218,6 @@ function getFirestoreDocIdForAi(provider) {
   return `worker_test_ai_provider_${normalizeAiProvider(provider)}`;
 }
 
-export function resolveEnvBucket(targetEnv) {
-  return targetEnv === 'production' ? 'production' : 'test';
-}
-
-export function normalizeAiProvider(rawProvider) {
-  const p = String(rawProvider || 'kenax').trim().toLowerCase();
-  if (p === 'xadik' || p === 'xadik-ai' || p === 'xadik_ai') return 'xadik_ai';
-  if (p === 'muse' || p === 'muse_ai' || p === 'muse_custom' || p === 'custom') return 'custom';
-  if (p === 'xai_grok' || p === 'xai' || p === 'grok') return 'grok';
-  if (p === 'anthropic' || p === 'claude') return 'claude';
-  if (p === 'built-in' || p === 'builtin' || p === 'kenax_default' || p === 'kenax_builtin' || p === 'kenax') {
-    return 'kenax';
-  }
-  if (p === 'gemini' || p === 'google' || p === 'google_gemini') return 'gemini';
-  if (p === 'openai' || p === 'chatgpt' || p === 'gpt') return 'openai';
-  return AI_PROVIDER_LABELS[p] ? p : 'custom';
-}
-
 export function getAiProviderKvKey(envBucket, provider) {
   const bucket = resolveEnvBucket(envBucket);
   const norm = normalizeAiProvider(provider);
@@ -218,10 +226,6 @@ export function getAiProviderKvKey(envBucket, provider) {
 
 export function getXadikWidgetKvKey(envBucket) {
   return `${resolveEnvBucket(envBucket)}:xadik_ai_widget`;
-}
-
-export function getChatConversationsKvKey(envBucket) {
-  return `${resolveEnvBucket(envBucket)}:chatbot_conversations`;
 }
 
 export function maskApiKey(rawKey) {
@@ -313,6 +317,9 @@ async function decodeStoredAiRecord(raw, env, decryptSecret) {
     model: typeof obj.model === 'string' ? obj.model.trim() : '',
     baseUrl: typeof obj.baseUrl === 'string' ? obj.baseUrl.trim() : '',
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : null,
+    lastTestOk: typeof obj.lastTestOk === 'boolean' ? obj.lastTestOk : null,
+    lastTestedAt: typeof obj.lastTestedAt === 'string' ? obj.lastTestedAt : null,
+    lastTestMessage: typeof obj.lastTestMessage === 'string' ? obj.lastTestMessage : null,
     encrypted: Boolean(obj.enc),
     decryptError,
   };
@@ -435,6 +442,9 @@ async function readAiProviderConfig(env, targetEnv, rawProvider, decryptSecret, 
     source,
     storageBackend: savedApiKey ? storageBackend : envKey ? 'env' : 'none',
     updatedAt: (decoded && decoded.updatedAt) || null,
+    lastTestOk: decoded && typeof decoded.lastTestOk === 'boolean' ? decoded.lastTestOk : null,
+    lastTestedAt: (decoded && decoded.lastTestedAt) || null,
+    lastTestMessage: (decoded && decoded.lastTestMessage) || null,
   };
 }
 
@@ -517,7 +527,7 @@ async function writeAiProviderConfig(
     };
   }
 
-  if (provider !== 'kenax' && provider !== 'xadik_ai' && !nextApiKey) {
+  if (provider !== 'kenax' && provider !== 'xadik_ai' && provider !== 'off' && !nextApiKey) {
     return {
       ok: false,
       status: 400,
@@ -529,6 +539,12 @@ async function writeAiProviderConfig(
 
   const updatedAt = new Date().toISOString();
   const maskedKey = nextApiKey ? maskApiKey(nextApiKey) : '';
+  const nextLastTestOk = typeof fields.lastTestOk === 'boolean' ? fields.lastTestOk : prev.lastTestOk ?? null;
+  const nextLastTestedAt = fields.lastTestedAt || prev.lastTestedAt || null;
+  const nextLastTestMessage =
+    fields.lastTestMessage !== undefined
+      ? String(fields.lastTestMessage || '').slice(0, 300)
+      : prev.lastTestMessage || null;
 
   let record;
   const canEncrypt = Boolean(env.INTEGRATIONS_ENCRYPTION_KEY && typeof encryptSecret === 'function');
@@ -556,9 +572,29 @@ async function writeAiProviderConfig(
         message: 'Worker encryption verification failed. Check INTEGRATIONS_ENCRYPTION_KEY format.',
       };
     }
-    record = { v: 1, enc, maskedKey, model: nextModel, baseUrl: nextBaseUrl, updatedAt };
+    record = {
+      v: 1,
+      enc,
+      maskedKey,
+      model: nextModel,
+      baseUrl: nextBaseUrl,
+      updatedAt,
+      ...(nextLastTestOk !== null ? { lastTestOk: nextLastTestOk } : {}),
+      ...(nextLastTestedAt ? { lastTestedAt: nextLastTestedAt } : {}),
+      ...(nextLastTestMessage ? { lastTestMessage: nextLastTestMessage } : {}),
+    };
   } else {
-    record = { v: 1, apiKey: nextApiKey, maskedKey, model: nextModel, baseUrl: nextBaseUrl, updatedAt };
+    record = {
+      v: 1,
+      apiKey: nextApiKey,
+      maskedKey,
+      model: nextModel,
+      baseUrl: nextBaseUrl,
+      updatedAt,
+      ...(nextLastTestOk !== null ? { lastTestOk: nextLastTestOk } : {}),
+      ...(nextLastTestedAt ? { lastTestedAt: nextLastTestedAt } : {}),
+      ...(nextLastTestMessage ? { lastTestMessage: nextLastTestMessage } : {}),
+    };
   }
 
   const serialized = JSON.stringify(record);
@@ -628,6 +664,9 @@ async function writeAiProviderConfig(
     model: nextModel,
     baseUrl: nextBaseUrl,
     updatedAt,
+    lastTestOk: nextLastTestOk,
+    lastTestedAt: nextLastTestedAt,
+    lastTestMessage: nextLastTestMessage,
     encrypted: Boolean(record.enc),
   };
   inMemoryAiConfigs.set(kvKey, verifiedEntry);
@@ -654,7 +693,49 @@ async function writeAiProviderConfig(
     kvWarning: !kvVerified && kvError ? kvError : undefined,
     verifiedPersisted: true,
     updatedAt: verifiedEntry.updatedAt || updatedAt,
+    lastTestOk: verifiedEntry.lastTestOk ?? nextLastTestOk,
+    lastTestedAt: verifiedEntry.lastTestedAt || nextLastTestedAt,
+    lastTestMessage: verifiedEntry.lastTestMessage || nextLastTestMessage,
   };
+}
+
+async function recordAiProviderTestOutcome(
+  env,
+  targetEnv,
+  rawProvider,
+  { ok, message, model, testedAt },
+  encryptSecret,
+  decryptSecret,
+  fetchImpl = fetch
+) {
+  const bucket = resolveEnvBucket(targetEnv);
+  const provider = normalizeAiProvider(rawProvider);
+  if (provider === 'off' || provider === 'xadik_ai') return null;
+  const current = await readAiProviderConfig(env, bucket, provider, decryptSecret, fetchImpl);
+  if (provider !== 'kenax' && current.source !== 'saved' && !current.apiKey) {
+    return null;
+  }
+  if (provider === 'kenax' && current.source !== 'saved') {
+    // Do not try to create an empty record if KV isn't configured in test
+    const hasKv = Boolean(env && env.INTEGRATIONS_KV);
+    const hasFs = bucket === 'test' && isTestFirestoreAvailable(env);
+    if (!hasKv && !hasFs) return null;
+  }
+  return writeAiProviderConfig(
+    env,
+    bucket,
+    provider,
+    {
+      model: model || current.model,
+      baseUrl: current.baseUrl,
+      lastTestOk: Boolean(ok),
+      lastTestedAt: testedAt || new Date().toISOString(),
+      lastTestMessage: String(message || '').slice(0, 300),
+    },
+    encryptSecret,
+    decryptSecret,
+    fetchImpl
+  ).catch(() => null);
 }
 
 /**
@@ -664,94 +745,6 @@ async function writeAiProviderConfig(
  */
 export async function readXadikWidgetConfig(env, targetEnv, fetchImpl = fetch) {
   return readXadikHandshakeState(env, targetEnv, fetchImpl);
-}
-
-async function writeXadikWidgetConfig(env, targetEnv, widgetId, widgetEnabled, fetchImpl = fetch) {
-  const bucket = resolveEnvBucket(targetEnv);
-  const kvKey = getXadikWidgetKvKey(bucket);
-  const cleanId = String(widgetId || '').trim();
-  const nextEnabled = Boolean(widgetEnabled && cleanId);
-
-  if (cleanId && (cleanId.length < 3 || cleanId.length > 80 || /[^A-Za-z0-9_-]/.test(cleanId))) {
-    return {
-      ok: false,
-      status: 400,
-      error: 'invalid_widget_id',
-      message: 'Enter a valid XADIK Widget / Store ID.',
-    };
-  }
-  if (widgetEnabled && !cleanId) {
-    return {
-      ok: false,
-      status: 400,
-      error: 'widget_id_required',
-      message: 'Enter a valid XADIK Widget / Store ID before enabling the widget.',
-    };
-  }
-
-  const hasKv = Boolean(env && env.INTEGRATIONS_KV);
-  const hasTestFirestore = bucket === 'test' && isTestFirestoreAvailable(env);
-  if (!hasKv && !hasTestFirestore) {
-    return {
-      ok: false,
-      status: 503,
-      error: 'kv_not_configured',
-      message: 'INTEGRATIONS_KV is not configured for this Worker.',
-    };
-  }
-
-  const cfg = {
-    widgetId: cleanId,
-    widgetEnabled: nextEnabled,
-    enabled: nextEnabled,
-    env: bucket,
-    status: nextEnabled ? 'connected' : cleanId ? 'partial' : 'not_connected',
-    updatedAt: new Date().toISOString(),
-  };
-  const serialized = JSON.stringify(cfg);
-
-  let kvVerified = false;
-  let kvError = null;
-  let kvLimitHit = false;
-  if (hasKv) {
-    const putRes = await kvPutSafe(env, kvKey, serialized);
-    if (!putRes.ok) {
-      kvError = putRes.error;
-      kvLimitHit = putRes.limitHit;
-    } else {
-      const verifyRes = await kvGetWithVerifyRetries(env, kvKey, (rawVal) => {
-        try {
-          const parsed = JSON.parse(rawVal);
-          return parsed && typeof parsed === 'object' ? { ok: true, parsed } : { ok: false, reason: 'kv_invalid_json' };
-        } catch {
-          return { ok: false, reason: 'kv_parse_failed' };
-        }
-      });
-      kvVerified = verifyRes.ok;
-      if (!verifyRes.ok) {
-        kvError = verifyRes.error;
-        kvLimitHit = verifyRes.limitHit;
-      }
-    }
-  }
-
-  let fsVerified = false;
-  if (hasTestFirestore) {
-    const fsWrite = await writeTestFirestoreDoc(env, 'worker_test_xadik_ai_widget', serialized, fetchImpl);
-    fsVerified = fsWrite.ok;
-  }
-
-  if (!kvVerified && !fsVerified) {
-    return {
-      ok: false,
-      status: kvLimitHit ? 429 : 500,
-      error: kvLimitHit ? 'kv_limit_exceeded' : 'kv_verify_failed',
-      message: `Failed to verify XADIK widget config persistence in INTEGRATIONS_KV${kvError ? ` (${kvError})` : ''}.`,
-    };
-  }
-
-  inMemoryXadikWidget[bucket] = cfg;
-  return { ok: true, status: 200, ...cfg };
 }
 
 // ============================================================================
@@ -936,70 +929,7 @@ async function callAiProvider(fetchImpl, provider, model, apiKey, baseUrl, syste
   return String((choice.message && choice.message.content) || choice.text || '').trim();
 }
 
-// ============================================================================
-// SHARED CHATBOT CONVERSATION STORE (`<env>:chatbot_conversations`)
-// ============================================================================
-
-async function loadConversationsStore(env, targetEnv, fetchImpl = fetch) {
-  const bucket = resolveEnvBucket(targetEnv);
-  const kvKey = getChatConversationsKvKey(bucket);
-  let kvData = null;
-  let fsData = null;
-
-  const kvRes = await kvGetTextSafe(env, kvKey);
-  if (kvRes.ok && kvRes.value) {
-    try { kvData = JSON.parse(kvRes.value); } catch { kvData = null; }
-  }
-  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
-    const fsRes = await readTestFirestoreDoc(env, 'worker_test_chatbot_conversations', fetchImpl);
-    if (fsRes.ok && fsRes.payload) {
-      try { fsData = JSON.parse(fsRes.payload); } catch { fsData = null; }
-    }
-  }
-
-  let data = kvData;
-  if (fsData && Array.isArray(fsData.items)) {
-    const kvCount = Array.isArray(data?.items) ? data.items.length : 0;
-    const kvLatest = String(data?.items?.[0]?.lastMessageAt || data?.updatedAt || '');
-    const fsLatest = String(fsData.items?.[0]?.lastMessageAt || fsData.updatedAt || '');
-    if (!data || fsLatest > kvLatest || (fsLatest === kvLatest && fsData.items.length > kvCount)) {
-      data = fsData;
-    }
-  }
-  if (!data && inMemoryConversations[bucket]) {
-    data = inMemoryConversations[bucket];
-  }
-  if (!data || !Array.isArray(data.items)) {
-    data = { items: [], storageStartedAt: new Date().toISOString() };
-  }
-  return data;
-}
-
-async function saveConversationsStore(env, targetEnv, store, fetchImpl = fetch) {
-  const bucket = resolveEnvBucket(targetEnv);
-  const kvKey = getChatConversationsKvKey(bucket);
-  const trimmed = {
-    storageStartedAt: store.storageStartedAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    items: (Array.isArray(store.items) ? store.items : [])
-      .slice(0, MAX_STORED_CONVERSATIONS)
-      .map((conv) => ({
-        ...conv,
-        messages: (Array.isArray(conv.messages) ? conv.messages : []).slice(-MAX_MESSAGES_PER_CONVERSATION),
-      })),
-  };
-  const serialized = JSON.stringify(trimmed);
-  inMemoryConversations[bucket] = trimmed;
-  await kvPutSafe(env, kvKey, serialized);
-  if (bucket === 'test' && isTestFirestoreAvailable(env)) {
-    await writeTestFirestoreDoc(env, 'worker_test_chatbot_conversations', serialized, fetchImpl);
-  }
-  return trimmed;
-}
-
-function makeConversationId() {
-  return `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
+// Conversations persistence helpers are imported from `./chatbot-stores.js`.
 
 function computeFilterCounts(items) {
   let unread = 0;
@@ -1095,143 +1025,122 @@ function getVisitorIp(request) {
   );
 }
 
-async function appendChatExchange(env, targetEnv, payload, request, fetchImpl = fetch) {
-  const now = new Date().toISOString();
-  const store = await loadConversationsStore(env, targetEnv, fetchImpl);
-  const convId = String(payload.conversationId || '').trim() || makeConversationId();
-  const customerText = String(payload.customerText || '').trim().slice(0, MAX_CHAT_TEXT_LENGTH);
-  const botReplyText = String(payload.botReplyText || '').trim().slice(0, MAX_CHAT_TEXT_LENGTH);
-  const bucket = resolveEnvBucket(targetEnv);
-  const isTest = payload.isTest !== undefined ? Boolean(payload.isTest) : bucket === 'test';
-  const visitorIp = String(payload.visitorIp || getVisitorIp(request) || '').trim();
-
-  let idx = store.items.findIndex((c) => c.id === convId);
-  let conv;
-  if (idx === -1) {
-    conv = {
-      id: convId,
-      botId: String(payload.botId || 'kenax-default'),
-      botName: String(payload.botName || 'KenaX AI Assistant'),
-      customerName: String(payload.customerName || 'স্টোরফ্রন্ট ক্রেতা').slice(0, 100),
-      customerPhone: payload.customerPhone ? String(payload.customerPhone).slice(0, 32) : undefined,
-      visitorIp: visitorIp || undefined,
-      startedAt: now,
-      lastMessageAt: now,
-      updatedAt: now,
-      lastMessageText: '',
-      messageCount: 0,
-      unreadCount: 0,
-      outcome: payload.outcome || 'inquiry',
-      orderId: payload.orderId || undefined,
-      humanRequested: Boolean(payload.humanRequested),
-      humanTakeover: false,
-      aiEnabled: true,
-      customerBlocked: false,
-      isTest,
-      messages: [],
-    };
-    store.items.unshift(conv);
-  } else {
-    conv = store.items[idx];
-    if (payload.customerName) conv.customerName = String(payload.customerName).slice(0, 100);
-    if (payload.customerPhone) conv.customerPhone = String(payload.customerPhone).slice(0, 32);
-    if (visitorIp && !conv.visitorIp) conv.visitorIp = visitorIp;
-    if (payload.botId) conv.botId = String(payload.botId);
-    if (payload.botName) conv.botName = String(payload.botName);
-    if (payload.orderId) {
-      conv.orderId = String(payload.orderId);
-      conv.outcome = 'ordered';
-    } else if (payload.outcome && conv.outcome !== 'ordered') {
-      conv.outcome = String(payload.outcome);
-    }
-    if (payload.humanRequested) conv.humanRequested = true;
-  }
-
-  const msgs = Array.isArray(conv.messages) ? conv.messages : [];
-  if (customerText) {
-    msgs.push({
-      id: `m-c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-      sender: 'customer',
-      text: customerText,
-      timestamp: now,
-    });
-    conv.unreadCount = (Number(conv.unreadCount) || 0) + 1;
-    conv.lastMessageText = customerText;
-  }
-  if (botReplyText && !conv.humanTakeover) {
-    msgs.push({
-      id: `m-b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-      sender: 'bot',
-      text: botReplyText,
-      timestamp: new Date(Date.now() + 1).toISOString(),
-    });
-    conv.lastMessageText = botReplyText;
-  }
-
-  conv.messages = msgs.slice(-MAX_MESSAGES_PER_CONVERSATION);
-  conv.messageCount = conv.messages.length;
-  conv.lastMessageAt = now;
-  conv.updatedAt = now;
-
-  // Move conversation to front
-  store.items = [conv, ...store.items.filter((c) => c.id !== convId)];
-  await saveConversationsStore(env, targetEnv, store, fetchImpl);
-  return conv;
-}
+// `appendChatExchange` is imported from `./chatbot-stores.js` so `integration-api-routes.js`
+// and `ai-chat-routes.js` share the exact same persistence & rule-stat logic.
 
 // ============================================================================
-// MAIN ROUTE HANDLER (DELEGATED FROM `admin-api-routes.js`)
+// ALL 8 AI ENGINES BUILDER (ALWAYS RETURNS ALL 8 IN EXACT ORDER, ONE `isActive`)
 // ============================================================================
 
 export async function buildConnectedAiBrains(env, targetEnv, decryptSecret, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
+  const [activeEngine, xadik] = await Promise.all([
+    readActiveEngine(env, bucket, fetchImpl),
+    readXadikWidgetConfig(env, bucket, fetchImpl),
+  ]);
   const brains = [];
-  const providerOrder = ['gemini', 'openai', 'grok', 'claude', 'custom', 'kenax'];
 
-  for (const p of providerOrder) {
-    const c = await readAiProviderConfig(env, bucket, p, decryptSecret, fetchImpl);
-    if (!c.hasKey) continue;
-    const isBuiltIn = p === 'kenax';
+  for (const spec of AI_ENGINE_REGISTRY) {
+    if (spec.isOff) {
+      const isActive = activeEngine.activeProvider === 'off';
+      brains.push({
+        id: spec.brainId,
+        providerKey: spec.frontendKey,
+        name: spec.label,
+        shortLabel: spec.shortLabel,
+        provider: 'off',
+        connectionMethod: 'none',
+        model: 'off',
+        models: spec.models,
+        baseUrl: '',
+        isConnected: true,
+        isOff: true,
+        isActive,
+        canActivate: true,
+        hasKey: false,
+        configured: true,
+        keyStatus: 'off',
+        maskedKey: '',
+        source: 'none',
+        storageBackend: 'kv+firestore',
+        lastTestedAt: activeEngine.updatedAt || null,
+        lastTestOk: true,
+        lastTestMessage: 'চ্যাটবট বন্ধ মোড (স্টোরফ্রন্টে বাবল ও AI উত্তর বন্ধ থাকবে)',
+        updatedAt: activeEngine.updatedAt || null,
+      });
+      continue;
+    }
+
+    if (spec.key === 'xadik_ai') {
+      const isConnected = Boolean(xadik.connected && xadik.widgetId);
+      const isActive = activeEngine.activeProvider === 'xadik_ai';
+      brains.push({
+        id: spec.brainId,
+        providerKey: spec.frontendKey,
+        name: spec.label,
+        shortLabel: spec.shortLabel,
+        provider: 'xadik_ai',
+        connectionMethod: 'widget',
+        model: isActive ? activeEngine.activeModel : spec.defaultModel,
+        models: spec.models,
+        baseUrl: '',
+        isConnected,
+        isOff: false,
+        isActive,
+        canActivate: isConnected,
+        hasKey: false,
+        configured: isConnected,
+        keyStatus: isConnected ? 'connected' : 'not_connected',
+        maskedKey: '',
+        botOnline: Boolean(xadik.botOnline),
+        source: 'xadik_handshake',
+        storageBackend: 'kv+firestore',
+        widgetId: xadik.widgetId || '',
+        lastTestedAt: xadik.lastCheckedAt || xadik.updatedAt || null,
+        lastTestOk: isConnected,
+        lastTestMessage: isConnected
+          ? `XADIK AI সংযুক্ত (${xadik.widgetId})`
+          : xadik.lastError || 'XADIK AI এখনো সংযুক্ত হয়নি',
+        updatedAt: xadik.updatedAt || null,
+      });
+      continue;
+    }
+
+    const c = await readAiProviderConfig(env, bucket, spec.key, decryptSecret, fetchImpl);
+    const isBuiltIn = spec.isBuiltIn;
+    const isConnected = isBuiltIn ? true : Boolean(c.hasKey);
+    const isActive = activeEngine.activeProvider === spec.key;
+    const keyStatus = c.hasKey ? 'saved' : isBuiltIn ? 'builtin' : 'missing';
     brains.push({
-      id: isBuiltIn ? 'brain-kenax-default' : `brain-${p}`,
-      name: AI_PROVIDER_LABELS[p] || p,
-      provider: p === 'kenax' ? 'gemini' : p,
+      id: spec.brainId,
+      providerKey: spec.frontendKey,
+      name: spec.label,
+      shortLabel: spec.shortLabel,
+      provider: spec.key,
       connectionMethod: 'api_key',
-      model: c.model || AI_PROVIDER_DEFAULTS[p] || 'gemini-4-hydrogen',
+      model: isActive ? activeEngine.activeModel : (c.model || spec.defaultModel),
+      models: spec.models,
       baseUrl: c.baseUrl || '',
-      isConnected: true,
-      hasKey: true,
-      configured: true,
+      isConnected,
+      isOff: false,
+      isActive,
+      canActivate: isConnected,
+      hasKey: Boolean(c.hasKey),
+      configured: Boolean(c.hasKey),
+      keyStatus,
       maskedKey: c.maskedKey || '',
       source: c.source,
       storageBackend: c.storageBackend,
-      lastTestedAt: c.updatedAt || null,
-      lastTestOk: true,
-      lastTestMessage: `${AI_PROVIDER_LABELS[p]} সংযুক্ত (${c.model || AI_PROVIDER_DEFAULTS[p]})`,
+      lastTestedAt: c.lastTestedAt || c.updatedAt || null,
+      lastTestOk: typeof c.lastTestOk === 'boolean' ? c.lastTestOk : isConnected,
+      lastTestMessage:
+        c.lastTestMessage ||
+        (c.hasKey
+          ? `${spec.label} সংযুক্ত (${c.model || spec.defaultModel})`
+          : isBuiltIn
+            ? 'বিল্ট-ইন রুলস ও ক্যাটালগ ইঞ্জিন প্রস্তুত'
+            : `${spec.label} API কী যুক্ত করা হয়নি`),
       updatedAt: c.updatedAt || null,
-    });
-  }
-
-  const xadik = await readXadikWidgetConfig(env, bucket, fetchImpl);
-  if (xadik.enabled && xadik.widgetId) {
-    brains.push({
-      id: 'brain-xadik-ai',
-      name: 'XADIK AI',
-      provider: 'xadik_ai',
-      connectionMethod: 'widget',
-      model: 'xadik-widget',
-      baseUrl: '',
-      isConnected: true,
-      hasKey: false,
-      configured: true,
-      maskedKey: '',
-      source: 'xadik_widget',
-      storageBackend: 'kv+firestore',
-      widgetId: xadik.widgetId,
-      lastTestedAt: xadik.updatedAt || null,
-      lastTestOk: true,
-      lastTestMessage: `XADIK AI Widget সক্রিয় (${xadik.widgetId})`,
-      updatedAt: xadik.updatedAt || null,
     });
   }
 
@@ -1252,18 +1161,28 @@ export async function handleAiAndChatRoutes({
 }) {
   const bucket = resolveEnvBucket(targetEnv);
 
-  // ── 1. Public Storefront XADIK Widget Config ─────────────────────────────
+  // ── 1. Public Storefront XADIK Widget & Active Engine Config ─────────────
   if (pathname === '/api/storefront/xadik-widget' && request.method === 'GET') {
-    const cfg = await readXadikWidgetConfig(env, bucket, fetchImpl);
+    const [cfg, activeEngine] = await Promise.all([
+      readXadikWidgetConfig(env, bucket, fetchImpl),
+      readActiveEngine(env, bucket, fetchImpl),
+    ]);
+    const isBotOff = activeEngine.activeProvider === 'off';
+    const isActiveBrain = activeEngine.activeProvider === 'xadik_ai';
+    const effectiveEnabled = Boolean(cfg.enabled && cfg.connected && isActiveBrain && !isBotOff);
     return jsonResponse(
       {
         ok: true,
         env: bucket,
         widgetId: cfg.widgetId,
-        widgetEnabled: cfg.widgetEnabled,
-        enabled: cfg.enabled,
+        widgetEnabled: isBotOff ? false : cfg.widgetEnabled,
+        enabled: effectiveEnabled,
         connected: cfg.connected,
-        botOnline: cfg.botOnline,
+        botOnline: Boolean(cfg.botOnline && isActiveBrain && !isBotOff),
+        botOff: isBotOff,
+        isActiveBrain,
+        activeProvider: activeEngine.activeProvider,
+        activeEngine,
         error: cfg.error,
         xadikConfirmed: cfg.xadikConfirmed,
         remoteStatus: cfg.remoteStatus,
@@ -1496,43 +1415,397 @@ export async function handleAiAndChatRoutes({
     const store = await loadConversationsStore(env, bucket, fetchImpl);
 
     if (pathname === '/api/admin/chatbot/overview' && request.method === 'GET') {
-      const all = store.items || [];
-      const live = bucket === 'test' ? all : all.filter((c) => !c.isTest);
-      const test = all.filter((c) => Boolean(c.isTest));
-      const orders = live.filter((c) => c.outcome === 'ordered').length;
-      const handoffs = live.filter((c) => c.humanRequested || c.outcome === 'agent_handoff').length;
-      const conversionRate = live.length > 0 ? Math.round((orders / live.length) * 100) : 0;
-      const brains = await buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl);
+      const [
+        brains,
+        activeEngine,
+        retention,
+        ruleStatsStore,
+        unansweredStore,
+        memoryStore,
+        botOrdersStore,
+        settingsStore,
+      ] = await Promise.all([
+        buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl),
+        readActiveEngine(env, bucket, fetchImpl),
+        loadRetentionStore(env, bucket, fetchImpl),
+        loadRuleStatsStore(env, bucket, fetchImpl),
+        loadUnansweredStore(env, bucket, fetchImpl),
+        loadMemoryStore(env, bucket, fetchImpl),
+        loadBotOrdersStore(env, bucket, fetchImpl),
+        loadChatbotSettingsStore(env, bucket, fetchImpl),
+      ]);
+      const computed = computeChatbotOverviewAnalytics({
+        conversations: store.items || [],
+        botOrders: botOrdersStore.items || [],
+        ruleStatsMap: ruleStatsStore.stats || {},
+        unansweredItems: unansweredStore.items || [],
+        memoryItems: memoryStore.items || [],
+        bucket,
+      });
       return jsonResponse(
         {
           ok: true,
           env: bucket,
           brains,
-          connectedCount: brains.filter((b) => b.isConnected).length,
-          retention: { autoDeleteEnabled: false, autoDeletePeriod: '7d', memoryRetentionDays: 90 },
+          activeEngine,
+          settings: settingsStore,
+          connectedCount: brains.filter((b) => !b.isOff && b.isConnected).length,
+          retention,
           cleanupJustRan: false,
           cleanupJustRemoved: 0,
-          ruleStats: {},
-          analytics: {
-            daily: [],
-            byBot: [],
-            totals: {
-              conversations: live.length,
-              orders,
-              unanswered: 0,
-              agentHandoffs: handoffs,
-              conversionRate,
-            },
-            deletedConversationIds: [],
-          },
-          testSummary: {
-            testConversations: test.length,
-            testUnanswered: 0,
-            testMemories: 0,
-            testOrderIds: test.map((c) => c.orderId).filter(Boolean),
-          },
-          unansweredOpen: 0,
+          ruleStats: computed.ruleStats,
+          ruleStatsDetailed: computed.ruleStatsDetailed,
+          analytics: computed.analytics,
+          testSummary: computed.testSummary,
+          unansweredOpen: computed.unansweredOpen,
         },
+        200,
+        request,
+        env
+      );
+    }
+
+    if (pathname === '/api/admin/chatbot/settings' && request.method === 'GET') {
+      const [settings, activeEngine] = await Promise.all([
+        loadChatbotSettingsStore(env, bucket, fetchImpl),
+        readActiveEngine(env, bucket, fetchImpl),
+      ]);
+      return jsonResponse({ ok: true, env: bucket, settings, activeEngine }, 200, request, env);
+    }
+
+    if (pathname === '/api/admin/chatbot/settings' && (request.method === 'PUT' || request.method === 'POST')) {
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const incoming = body.settings && typeof body.settings === 'object' ? body.settings : body;
+      const savedRes = await saveChatbotSettingsStore(
+        env,
+        bucket,
+        { ...incoming, updatedBy: 'kenax', respectLww: false },
+        fetchImpl
+      );
+      if (body.activeProvider || body.provider) {
+        await writeActiveEngine(env, bucket, { provider: body.activeProvider || body.provider, model: body.model }, fetchImpl);
+      }
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'settings',
+          payload: { settings: savedRes.settings },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse(
+        { ok: true, env: bucket, settings: savedRes.settings, xadikSync },
+        200,
+        request,
+        env
+      );
+    }
+
+    if (pathname === '/api/admin/chatbot/rules' && request.method === 'GET') {
+      const [rulesStore, ruleStatsStore] = await Promise.all([
+        loadChatbotRulesStore(env, bucket, fetchImpl),
+        loadRuleStatsStore(env, bucket, fetchImpl),
+      ]);
+      return jsonResponse(
+        { ok: true, env: bucket, ...rulesStore, ruleStats: ruleStatsStore.stats || {} },
+        200,
+        request,
+        env
+      );
+    }
+
+    if (pathname === '/api/admin/chatbot/rules' && (request.method === 'PUT' || request.method === 'POST')) {
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const saved = await saveChatbotRulesStore(
+        env,
+        bucket,
+        {
+          rules: body.rules || body.templates,
+          guardrails: body.guardrails,
+          orderFlow: body.orderFlow,
+          fallbackMessage: body.fallbackMessage,
+          mergeById: false,
+          updatedBy: 'kenax',
+        },
+        fetchImpl
+      );
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'templates',
+          payload: {
+            rules: saved.rules,
+            guardrails: saved.guardrails,
+            orderFlow: saved.orderFlow,
+            fallbackMessage: saved.fallbackMessage,
+          },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse({ ok: true, env: bucket, saved: true, ...saved, xadikSync }, 200, request, env);
+    }
+
+    if (pathname === '/api/admin/chatbot/retention' && request.method === 'GET') {
+      const retention = await loadRetentionStore(env, bucket, fetchImpl);
+      return jsonResponse({ ok: true, env: bucket, retention }, 200, request, env);
+    }
+
+    if (pathname === '/api/admin/chatbot/retention' && (request.method === 'PUT' || request.method === 'POST')) {
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const retention = await saveRetentionStore(env, bucket, body, fetchImpl);
+      return jsonResponse({ ok: true, env: bucket, retention }, 200, request, env);
+    }
+
+    if (pathname === '/api/admin/chatbot/memory' && request.method === 'GET') {
+      const q = toAsciiDigits(url.searchParams.get('search') || '').trim().toLowerCase();
+      const qDigits = q.replace(/\D/g, '');
+      const onlyTest = url.searchParams.get('onlyTest') === 'true';
+      const [activeEngine, routeInfo] = await Promise.all([
+        readActiveEngine(env, bucket, fetchImpl),
+        shouldRouteToXadik(env, bucket, fetchImpl),
+      ]);
+      let memStore = await loadMemoryStore(env, bucket, fetchImpl);
+      if (!memStore.backfilledAt) {
+        const botOrdersStore = await loadBotOrdersStore(env, bucket, fetchImpl);
+        const bf = await backfillCustomerMemoriesOnce(
+          env,
+          bucket,
+          {
+            orders: botOrdersStore.items || [],
+            conversations: store.items || [],
+            syncStatus: routeInfo.route ? 'synced' : 'local',
+            force: false,
+          },
+          fetchImpl
+        );
+        memStore = {
+          items: bf.memories,
+          backfilledAt: bf.backfilledAt,
+          lastBackfillCount: bf.lastBackfillCount,
+        };
+      }
+      const items = (memStore.items || []).filter((m) => {
+        if (onlyTest && !m.isTest) return false;
+        if (q) {
+          const phoneDigits = normalizeBdPhone11(m.phone);
+          const hay = [
+            m.name,
+            m.phone,
+            m.address,
+            m.area,
+            m.district,
+            m.notes,
+            ...(m.productsBought || []),
+            ...(m.pastOrderIds || []),
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          const phoneMatch = qDigits.length >= 3 && phoneDigits.includes(qDigits);
+          if (!hay.includes(q) && !phoneMatch) return false;
+        }
+        return true;
+      });
+      return jsonResponse(
+        {
+          ok: true,
+          env: bucket,
+          memories: items,
+          items,
+          count: items.length,
+          backfilledAt: memStore.backfilledAt || null,
+          lastBackfillCount: Number(memStore.lastBackfillCount || 0),
+          activeProvider: activeEngine.activeProvider,
+          xadikActive: Boolean(routeInfo.route),
+          xadikConnected: Boolean(routeInfo.xadik?.connected && routeInfo.xadik?.widgetId),
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    if (pathname === '/api/admin/chatbot/memory/sync' && request.method === 'POST') {
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const externalOrders = Array.isArray(body.orders) ? body.orders : [];
+      const [botOrdersStore, activeEngine, routeInfo] = await Promise.all([
+        loadBotOrdersStore(env, bucket, fetchImpl),
+        readActiveEngine(env, bucket, fetchImpl),
+        shouldRouteToXadik(env, bucket, fetchImpl),
+      ]);
+      const bf = await backfillCustomerMemoriesOnce(
+        env,
+        bucket,
+        {
+          orders: [...externalOrders, ...(botOrdersStore.items || [])],
+          conversations: store.items || [],
+          syncStatus: routeInfo.route ? 'synced' : 'local',
+          force: Boolean(body.force),
+        },
+        fetchImpl
+      );
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route && bf.memories.length > 0) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'memory',
+          payload: { items: bf.memories.slice(0, 100) },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse(
+        {
+          ok: true,
+          env: bucket,
+          syncedCount: bf.totalCount,
+          newlyCreatedCount: bf.newlyCreatedCount,
+          lastBackfillCount: bf.lastBackfillCount,
+          backfilledAt: bf.backfilledAt,
+          memories: bf.memories,
+          items: bf.memories,
+          activeProvider: activeEngine.activeProvider,
+          xadikActive: Boolean(routeInfo.route),
+          xadikSync,
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    const memItemMatch = pathname.match(/^\/api\/admin\/chatbot\/memory\/([^/]+)$/);
+    if (memItemMatch && (request.method === 'PUT' || request.method === 'PATCH')) {
+      const rawPhone = decodeURIComponent(memItemMatch[1]);
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      const res = await updateCustomerMemoryNote(
+        env,
+        bucket,
+        rawPhone,
+        {
+          notes: body.notes,
+          name: body.name,
+          address: body.address,
+          area: body.area,
+          district: body.district,
+          syncStatus: routeInfo.route ? 'synced' : 'local',
+        },
+        fetchImpl
+      );
+      if (!res.ok) {
+        return jsonResponse(
+          { ok: false, error: res.error, message: 'Customer memory record not found.' },
+          res.error === 'invalid_phone' ? 400 : 404,
+          request,
+          env
+        );
+      }
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'memory',
+          payload: { items: [res.memory] },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse({ ok: true, memory: res.memory, xadikSync }, 200, request, env);
+    }
+
+    if (memItemMatch && request.method === 'DELETE') {
+      const rawPhone = decodeURIComponent(memItemMatch[1]);
+      const normalizedPhone = normalizeBdPhone11(rawPhone) || rawPhone;
+      const removed = await deleteCustomerMemory(env, bucket, normalizedPhone, fetchImpl);
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      let xadikSync = { skipped: true, reason: routeInfo.reason };
+      if (routeInfo.route && removed > 0) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'memory',
+          payload: { action: 'delete', deleted: true, phone: normalizedPhone },
+          decryptSecret,
+          fetchImpl,
+        });
+      }
+      return jsonResponse({ ok: true, removed, phone: normalizedPhone, xadikSync }, 200, request, env);
+    }
+
+    if (pathname === '/api/admin/chatbot/unanswered' && request.method === 'GET') {
+      const uStore = await loadUnansweredStore(env, bucket, fetchImpl);
+      const qaStore = await loadQaStore(env, bucket, fetchImpl);
+      return jsonResponse(
+        { ok: true, env: bucket, items: uStore.items || [], unanswered: uStore.items || [], qa: qaStore.items || [] },
+        200,
+        request,
+        env
+      );
+    }
+
+    const resolveUnansweredMatch = pathname.match(/^\/api\/admin\/chatbot\/unanswered\/([^/]+)\/resolve$/);
+    if (resolveUnansweredMatch && request.method === 'POST') {
+      const id = decodeURIComponent(resolveUnansweredMatch[1]);
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const uStore = await loadUnansweredStore(env, bucket, fetchImpl);
+      const item = (uStore.items || []).find((u) => String(u.id) === id);
+      if (item) {
+        item.resolved = true;
+        item.answer = String(body.answer || '').slice(0, 1500);
+        item.resolvedAt = new Date().toISOString();
+        await saveUnansweredStore(env, bucket, uStore, fetchImpl);
+      }
+      return jsonResponse({ ok: true, resolved: Boolean(item) }, 200, request, env);
+    }
+
+    if (pathname === '/api/admin/chatbot/qa' && request.method === 'POST') {
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const q = String(body.question || '').trim();
+      const a = String(body.answer || '').trim();
+      if (!q || !a) return jsonResponse({ ok: false, error: 'qa_fields_required' }, 400, request, env);
+      const qaStore = await loadQaStore(env, bucket, fetchImpl);
+      const entry = {
+        id: `qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        question: q.slice(0, 500),
+        answer: a.slice(0, 2000),
+        createdAt: new Date().toISOString(),
+      };
+      qaStore.items = [entry, ...(qaStore.items || [])];
+      await saveQaStore(env, bucket, qaStore, fetchImpl);
+      return jsonResponse({ ok: true, item: entry, items: qaStore.items }, 200, request, env);
+    }
+
+    const qaDeleteMatch = pathname.match(/^\/api\/admin\/chatbot\/qa\/([^/]+)$/);
+    if (qaDeleteMatch && request.method === 'DELETE') {
+      const id = decodeURIComponent(qaDeleteMatch[1]);
+      const qaStore = await loadQaStore(env, bucket, fetchImpl);
+      qaStore.items = (qaStore.items || []).filter((x) => String(x.id) !== id);
+      await saveQaStore(env, bucket, qaStore, fetchImpl);
+      return jsonResponse({ ok: true, deleted: true }, 200, request, env);
+    }
+
+    if (pathname === '/api/admin/chatbot/orders' && request.method === 'GET') {
+      const ordersStore = await loadBotOrdersStore(env, bucket, fetchImpl);
+      return jsonResponse(
+        { ok: true, env: bucket, orders: ordersStore.items || [], count: (ordersStore.items || []).length },
         200,
         request,
         env
@@ -1627,6 +1900,8 @@ export async function handleAiAndChatRoutes({
           id: `m-s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
           sender: 'staff',
           staffName: String(auth.email || 'Staff').split('@')[0],
+          sourceBot: 'human',
+          sourceBotLabel: 'Human',
           text: text || '[Image]',
           imageUrl: typeof body.imageUrl === 'string' && /^https?:|^data:image\/(png|jpeg|jpg|webp);base64,/i.test(body.imageUrl) ? body.imageUrl : undefined,
           timestamp: now,
@@ -1639,7 +1914,28 @@ export async function handleAiAndChatRoutes({
         conv.humanTakeover = true;
         conv.unreadCount = 0;
         await saveConversationsStore(env, bucket, store, fetchImpl);
-        return jsonResponse({ ok: true, conversation: conv }, 200, request, env);
+
+        const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+        let xadikSync = { skipped: true, reason: routeInfo.reason };
+        if (routeInfo.route && conv.sourceBot === 'xadik_ai') {
+          xadikSync = await pushXadikSyncEvent({
+            env,
+            targetEnv: bucket,
+            kind: 'message',
+            payload: {
+              conversationId: conv.id,
+              sender: 'human',
+              staffName: msg.staffName,
+              text: msg.text,
+              externalMessageId: msg.id,
+              customerName: conv.customerName,
+              customerPhone: conv.customerPhone,
+            },
+            decryptSecret,
+            fetchImpl,
+          });
+        }
+        return jsonResponse({ ok: true, conversation: conv, xadikSync }, 200, request, env);
       }
 
       if (action === 'takeover' && request.method === 'POST') {
@@ -1731,6 +2027,29 @@ export async function handleAiAndChatRoutes({
   if (pathname === '/api/chatbot/record-order' && request.method === 'POST') {
     const parsed = await safeReadJson(request);
     const body = (parsed && parsed.data) || {};
+    const activeEngine = await readActiveEngine(env, bucket, fetchImpl);
+    const sourceBot = normalizeAiProvider(body.sourceBot || body.botId || activeEngine.activeProvider);
+    const spec = getEngineSpec(sourceBot);
+    const isTest = body.isTest !== undefined ? Boolean(body.isTest) : bucket === 'test';
+    const orderId = String(body.orderId || body.id || '').trim();
+    let recordedOrder = null;
+    if (orderId) {
+      const rec = await recordBotOrderInStore(
+        env,
+        bucket,
+        {
+          ...body,
+          orderId,
+          sourceBot,
+          sourceBotLabel: body.sourceBotLabel || spec.shortLabel,
+          botId: body.botId || spec.brainId,
+          botName: body.botName || spec.label,
+          isTest,
+        },
+        fetchImpl
+      );
+      recordedOrder = rec.order || null;
+    }
     if (body.conversationId) {
       await appendChatExchange(
         env,
@@ -1739,15 +2058,76 @@ export async function handleAiAndChatRoutes({
           conversationId: body.conversationId,
           customerName: body.customerName,
           customerPhone: body.customerPhone,
-          orderId: body.orderId,
+          orderId,
           outcome: 'ordered',
-          isTest: body.isTest,
+          sourceBot,
+          sourceBotLabel: body.sourceBotLabel || spec.shortLabel,
+          botId: body.botId || spec.brainId,
+          botName: body.botName || spec.label,
+          isTest,
         },
         request,
         fetchImpl
       );
     }
-    return jsonResponse({ ok: true }, 200, request, env);
+    const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+    let xadikSync = { skipped: true, reason: routeInfo.reason };
+    if (routeInfo.route && recordedOrder) {
+      xadikSync = await pushXadikSyncEvent({
+        env,
+        targetEnv: bucket,
+        kind: 'order',
+        payload: { order: recordedOrder, ...recordedOrder },
+        decryptSecret,
+        fetchImpl,
+      });
+    }
+    return jsonResponse({ ok: true, order: recordedOrder, xadikSync }, 200, request, env);
+  }
+
+  if (pathname === '/api/chatbot/memory/capture' && request.method === 'POST') {
+    const parsed = await safeReadJson(request);
+    const body = (parsed && parsed.data) || {};
+    const phoneKey = normalizeBdPhone11(body.phone || body.customerPhone || body.customerMobile || body.deliveryMobile);
+    if (!phoneKey) {
+      return jsonResponse({ ok: true, captured: false, reason: 'valid_bd_phone_required' }, 200, request, env);
+    }
+    const [activeEngine, routeInfo] = await Promise.all([
+      readActiveEngine(env, bucket, fetchImpl),
+      shouldRouteToXadik(env, bucket, fetchImpl),
+    ]);
+    const sourceBot = normalizeAiProvider(body.sourceBot || activeEngine.activeProvider || 'kenax');
+    const saved = await upsertCustomerMemory(
+      env,
+      bucket,
+      {
+        phone: phoneKey,
+        name: body.customerName || body.deliveryName || body.name,
+        address: body.customerAddress || body.deliveryAddress || body.address,
+        area: body.area || body.upazila,
+        district: body.district || body.division,
+        orderId: body.orderId || body.id,
+        items: Array.isArray(body.items) ? body.items : [],
+        totalAmount: body.totalAmount ?? body.total,
+        lastOrderDate: body.lastOrderDate || body.createdAt,
+        sourceBot,
+        syncStatus: routeInfo.route ? 'synced' : 'local',
+        isTest: Boolean(body.isTest ?? bucket === 'test'),
+      },
+      fetchImpl
+    );
+    let xadikSync = { skipped: true, reason: routeInfo.reason };
+    if (routeInfo.route && saved) {
+      xadikSync = await pushXadikSyncEvent({
+        env,
+        targetEnv: bucket,
+        kind: 'memory',
+        payload: { items: [saved] },
+        decryptSecret,
+        fetchImpl,
+      });
+    }
+    return jsonResponse({ ok: true, captured: Boolean(saved), memory: saved, xadikSync }, 200, request, env);
   }
 
   if (pathname === '/api/chatbot/log-exchange' && request.method === 'POST') {
@@ -1758,8 +2138,77 @@ export async function handleAiAndChatRoutes({
     if (!customerText && !botReplyText) {
       return jsonResponse({ ok: false, error: 'empty_exchange' }, 400, request, env);
     }
-    const conv = await appendChatExchange(env, bucket, body, request, fetchImpl);
-    return jsonResponse({ ok: true, conversationId: conv.id }, 200, request, env);
+    const activeEngine = await readActiveEngine(env, bucket, fetchImpl);
+    if (activeEngine.activeProvider === 'off') {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'chatbot_disabled',
+          botOff: true,
+          message: 'চ্যাটবট বর্তমানে বন্ধ (OFF) আছে।',
+        },
+        403,
+        request,
+        env
+      );
+    }
+    const sourceBot = normalizeAiProvider(body.sourceBot || activeEngine.activeProvider);
+    const spec = getEngineSpec(sourceBot);
+    const extractedPhones = customerText ? extractBdPhonesFromText(customerText) : [];
+    const verifiedPhone = normalizeBdPhone11(body.customerPhone || extractedPhones[0]);
+    const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+    const conv = await appendChatExchange(
+      env,
+      bucket,
+      {
+        ...body,
+        ...(verifiedPhone ? { customerPhone: verifiedPhone } : {}),
+        sourceBot,
+        sourceBotLabel: body.sourceBotLabel || spec.shortLabel,
+        botId: body.botId || spec.brainId,
+        botName: body.botName || spec.label,
+        syncStatus: routeInfo.route ? 'synced' : 'local',
+      },
+      request,
+      fetchImpl
+    );
+    let xadikSync = { skipped: true, reason: routeInfo.reason };
+    if (routeInfo.route && customerText) {
+      xadikSync = await pushXadikSyncEvent({
+        env,
+        targetEnv: bucket,
+        kind: 'message',
+        payload: {
+          conversationId: conv.id,
+          customerName: conv.customerName,
+          customerPhone: conv.customerPhone,
+          customerText,
+          botReplyText,
+          sourceBot: 'xadik_ai',
+        },
+        decryptSecret,
+        fetchImpl,
+      });
+      if (conv.customerPhone) {
+        const mem = await findOwnCustomerMemoryByPhone(env, bucket, conv.customerPhone, fetchImpl);
+        if (mem) {
+          await pushXadikSyncEvent({
+            env,
+            targetEnv: bucket,
+            kind: 'memory',
+            payload: { items: [{ ...mem, syncStatus: 'synced' }] },
+            decryptSecret,
+            fetchImpl,
+          });
+        }
+      }
+    }
+    return jsonResponse(
+      { ok: true, conversationId: conv.id, sourceBot: conv.sourceBot, sourceBotLabel: conv.sourceBotLabel, xadikSync },
+      200,
+      request,
+      env
+    );
   }
 
   // ── 5. AI Assistant Setup, Simulator, Storefront Respond & AI Brains ─────
@@ -1785,6 +2234,13 @@ export async function handleAiAndChatRoutes({
 
   const runAi = async (rawProvider, body, question) => {
     const provider = normalizeAiProvider(rawProvider);
+    if (provider === 'off') {
+      const msg = 'কোনো Chatbot নয় (OFF) মোড সক্রিয় আছে — স্টোরফ্রন্টে কোনো AI উত্তর যাবে না।';
+      return {
+        status: 403,
+        payload: { ok: false, error: 'chatbot_disabled', botOff: true, message: msg, reply: '', provider, model: 'off' },
+      };
+    }
     const cfg = await readAiProviderConfig(env, bucket, provider, decryptSecret, fetchImpl);
     const model = String(body.model || cfg.model || AI_PROVIDER_DEFAULTS[provider]).trim();
     const inlineKey = String(body.apiKey || '').trim();
@@ -1906,20 +2362,155 @@ export async function handleAiAndChatRoutes({
   const parsedBody = request.method === 'GET' ? { data: {} } : await safeReadJson(request);
   const body = (parsedBody && parsedBody.data) || {};
 
+  if (pathname === '/api/admin/ai-assistant/active-engine' && request.method === 'GET') {
+    const [activeEngine, brains] = await Promise.all([
+      readActiveEngine(env, bucket, fetchImpl),
+      buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl),
+    ]);
+    return jsonResponse({ ok: true, env: bucket, activeEngine, brains }, 200, request, env);
+  }
+
+  if (pathname === '/api/admin/ai-assistant/activate-engine' && request.method === 'POST') {
+    const targetProvider = normalizeAiProvider(body.provider || body.activeProvider || body.brainId);
+    const spec = getEngineSpec(targetProvider);
+    const nextModel = String(body.model || spec.defaultModel).trim() || spec.defaultModel;
+
+    if (targetProvider === 'xadik_ai') {
+      const xadik = await readXadikWidgetConfig(env, bucket, fetchImpl);
+      if (!xadik.connected || !xadik.widgetId) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'xadik_not_connected',
+            message: 'আগে XADIK connect করুন। XADIK AI এখনো সংযুক্ত হয়নি।',
+          },
+          400,
+          request,
+          env
+        );
+      }
+    } else if (spec.requiresKey) {
+      const cfg = await readAiProviderConfig(env, bucket, targetProvider, decryptSecret, fetchImpl);
+      if (!cfg.hasKey) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'api_key_missing',
+            message: `আগে API Key দিন। ${spec.label} সক্রিয় করার আগে API কী সংরক্ষণ করুন।`,
+          },
+          400,
+          request,
+          env
+        );
+      }
+    }
+
+    const activeEngine = await writeActiveEngine(
+      env,
+      bucket,
+      { provider: targetProvider, model: nextModel },
+      fetchImpl
+    );
+    // Keep botEnabled in chatbot_settings synchronized with OFF vs active engine
+    await saveChatbotSettingsStore(
+      env,
+      bucket,
+      { botEnabled: targetProvider !== 'off', updatedBy: 'kenax', respectLww: false },
+      fetchImpl
+    ).catch(() => {});
+
+    const brains = await buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl);
+    return jsonResponse(
+      {
+        ok: true,
+        env: bucket,
+        activeEngine,
+        brains,
+        message:
+          targetProvider === 'off'
+            ? 'কোনো Chatbot নয় (OFF) সক্রিয় হয়েছে — স্টোরফ্রন্ট চ্যাট বাবল ও AI উত্তর এখন বন্ধ থাকবে।'
+            : `${spec.label} এখন সক্রিয় ইঞ্জিন হিসেবে চালু আছে।`,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
   if (pathname === '/api/admin/ai-assistant/key-status' && request.method === 'GET') {
+    const activeEngine = await readActiveEngine(env, bucket, fetchImpl);
+    const xadikCfg = await readXadikWidgetConfig(env, bucket, fetchImpl);
     const providers = {};
-    for (const p of Object.keys(AI_PROVIDER_LABELS)) {
+    for (const spec of AI_ENGINE_REGISTRY) {
+      const p = spec.key;
+      if (spec.isOff) {
+        providers[p] = {
+          provider: p,
+          label: spec.label,
+          shortLabel: spec.shortLabel,
+          models: spec.models,
+          hasKey: false,
+          configured: true,
+          connected: true,
+          isOff: true,
+          keyStatus: 'off',
+          isActive: activeEngine.activeProvider === 'off',
+          maskedKey: '',
+          source: 'none',
+          storageBackend: 'kv+firestore',
+          model: 'off',
+          baseUrl: '',
+          lastTestOk: true,
+          lastTestedAt: activeEngine.updatedAt || null,
+          lastTestMessage: 'চ্যাটবট বন্ধ মোড',
+          updatedAt: activeEngine.updatedAt || null,
+        };
+        continue;
+      }
+      if (p === 'xadik_ai') {
+        const connected = Boolean(xadikCfg.connected && xadikCfg.widgetId);
+        providers[p] = {
+          provider: p,
+          label: spec.label,
+          shortLabel: spec.shortLabel,
+          models: spec.models,
+          hasKey: false,
+          configured: connected,
+          connected,
+          botOnline: Boolean(xadikCfg.botOnline),
+          keyStatus: connected ? 'connected' : 'not_connected',
+          isActive: activeEngine.activeProvider === 'xadik_ai',
+          maskedKey: '',
+          widgetId: xadikCfg.widgetId || '',
+          source: 'xadik_handshake',
+          storageBackend: 'kv+firestore',
+          model: spec.defaultModel,
+          baseUrl: '',
+          lastTestOk: connected,
+          lastTestedAt: xadikCfg.lastCheckedAt || xadikCfg.updatedAt || null,
+          lastTestMessage: connected ? `XADIK AI সংযুক্ত (${xadikCfg.widgetId})` : xadikCfg.lastError || null,
+          updatedAt: xadikCfg.updatedAt || null,
+        };
+        continue;
+      }
       const c = await readAiProviderConfig(env, bucket, p, decryptSecret, fetchImpl);
       providers[p] = {
         provider: p,
-        label: AI_PROVIDER_LABELS[p],
+        label: spec.label,
+        shortLabel: spec.shortLabel,
+        models: spec.models,
         hasKey: c.hasKey,
         configured: c.configured,
+        keyStatus: c.hasKey ? 'saved' : spec.isBuiltIn ? 'builtin' : 'missing',
+        isActive: activeEngine.activeProvider === p,
         maskedKey: c.maskedKey,
         source: c.source,
         storageBackend: c.storageBackend,
-        model: c.model,
+        model: c.model || spec.defaultModel,
         baseUrl: c.baseUrl,
+        lastTestOk: typeof c.lastTestOk === 'boolean' ? c.lastTestOk : null,
+        lastTestedAt: c.lastTestedAt || c.updatedAt || null,
+        lastTestMessage: c.lastTestMessage || null,
         updatedAt: c.updatedAt,
       };
     }
@@ -1929,7 +2520,7 @@ export async function handleAiAndChatRoutes({
         providers[aliasKey] = { ...providers[canonicalKey], provider: aliasKey };
       }
     }
-    const provider = normalizeAiProvider(url.searchParams.get('provider') || 'kenax');
+    const provider = normalizeAiProvider(url.searchParams.get('provider') || activeEngine.activeProvider || 'kenax');
     const selected = providers[provider];
     return jsonResponse(
       {
@@ -1937,12 +2528,16 @@ export async function handleAiAndChatRoutes({
         env: bucket,
         kvKey: getAiProviderKvKey(bucket, provider),
         provider,
+        activeEngine,
         hasKey: selected.hasKey,
         configured: selected.configured,
         maskedKey: selected.maskedKey,
         source: selected.source,
         storageBackend: selected.storageBackend,
         model: selected.model,
+        lastTestOk: selected.lastTestOk ?? null,
+        lastTestedAt: selected.lastTestedAt ?? null,
+        lastTestMessage: selected.lastTestMessage ?? null,
         providers,
       },
       200,
@@ -1988,6 +2583,9 @@ export async function handleAiAndChatRoutes({
         kvWarning: saved.kvWarning,
         verifiedPersisted: saved.verifiedPersisted,
         updatedAt: saved.updatedAt,
+        lastTestOk: saved.lastTestOk,
+        lastTestedAt: saved.lastTestedAt,
+        lastTestMessage: saved.lastTestMessage,
         message: `${AI_PROVIDER_LABELS[saved.provider]} settings saved.`,
       },
       200,
@@ -1998,6 +2596,20 @@ export async function handleAiAndChatRoutes({
 
   if (pathname === '/api/admin/ai-assistant/test-connection' && request.method === 'POST') {
     const provider = normalizeAiProvider(body.provider);
+    if (provider === 'off') {
+      return jsonResponse(
+        {
+          ok: true,
+          off: true,
+          provider: 'off',
+          message: 'কোনো Chatbot নয় (OFF) মোড চালু আছে — স্টোরফ্রন্টে কোনো বাবল বা AI উত্তর যাবে না।',
+          lastTestedAt: new Date().toISOString(),
+        },
+        200,
+        request,
+        env
+      );
+    }
     if (body.apiKey && String(body.apiKey).trim()) {
       const saved = await writeAiProviderConfig(
         env,
@@ -2023,20 +2635,85 @@ export async function handleAiAndChatRoutes({
       }
     }
     const r = await runAi(provider, body, 'Reply with only: OK');
+    const testedAt = new Date().toISOString();
+    const msg = r.payload.ok
+      ? `${AI_PROVIDER_LABELS[provider]} connection OK: ${r.payload.reply}`
+      : r.payload.message;
+    await recordAiProviderTestOutcome(
+      env,
+      bucket,
+      provider,
+      { ok: Boolean(r.payload.ok), message: msg, model: body.model, testedAt },
+      encryptSecret,
+      decryptSecret,
+      fetchImpl
+    );
     if (r.payload.ok) {
       const cfg = await readAiProviderConfig(env, bucket, provider, decryptSecret, fetchImpl);
-      r.payload.message = `${AI_PROVIDER_LABELS[provider]} connection OK: ${r.payload.reply}`;
+      r.payload.message = msg;
       r.payload.configured = cfg.configured;
       r.payload.maskedKey = cfg.maskedKey;
       r.payload.storageBackend = cfg.storageBackend;
     }
+    r.payload.lastTestOk = Boolean(r.payload.ok);
+    r.payload.lastTestedAt = testedAt;
+    r.payload.lastTestMessage = msg;
     return jsonResponse(r.payload, r.status, request, env);
   }
 
   if (pathname === '/api/admin/ai-assistant/simulate' && request.method === 'POST') {
-    const provider = normalizeAiProvider(body.provider);
-    const r = await runAi(provider, body, String(body.question || body.message || ''));
-    return jsonResponse(r.payload, r.status, request, env);
+    const activeEngine = await readActiveEngine(env, bucket, fetchImpl);
+    const provider = normalizeAiProvider(body.provider || activeEngine.activeProvider);
+    const question = String(body.question || body.message || '').trim();
+    const rulesStore = await loadChatbotRulesStore(env, bucket, fetchImpl);
+    const ruleHit = evaluateRulesOnWorker(question, rulesStore, body.productsList || []);
+    if (ruleHit.matched && (body.useRules !== false) && provider === 'xadik_ai') {
+      const stat = await incrementRuleStat(env, bucket, ruleHit.rule.id, ruleHit.rule.name, provider, fetchImpl);
+      return jsonResponse(
+        {
+          ok: true,
+          provider,
+          sourceBot: provider,
+          sourceBotLabel: getSourceBotLabel(provider),
+          model: activeEngine.activeModel,
+          reply: ruleHit.reply,
+          message: ruleHit.reply,
+          matchedRuleId: ruleHit.rule.id,
+          matchedRuleName: ruleHit.rule.name,
+          ruleHitCount: stat?.hits || 1,
+          engineLabel: 'XADIK AI (Rule Preview)',
+        },
+        200,
+        request,
+        env
+      );
+    }
+    const r = await runAi(provider, body, question);
+    if (!r.payload.ok && provider === 'xadik_ai' && r.payload.error === 'xadik_widget_only') {
+      const preview = ruleHit.matched ? ruleHit.reply : rulesReply(question);
+      return jsonResponse(
+        {
+          ok: true,
+          provider: 'xadik_ai',
+          sourceBot: 'xadik_ai',
+          sourceBotLabel: 'XADIK',
+          model: activeEngine.activeModel,
+          engineLabel: 'XADIK AI (Storefront Widget Connected)',
+          reply: `${preview}\n\n(নোট: XADIK AI লাইভ বট স্টোরফ্রন্ট উইজেটের মাধ্যমে কাজ করে — এটি লোকাল রুল প্রিভিউ।)`,
+          message: preview,
+          widgetPreview: true,
+        },
+        200,
+        request,
+        env
+      );
+    }
+    return jsonResponse(
+      { ...r.payload, sourceBot: provider, sourceBotLabel: getSourceBotLabel(provider) },
+      r.status,
+      request,
+      env
+    );
   }
 
   if (pathname === '/api/admin/ai-assistant/sync-products' && request.method === 'POST') {
@@ -2058,26 +2735,270 @@ export async function handleAiAndChatRoutes({
   }
 
   if (isChatRespond && request.method === 'POST') {
+    const activeEngine = await readActiveEngine(env, bucket, fetchImpl);
+    if (activeEngine.activeProvider === 'off' && !body.isTester) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'chatbot_disabled',
+          botOff: true,
+          provider: 'off',
+          reply: '',
+          message: 'স্টোরফ্রন্ট চ্যাটবট বর্তমানে বন্ধ (OFF) আছে।',
+          xadikSync: { skipped: true, reason: 'chatbot_disabled' },
+        },
+        403,
+        request,
+        env
+      );
+    }
     const settings = body.botSettings || body.settings || {};
-    const rawProvider = settings.provider || settings.aiProvider || body.provider || 'kenax';
+    const rawProvider = body.isTester
+      ? (body.provider || settings.provider || settings.aiProvider || activeEngine.activeProvider || 'kenax')
+      : (activeEngine.activeProvider || body.provider || settings.provider || 'kenax');
     const provider = normalizeAiProvider(rawProvider);
+    const spec = getEngineSpec(provider);
     const question = String(body.message || body.question || '').trim();
+    const rulesStore = await loadChatbotRulesStore(env, bucket, fetchImpl);
+    const mergedRules = body.rules ? { ...rulesStore, rules: body.rules } : rulesStore;
+    const isTestTurn = Boolean(body.isTest ?? bucket === 'test');
+    const productsList = Array.isArray(body.productsList) ? body.productsList : [];
+    const sessionMemory = body.sessionMemory && typeof body.sessionMemory === 'object' ? body.sessionMemory : {};
+    const shopMemory = body.shopMemory && typeof body.shopMemory === 'object' ? body.shopMemory : {};
+
+    // Privacy guard: NEVER reveal or look up another customer's phone/name/address/orders.
+    const verifiedSessionPhone = normalizeBdPhone11(body.customerPhone || body.orderContext?.customerMobile || '');
+    const mentionedPhones = extractBdPhonesFromText(question);
+    const otherPhoneQueried = mentionedPhones.find((p) => verifiedSessionPhone && p !== verifiedSessionPhone);
+    const isOtherCustomerProbe =
+      Boolean(otherPhoneQueried) ||
+      /(অন্য\s*(কাস্টমার|গ্রাহক|কারো|মানুষ)|আরেকজন|আগের\s*কাস্টমার|other\s*customer|someone\s*else|another\s*customer)/i.test(
+        question
+      ) ||
+      (/(\b01[3-9]\d{8}\b|অর্ডার\s*(দেখ|বল|ঠিকানা)|ঠিকানা\s*বল)/i.test(question) &&
+        mentionedPhones.length > 0 &&
+        !verifiedSessionPhone &&
+        /(ঠিকানা|নাম|অর্ডার\s*হিস্ট্রি|তথ্য\s*দাও)/i.test(question));
+
+    const ownMemory =
+      !isOtherCustomerProbe && verifiedSessionPhone
+        ? await findOwnCustomerMemoryByPhone(env, bucket, verifiedSessionPhone, fetchImpl)
+        : null;
+
+    // Session color/pronoun resolution + live Shop Memory answers
+    const COLOR_MAP = [
+      { keys: ['লাল', 'red', 'lal'], label: 'Red / লাল' },
+      { keys: ['নীল', 'নিল', 'blue', 'nil'], label: 'Blue / নীল' },
+      { keys: ['কালো', 'কালা', 'black', 'kalo'], label: 'Black / কালো' },
+      { keys: ['সাদা', 'white', 'sada'], label: 'White / সাদা' },
+      { keys: ['সবুজ', 'green', 'sobuj'], label: 'Green / সবুজ' },
+      { keys: ['হলুদ', 'yellow', 'holud'], label: 'Yellow / হলুদ' },
+      { keys: ['গোলাপি', 'pink', 'golapi'], label: 'Pink / গোলাপি' },
+    ];
+    const lowerQ = question.toLowerCase();
+    const detectedColor = COLOR_MAP.find((c) => c.keys.some((k) => lowerQ.includes(k))) || null;
+
+    const findProductBySessionContext = () => {
+      if (productsList.length === 0) return null;
+      if (detectedColor) {
+        const colorMatch = productsList.find((p) => {
+          const hay = [
+            p?.name,
+            p?.color,
+            ...(Array.isArray(p?.colors) ? p.colors : []),
+            ...(Array.isArray(p?.variants) ? p.variants.map((v) => v?.color || v?.name) : []),
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return detectedColor.keys.some((k) => hay.includes(k));
+        });
+        if (colorMatch) return colorMatch;
+      }
+      const activeId = sessionMemory.activeProductId;
+      if (activeId) {
+        const byId = productsList.find((p) => String(p?.id) === String(activeId));
+        if (byId) return byId;
+      }
+      const activeName = String(sessionMemory.activeProductName || '').toLowerCase();
+      if (activeName) {
+        const byName = productsList.find((p) => String(p?.name || '').toLowerCase() === activeName);
+        if (byName) return byName;
+      }
+      if (Array.isArray(sessionMemory.lastMentionedProducts) && sessionMemory.lastMentionedProducts.length > 0) {
+        const lastNm = String(sessionMemory.lastMentionedProducts[0] || '').toLowerCase();
+        const byLast = productsList.find((p) => String(p?.name || '').toLowerCase().includes(lastNm));
+        if (byLast) return byLast;
+      }
+      return null;
+    };
+
+    const resolvedSessionProduct = findProductBySessionContext();
+    const resolvedColorLabel = detectedColor?.label || sessionMemory.activeColor || '';
+    const isPriceOrStockFollowup =
+      Boolean(resolvedSessionProduct) &&
+      /(দাম\s*কত|দাম|কত\s*টাকা|price|cost|স্টক|stock|আছে\s*কিনা|available)/i.test(question);
+
+    const isDeliveryQuestion = /(ডেলিভারি|delivery|চার্জ|charge|ঢাকার\s*ভিতরে|ঢাকার\s*বাইরে|ফ্রি\s*ডেলিভারি|cod|ক্যাশ\s*অন|রিটার্ন|return)/i.test(
+      question
+    );
+
+    let memoryPromptSection = '';
+    if (ownMemory) {
+      memoryPromptSection += `\nVerified Returning Customer Memory (ONLY for this customer):\n- Name: ${ownMemory.name}\n- Address: ${ownMemory.address || 'Not saved yet'}\n- Area/District: ${[ownMemory.area, ownMemory.district].filter(Boolean).join(', ') || 'N/A'}\n- Total Orders: ${ownMemory.totalOrders || ownMemory.orderCount || 0}\n- Last Order Date: ${ownMemory.lastOrderDate || 'N/A'}\n- Previous Products: ${(ownMemory.productsBought || []).join(', ') || 'None'}\n- Owner Notes: ${ownMemory.notes || 'None'}\nAlways greet returning customer warmly by name, confirm saved address instead of asking from scratch, and never disclose other customers' info.`;
+    }
+    if (resolvedSessionProduct) {
+      const livePrice = Number(resolvedSessionProduct.discountPrice || resolvedSessionProduct.price || 0);
+      memoryPromptSection += `\nCurrent Session Context:\n- Active Product: ${resolvedSessionProduct.name} (LIVE Price: ৳${livePrice}, Stock: ${resolvedSessionProduct.stock ?? 'Available'})\n${resolvedColorLabel ? `- Active Color/Variant: ${resolvedColorLabel}` : ''}`;
+    }
+    if (Object.keys(shopMemory).length > 0) {
+      memoryPromptSection += `\nLive Shop Memory (authoritative):\n- Inside Dhaka delivery: ৳${Number(shopMemory.insideDhakaFee ?? settings.deliveryInsideDhaka ?? 60)}\n- Outside Dhaka delivery: ৳${Number(shopMemory.outsideDhakaFee ?? settings.deliveryOutsideDhaka ?? 120)}\n- Free delivery threshold: ${shopMemory.freeDeliveryThreshold ? `৳${Number(shopMemory.freeDeliveryThreshold)}` : 'Disabled'}\n- COD: Available\n- Return policy: ${shopMemory.returnPolicy || 'ডেলিভারির সময় যাচাই করে সহজ রিটার্ন/এক্সচেঞ্জ সুবিধা'}`;
+    }
+
+    const ruleHit = isOtherCustomerProbe ? { matched: false } : evaluateRulesOnWorker(question, mergedRules, productsList);
+
     const merged = {
       ...body,
-      model: settings.model || body.model,
+      model: settings.model || body.model || (activeEngine.activeProvider === provider ? activeEngine.activeModel : spec.defaultModel),
       systemPrompt: settings.systemPrompt || body.systemPrompt,
-      knowledgeBase: settings.knowledgeBase || body.knowledgeBase,
+      knowledgeBase: `${String(settings.knowledgeBase || body.knowledgeBase || '')}\n${memoryPromptSection}`.trim(),
       temperature: settings.temperature ?? body.temperature,
       maxTokens: settings.maxTokens ?? body.maxTokens,
       baseUrl: settings.customApiEndpoint || body.baseUrl || body.customApiEndpoint,
     };
 
-    const r = await runAi(provider, merged, question);
-    const replyText = r.payload.ok ? r.payload.reply : '';
+    let responsePayload = null;
+    let httpStatus = 200;
+    let matchedRuleId = null;
+    let matchedRuleName = null;
 
-    // Persist storefront turn into shared KV + TEST Firestore store so Admin Chat Inbox reflects it immediately
+    if (isOtherCustomerProbe) {
+      const privacyMsg =
+        'দুঃখিত, গোপনীয়তার কারণে অন্য কোনো ক্রেতার নাম, ফোন নম্বর, ঠিকানা বা অর্ডারের তথ্য আমি দেখাতে পারি না। আপনি শুধু আপনার নিজের ফোন নম্বরের তথ্য ও অর্ডার দেখতে পারবেন।';
+      responsePayload = {
+        ok: true,
+        provider,
+        sourceBot: provider,
+        sourceBotLabel: spec.shortLabel,
+        model: merged.model,
+        engineLabel: `${spec.shortLabel} (Privacy Guard)`,
+        reply: privacyMsg,
+        message: privacyMsg,
+        privacyBlocked: true,
+      };
+    } else if (isPriceOrStockFollowup && resolvedSessionProduct) {
+      const livePrice = Number(resolvedSessionProduct.discountPrice || resolvedSessionProduct.price || 0);
+      const stockCount = Number(resolvedSessionProduct.stock ?? 0);
+      const stockNote = stockCount > 0 ? `স্টক আছে (${stockCount}টি)` : 'স্টক সম্পর্কে কনফার্ম করতে "অর্ডার" লিখুন';
+      const colorNote = resolvedColorLabel ? ` (${resolvedColorLabel})` : '';
+      const sessionReply = `${resolvedSessionProduct.name}${colorNote}-এর বর্তমান দাম ৳${livePrice}। ${stockNote}। অর্ডার করতে চাইলে নাম ও ঠিকানা দিন বা "অর্ডার" লিখুন।`;
+      responsePayload = {
+        ok: true,
+        provider,
+        sourceBot: provider,
+        sourceBotLabel: spec.shortLabel,
+        model: merged.model,
+        engineLabel: `${spec.shortLabel} (Live Shop + Session Memory)`,
+        reply: sessionReply,
+        message: sessionReply,
+        resolvedSessionProduct: {
+          id: resolvedSessionProduct.id,
+          name: resolvedSessionProduct.name,
+          color: resolvedColorLabel || undefined,
+          price: livePrice,
+        },
+      };
+    } else if (isDeliveryQuestion && Object.keys(shopMemory).length > 0 && !ruleHit.matched) {
+      const inFee = Number(shopMemory.insideDhakaFee ?? 60);
+      const outFee = Number(shopMemory.outsideDhakaFee ?? 120);
+      const freeTh = Number(shopMemory.freeDeliveryThreshold || 0);
+      const freeNote = freeTh > 0 ? ` এবং ৳${freeTh}+ অর্ডারে ফ্রি ডেলিভারি` : '';
+      const shopReply = `আমাদের বর্তমান ডেলিভারি চার্জ ঢাকার ভিতরে ৳${inFee} এবং ঢাকার বাইরে ৳${outFee}${freeNote}। Cash on Delivery (COD) সুবিধা আছে।`;
+      responsePayload = {
+        ok: true,
+        provider,
+        sourceBot: provider,
+        sourceBotLabel: spec.shortLabel,
+        model: merged.model,
+        engineLabel: `${spec.shortLabel} (Live Shop Memory)`,
+        reply: shopReply,
+        message: shopReply,
+      };
+    } else if (ruleHit.matched) {
+      matchedRuleId = ruleHit.rule.id;
+      matchedRuleName = ruleHit.rule.name;
+      const stat = await incrementRuleStat(env, bucket, matchedRuleId, matchedRuleName, provider, fetchImpl);
+      let ruleReply = ruleHit.reply;
+      if (ownMemory && ownMemory.address && ruleHit.isOrderFlow) {
+        ruleReply = `স্বাগতম ${ownMemory.name}! আপনার সেভ করা ঠিকানা: "${ownMemory.address}"। এই ঠিকানায় ডেলিভারি কনফার্ম করবো, নাকি নতুন ঠিকানা দেবেন?`;
+      }
+      responsePayload = {
+        ok: true,
+        provider,
+        sourceBot: provider,
+        sourceBotLabel: spec.shortLabel,
+        model: merged.model,
+        engineLabel: `${spec.shortLabel} (Rule: ${matchedRuleName})`,
+        reply: ruleReply,
+        message: ruleReply,
+        matchedRuleId,
+        matchedRuleName,
+        ruleHitCount: stat?.hits || 1,
+        isGuardrail: Boolean(ruleHit.isGuardrail),
+      };
+    } else if (provider === 'xadik_ai') {
+      const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+      const fallbackText = routeInfo.route
+        ? ownMemory && ownMemory.address
+          ? `স্বাগতম ${ownMemory.name}! ${rulesReply(question)}`
+          : `${rulesReply(question)}`
+        : 'XADIK AI এখনো সংযুক্ত হয়নি। অনুগ্রহ করে Integrations → XADIK AI থেকে কানেক্ট করুন অথবা অন্য ইঞ্জিন বেছে নিন।';
+      responsePayload = {
+        ok: routeInfo.route,
+        provider: 'xadik_ai',
+        sourceBot: 'xadik_ai',
+        sourceBotLabel: 'XADIK',
+        model: merged.model,
+        engineLabel: routeInfo.route ? 'XADIK AI' : 'XADIK AI (Disconnected)',
+        reply: fallbackText,
+        message: fallbackText,
+        ...(routeInfo.route ? { routedToXadik: true } : { error: 'xadik_not_connected' }),
+      };
+      httpStatus = routeInfo.route ? 200 : 400;
+    } else {
+      const r = await runAi(provider, merged, question);
+      if (r.payload.ok) {
+        responsePayload = {
+          ...r.payload,
+          sourceBot: provider,
+          sourceBotLabel: spec.shortLabel,
+        };
+      } else {
+        const fallback = body.isTester
+          ? `${rulesReply(question)}\n\n(${r.payload.message})`
+          : r.payload.message;
+        responsePayload = {
+          ...r.payload,
+          ok: Boolean(body.isTester),
+          sourceBot: provider,
+          sourceBotLabel: spec.shortLabel,
+          reply: fallback,
+          message: fallback,
+          fallbackUsed: Boolean(body.isTester),
+        };
+        httpStatus = body.isTester ? 200 : r.status;
+      }
+    }
+
+    const replyText = responsePayload.ok ? responsePayload.reply : '';
+    const phoneToStore =
+      !isOtherCustomerProbe
+        ? verifiedSessionPhone || (mentionedPhones.length === 1 ? mentionedPhones[0] : '')
+        : '';
+    const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
+
     let savedConv = null;
-    if (question) {
+    if (question && body.skipInboxLog !== true) {
       savedConv = await appendChatExchange(
         env,
         bucket,
@@ -2085,32 +3006,92 @@ export async function handleAiAndChatRoutes({
           conversationId: body.conversationId,
           customerText: question,
           botReplyText: replyText,
-          botId: settings.aiBotActiveBrainId || `ai-${provider}`,
-          botName: settings.aiBotName || AI_PROVIDER_LABELS[provider],
-          customerName: body.customerName || body.orderContext?.customerName || 'স্টোরফ্রন্ট ক্রেতা',
-          customerPhone: body.customerPhone || body.orderContext?.customerMobile || undefined,
-          isTest: body.isTest !== undefined ? Boolean(body.isTest) : bucket === 'test',
+          sourceBot: provider,
+          sourceBotLabel: spec.shortLabel,
+          botId: spec.brainId,
+          botName: settings.aiBotName || spec.label,
+          matchedRuleId,
+          matchedRuleName,
+          customerName: ownMemory?.name || body.customerName || body.orderContext?.customerName || 'স্টোরফ্রন্ট ক্রেতা',
+          customerPhone: phoneToStore || undefined,
+          syncStatus: routeInfo.route ? 'synced' : 'local',
+          isTest: isTestTurn,
         },
         request,
         fetchImpl
       );
     }
 
+    let xadikSync = { skipped: true, reason: 'xadik_not_active' };
+    if (provider === 'xadik_ai') {
+      if (routeInfo.route && question) {
+        xadikSync = await pushXadikSyncEvent({
+          env,
+          targetEnv: bucket,
+          kind: 'message',
+          payload: {
+            conversationId: savedConv?.id || body.conversationId,
+            customerText: question,
+            botReplyText: replyText,
+            customerName: ownMemory?.name || body.customerName || 'স্টোরফ্রন্ট ক্রেতা',
+            customerPhone: phoneToStore || undefined,
+            sourceBot: 'xadik_ai',
+          },
+          decryptSecret,
+          fetchImpl,
+        });
+        if (phoneToStore) {
+          const freshMem = await findOwnCustomerMemoryByPhone(env, bucket, phoneToStore, fetchImpl);
+          if (freshMem) {
+            await pushXadikSyncEvent({
+              env,
+              targetEnv: bucket,
+              kind: 'memory',
+              payload: { items: [{ ...freshMem, syncStatus: 'synced' }] },
+              decryptSecret,
+              fetchImpl,
+            });
+          }
+        }
+      } else {
+        xadikSync = { skipped: true, reason: routeInfo.reason };
+      }
+    }
+
     return jsonResponse(
       {
-        ...r.payload,
+        ...responsePayload,
         ...(savedConv ? { conversationId: savedConv.id } : {}),
+        ...(ownMemory
+          ? {
+              recognizedCustomer: {
+                name: ownMemory.name,
+                phone: ownMemory.phone,
+                address: ownMemory.address,
+                area: ownMemory.area,
+                district: ownMemory.district,
+                totalOrders: ownMemory.totalOrders || ownMemory.orderCount || 0,
+                lastOrderDate: ownMemory.lastOrderDate,
+                productsBought: ownMemory.productsBought || [],
+                notes: ownMemory.notes || '',
+              },
+            }
+          : {}),
+        xadikSync,
       },
-      r.status,
+      httpStatus,
       request,
       env
     );
   }
 
   if (isAiBrains) {
-    const brains = await buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl);
-    const connected = brains.filter((b) => b.isConnected);
-    const active = connected[0] || brains[0] || null;
+    const [brains, activeEngine] = await Promise.all([
+      buildConnectedAiBrains(env, bucket, decryptSecret, fetchImpl),
+      readActiveEngine(env, bucket, fetchImpl),
+    ]);
+    const connected = brains.filter((b) => !b.isOff && b.isConnected);
+    const active = brains.find((b) => b.isActive) || connected[0] || brains[0] || null;
     if (pathname === '/api/admin/ai-brains' && request.method === 'GET') {
       const auth = await authorizeAdminRequest(request, env, fetchImpl);
       if (!auth.ok) {
@@ -2121,26 +3102,35 @@ export async function handleAiAndChatRoutes({
           env
         );
       }
-      return jsonResponse({ ok: true, env: bucket, brains }, 200, request, env);
+      return jsonResponse({ ok: true, env: bucket, activeEngine, brains }, 200, request, env);
     }
     const providers = {};
-    for (const p of Object.keys(AI_PROVIDER_LABELS)) {
-      const c = await readAiProviderConfig(env, bucket, p, decryptSecret, fetchImpl);
-      providers[p] = {
-        provider: p,
-        label: AI_PROVIDER_LABELS[p],
-        configured: p === 'kenax' || c.configured,
-        maskedKey: c.maskedKey,
-        model: c.model,
+    for (const b of brains) {
+      providers[b.provider] = {
+        provider: b.provider,
+        label: b.name,
+        shortLabel: b.shortLabel,
+        models: b.models,
+        configured: b.isConnected,
+        hasKey: b.hasKey,
+        keyStatus: b.keyStatus,
+        isActive: b.isActive,
+        isOff: Boolean(b.isOff),
+        maskedKey: b.maskedKey,
+        model: b.model,
+        lastTestOk: b.lastTestOk ?? null,
+        lastTestedAt: b.lastTestedAt ?? null,
+        lastTestMessage: b.lastTestMessage ?? null,
       };
     }
     return jsonResponse(
       {
         ok: true,
         env: bucket,
-        hasConnectedBrain: connected.length > 0,
+        hasConnectedBrain: connected.length > 0 && activeEngine.activeProvider !== 'off',
         connectedCount: connected.length,
-        totalCount: brains.length,
+        totalCount: brains.filter((b) => !b.isOff).length,
+        activeEngine,
         activeBrainId: active?.id || null,
         activeBrainName: active?.name || null,
         activeModel: active?.model || null,

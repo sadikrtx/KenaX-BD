@@ -6,7 +6,6 @@ import {
   Brain,
   HelpCircle,
   ShoppingBag,
-  Plug,
   AlertTriangle,
   CheckCircle2,
 } from 'lucide-react';
@@ -33,12 +32,21 @@ import {
 } from '../../lib/chatBotBrainEngine';
 import {
   AI_BRAINS_UPDATED_EVENT,
+  activateAiEngineApi,
   fetchAiAssistantKeyStatus,
   fetchChatBotOverview,
   purgeAllChatBotTestDataApi,
+  saveChatBotRulesApi,
+  saveChatBotSettingsApi,
   testAdminAiBrain,
+  type AiProviderKeyStatus,
   type ChatBotOverviewResponse,
 } from '../../lib/chatBotApiClient';
+import {
+  AI_ENGINE_LIST,
+  DEFAULT_ENGINE_TEMPLATE_TABS,
+  getEngineMeta,
+} from '../../lib/aiEngineRegistry';
 import {
   buildUnifiedBotOverviewFallback,
   CHATBOT_UNIFIED_UPDATED_EVENT,
@@ -70,6 +78,7 @@ export interface AdminChatBotProps {
   onNavigateToOrders?: () => void;
   onNavigateToCustomers?: () => void;
   onNavigateToIntegration?: () => void;
+  onNavigateToStoreSettings?: () => void;
   onBlockIp?: (ip: string, reason: string) => Promise<void>;
   onCreateOrderFromChat?: (customer: { name?: string; phone?: string; conversationId: string }) => void;
 }
@@ -110,7 +119,9 @@ function buildSettingsDraft(siteSettings: SiteSettings): SettingsDraft {
       ...DEFAULT_WORKING_HOURS_CONFIG,
       ...(siteSettings.aiBotWorkingHours || {}),
     },
-    aiBotActiveBrainId: siteSettings.aiBotActiveBrainId || 'brain-gemini-default',
+    aiBotActiveBrainId:
+      siteSettings.aiBotActiveBrainId ||
+      (siteSettings.aiBotEnabled === false ? 'brain-off' : 'brain-kenax-default'),
     aiBotProfiles: { ...(siteSettings.aiBotProfiles || {}) },
   };
 }
@@ -152,6 +163,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   onPrintInvoice,
   onNavigateToCustomers,
   onNavigateToIntegration,
+  onNavigateToStoreSettings,
   onBlockIp,
   onCreateOrderFromChat,
 }) => {
@@ -176,9 +188,11 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   );
 
   const [overview, setOverview] = useState<ChatBotOverviewResponse | null>(initialOverview);
+  const [aiKeyStatuses, setAiKeyStatuses] = useState<Record<string, AiProviderKeyStatus>>({});
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [testingConnection, setTestingConnection] = useState(false);
   const [purgingTestData, setPurgingTestData] = useState(false);
+  const [activatingEngineId, setActivatingEngineId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Settings single-save draft (preserves exact migrated owner values)
@@ -202,6 +216,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     () => siteSettings.aiBotFallbackMessage || DEFAULT_FALLBACK_MESSAGE
   );
   const [savingFallback, setSavingFallback] = useState(false);
+  const [savingOrderFlow, setSavingOrderFlow] = useState(false);
 
   // Sync from incoming Firestore siteSettings only when user is NOT currently editing unsaved draft
   const hasUnsavedChanges = useMemo(
@@ -249,61 +264,82 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
     try {
-      const data = await Promise.race([
-        fetchChatBotOverview({ from: dateFrom, to: dateTo }),
-        new Promise<never>((_resolve, reject) =>
-          window.setTimeout(() => reject(new Error('chatbot_overview_timeout')), 3500)
-        ),
+      const [data, keyMap] = await Promise.all([
+        Promise.race([
+          fetchChatBotOverview({ from: dateFrom, to: dateTo }),
+          new Promise<never>((_resolve, reject) =>
+            window.setTimeout(() => reject(new Error('chatbot_overview_timeout')), 3500)
+          ),
+        ]),
+        fetchAiAssistantKeyStatus().catch(() => ({} as Record<string, AiProviderKeyStatus>)),
       ]);
+      setAiKeyStatuses(keyMap);
       let resolvedData = data;
-      if (!data.connectedCount || data.connectedCount === 0) {
-        const keyMap = await fetchAiAssistantKeyStatus().catch(() => ({}));
-        const extraBrains: AiBrainConfig[] = [];
-        const providerEntries: Array<{ key: string; id: string; name: string; provider: 'gemini_builtin' | 'gemini_api' | 'openai' | 'openai_compatible'; defaultModel: string }> = [
-          { key: 'gemini', id: 'brain-gemini', name: 'Google Gemini', provider: 'gemini_api', defaultModel: 'gemini-4-hydrogen' },
-          { key: 'openai', id: 'brain-openai', name: 'OpenAI', provider: 'openai', defaultModel: 'gpt-5-mini' },
-          { key: 'grok', id: 'brain-grok', name: 'xAI Grok', provider: 'openai_compatible', defaultModel: 'grok-4.7' },
-          { key: 'claude', id: 'brain-claude', name: 'Anthropic Claude', provider: 'openai_compatible', defaultModel: 'claude-sonnet-5-6' },
-          { key: 'custom', id: 'brain-custom', name: 'Custom AI', provider: 'openai_compatible', defaultModel: 'gpt-5-mini' },
-          { key: 'kenax', id: 'brain-kenax-default', name: 'KenaX Built-in AI', provider: 'gemini_builtin', defaultModel: 'gemini-4-hydrogen' },
-        ];
-        for (const pe of providerEntries) {
-          const st: any = (keyMap as Record<string, any>)[pe.key];
-          if (st && st.configured) {
-            const stamp = typeof st.updatedAt === 'string' && st.updatedAt ? st.updatedAt : new Date().toISOString();
-            extraBrains.push({
-              id: pe.id,
-              name: pe.name,
-              provider: pe.provider,
-              connectionMethod: 'api_key',
-              model: String(st.model || pe.defaultModel),
-              baseUrl: String(st.baseUrl || ''),
-              isConnected: true,
-              hasKey: true,
-              maskedKey: String(st.maskedKey || ''),
-              lastTestedAt: stamp,
-              lastTestOk: true,
-              lastTestMessage: `${pe.name} সংযুক্ত (${st.model || pe.defaultModel})`,
-              createdAt: stamp,
-              updatedAt: stamp,
-            });
-          }
-        }
-        if (extraBrains.length > 0) {
-          const mergedBrains = [...(data.brains || []), ...extraBrains];
-          resolvedData = {
-            ...data,
-            brains: mergedBrains,
-            connectedCount: mergedBrains.filter((b) => b.isConnected).length,
+      const incomingBrains = Array.isArray(data.brains) ? data.brains : [];
+      if (incomingBrains.length < AI_ENGINE_LIST.length) {
+        const activeEngineProvider =
+          data.activeEngine?.activeProvider ||
+          getEngineMeta(siteSettings.aiBotActiveBrainId || siteSettings.aiAssistantSettings?.provider).key;
+        const normalizedBrains: AiBrainConfig[] = AI_ENGINE_LIST.map((spec) => {
+          const existing = incomingBrains.find(
+            (b) => b.id === spec.brainId || getEngineMeta(b.provider || b.id).key === spec.key
+          );
+          if (existing) return existing;
+          const st: any =
+            (keyMap as Record<string, any>)[spec.key] ||
+            (keyMap as Record<string, any>)[spec.frontendKey] ||
+            {};
+          const isBuiltIn = spec.isBuiltIn;
+          const isOff = Boolean(spec.isOff);
+          const hasKey = Boolean(st.configured || st.hasKey);
+          const isConnected = isOff ? true : spec.isWidget ? Boolean(st.connected) : isBuiltIn || hasKey;
+          const isActive = activeEngineProvider === spec.key;
+          return {
+            id: spec.brainId,
+            providerKey: spec.frontendKey,
+            name: spec.labelBn,
+            shortLabel: spec.shortLabel,
+            provider: spec.key,
+            connectionMethod: isOff ? 'none' : spec.isWidget ? 'widget' : 'api_key',
+            model: String(st.model || spec.defaultModel),
+            models: spec.models,
+            baseUrl: String(st.baseUrl || ''),
+            isConnected,
+            isOff,
+            isActive,
+            canActivate: isConnected,
+            hasKey,
+            keyStatus: st.keyStatus || (isOff ? 'off' : hasKey ? 'saved' : isBuiltIn ? 'builtin' : spec.isWidget ? 'not_connected' : 'missing'),
+            maskedKey: String(st.maskedKey || ''),
+            lastTestedAt: st.lastTestedAt || st.updatedAt || undefined,
+            lastTestOk: typeof st.lastTestOk === 'boolean' ? st.lastTestOk : isConnected,
+            lastTestMessage: st.lastTestMessage || (isConnected ? `${spec.labelBn} সংযুক্ত` : `${spec.labelBn} প্রস্তুত নয়`),
+            isBuiltIn,
+            createdAt: st.updatedAt || '',
+            updatedAt: st.updatedAt || '',
           };
-        }
+        });
+        resolvedData = {
+          ...data,
+          brains: normalizedBrains,
+          connectedCount: normalizedBrains.filter((b) => !b.isOff && b.isConnected).length,
+        };
       }
       setOverview(resolvedData);
       writeChatBotOverviewSnapshot(resolvedData);
       const chosen =
+        resolvedData.brains.find((b) => b.isActive) ||
         resolvedData.brains.find((b) => b.id === siteSettings.aiBotActiveBrainId) ||
         resolvedData.brains.find((b) => b.isConnected) ||
         resolvedData.brains[0];
+      if (chosen?.id && !dirtyRef.current) {
+        setDraft((prev) => {
+          if (prev.aiBotActiveBrainId === chosen.id) return prev;
+          const synced = { ...prev, aiBotActiveBrainId: chosen.id };
+          setSavedSnapshot(JSON.stringify(synced));
+          return synced;
+        });
+      }
       saveChatBotRuntimeSnapshot({
         brains: resolvedData.brains,
         connectedCount: resolvedData.connectedCount,
@@ -318,6 +354,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         fetchIntegrationsSummary().catch(() => null),
         fetchAiAssistantKeyStatus().catch(() => ({})),
       ]);
+      setAiKeyStatuses(keyMap as Record<string, AiProviderKeyStatus>);
       const geminiItem = intSummary?.integrations?.find((i) => i.id === 'gemini');
       const geminiKeySaved = Boolean((keyMap as Record<string, any>)?.gemini?.configured);
       const geminiConnectedFromHub =
@@ -359,6 +396,8 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   const brains: AiBrainConfig[] = overview?.brains || [];
   const connectedBrains = useMemo(() => brains.filter((b) => b.isConnected), [brains]);
   const activeBrain: AiBrainConfig | null = useMemo(() => {
+    const activeFromServer = brains.find((b) => b.isActive);
+    if (activeFromServer) return activeFromServer;
     const chosen = brains.find((b) => b.id === draft.aiBotActiveBrainId);
     if (chosen) return chosen;
     return connectedBrains[0] || brains[0] || null;
@@ -420,27 +459,161 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     }
   };
 
-  // §3 Single Save for Settings
+  const handleActivateEngine = async (
+    provider: string,
+    model: string
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const spec = getEngineMeta(provider);
+    setActivatingEngineId(spec.brainId);
+    try {
+      const res = await activateAiEngineApi({
+        provider: spec.key,
+        model,
+      });
+      if (!res.ok) {
+        const msg = res.message || `${spec.labelBn} সক্রিয় করা যায়নি`;
+        flashBanner('err', msg);
+        return { ok: false, message: msg };
+      }
+      const nextBrainId = res.activeEngine?.activeBrainId || spec.brainId;
+      const nextEnabled = spec.key !== 'off';
+      setDraft((prev) => {
+        const synced = {
+          ...prev,
+          aiBotEnabled: nextEnabled,
+          aiBotActiveBrainId: nextBrainId,
+        };
+        setSavedSnapshot(JSON.stringify(synced));
+        return synced;
+      });
+      await onUpdateSettings({
+        ...siteSettings,
+        aiBotEnabled: nextEnabled,
+        aiBotActiveBrainId: nextBrainId,
+        aiAssistantSettings: {
+          enabled: nextEnabled,
+          provider: spec.frontendKey,
+          model: res.activeEngine?.activeModel || model,
+          assistantName: siteSettings.aiAssistantSettings?.assistantName || draft.aiBotName,
+          welcomeMessage:
+            siteSettings.aiAssistantSettings?.welcomeMessage || draft.aiBotWelcomeMessage || '',
+          systemPrompt: siteSettings.aiAssistantSettings?.systemPrompt ?? draft.aiBotPrompt,
+          knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase || '',
+          temperature: siteSettings.aiAssistantSettings?.temperature ?? 0.4,
+          maxTokens: siteSettings.aiAssistantSettings?.maxTokens ?? 700,
+          imageUnderstanding: siteSettings.aiAssistantSettings?.imageUnderstanding ?? false,
+          productRecommendations: siteSettings.aiAssistantSettings?.productRecommendations ?? true,
+          autoEscalateHuman: siteSettings.aiAssistantSettings?.autoEscalateHuman ?? true,
+          typingIndicator: siteSettings.aiAssistantSettings?.typingIndicator ?? true,
+          autoReplyOnStorefront: nextEnabled && siteSettings.aiAssistantSettings?.autoReplyOnStorefront !== false,
+          customApiEndpoint: siteSettings.aiAssistantSettings?.customApiEndpoint,
+        },
+      });
+      await loadOverview();
+      const okMsg = res.message || `${spec.labelBn} এখন সক্রিয় ইঞ্জিন`;
+      flashBanner('ok', okMsg);
+      return { ok: true, message: okMsg };
+    } catch (err: any) {
+      const errMsg = err?.message || 'ইঞ্জিন পরিবর্তন ব্যর্থ হয়েছে';
+      flashBanner('err', errMsg);
+      return { ok: false, message: errMsg };
+    } finally {
+      setActivatingEngineId(null);
+    }
+  };
+
+  // §3 Single Save for Settings (persists to Firestore AND Worker + XADIK sync when active)
   const handleSaveSettings = async () => {
     setSavingSettings(true);
     try {
       const nowIso = new Date().toISOString();
+      const activeSpec = getEngineMeta(activeBrain?.provider || draft.aiBotActiveBrainId);
+      const activeProfile = draft.aiBotProfiles[activeSpec.brainId];
+      const nextName =
+        activeProfile?.botNameOverride?.trim() ||
+        draft.aiBotName.trim() ||
+        'KenaX AI Assistant';
+      const nextWelcome =
+        activeProfile?.greeting !== undefined
+          ? activeProfile.greeting
+          : draft.aiBotWelcomeMessage;
+      const nextPersona =
+        activeProfile?.personaPrompt !== undefined
+          ? activeProfile.personaPrompt
+          : draft.aiBotPrompt;
+      const nextAllowOrdering =
+        typeof activeProfile?.allowOrdering === 'boolean'
+          ? activeProfile.allowOrdering
+          : draft.aiBotAllowOrdering;
+      const nextShowExactStock =
+        typeof activeProfile?.showExactStock === 'boolean'
+          ? activeProfile.showExactStock
+          : draft.aiBotShowExactStock;
+      const nextLanguage = activeProfile?.language || 'bn';
+      const nextTemplates = {
+        ...DEFAULT_ENGINE_TEMPLATE_TABS,
+        ...(activeProfile?.templateTabs || {}),
+      };
+      const compiledSystemPrompt = [
+        nextPersona.trim(),
+        `[অভ্যর্থনা]: ${nextTemplates.greeting}`,
+        `[ডেলিভারি]: ${nextTemplates.delivery}`,
+        `[পেমেন্ট]: ${nextTemplates.payment}`,
+        `[অর্ডার ফ্লো]: ${nextTemplates.orderFlow}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const nextEnabled = activeSpec.key === 'off' ? false : draft.aiBotEnabled;
       const nextSettings: SiteSettings = {
         ...siteSettings,
-        aiBotEnabled: draft.aiBotEnabled,
-        aiBotAllowOrdering: draft.aiBotAllowOrdering,
-        aiBotShowExactStock: draft.aiBotShowExactStock,
-        aiBotName: draft.aiBotName.trim() || 'KenaX AI Assistant',
-        aiBotWelcomeMessage: draft.aiBotWelcomeMessage,
-        aiBotPrompt: draft.aiBotPrompt,
+        aiBotEnabled: nextEnabled,
+        aiBotAllowOrdering: nextAllowOrdering,
+        aiBotShowExactStock: nextShowExactStock,
+        aiBotName: nextName,
+        aiBotWelcomeMessage: nextWelcome,
+        aiBotPrompt: nextPersona,
         aiBotWorkingHours: draft.aiBotWorkingHours,
         aiBotActiveBrainId: draft.aiBotActiveBrainId,
         aiBotProfiles: draft.aiBotProfiles,
         aiBotPromptLastSavedAt: nowIso,
+        aiAssistantSettings: {
+          enabled: nextEnabled,
+          provider: activeSpec.frontendKey,
+          model: activeProfile?.model || activeBrain?.model || activeSpec.defaultModel,
+          assistantName: nextName,
+          welcomeMessage: nextWelcome,
+          systemPrompt: compiledSystemPrompt,
+          knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase || '',
+          temperature: siteSettings.aiAssistantSettings?.temperature ?? 0.4,
+          maxTokens: siteSettings.aiAssistantSettings?.maxTokens ?? 700,
+          imageUnderstanding: siteSettings.aiAssistantSettings?.imageUnderstanding ?? false,
+          productRecommendations: siteSettings.aiAssistantSettings?.productRecommendations ?? true,
+          autoEscalateHuman: siteSettings.aiAssistantSettings?.autoEscalateHuman ?? true,
+          typingIndicator: siteSettings.aiAssistantSettings?.typingIndicator ?? true,
+          autoReplyOnStorefront: nextEnabled && siteSettings.aiAssistantSettings?.autoReplyOnStorefront !== false,
+          customApiEndpoint: siteSettings.aiAssistantSettings?.customApiEndpoint,
+        },
       };
       await onUpdateSettings(nextSettings);
+      await saveChatBotSettingsApi({
+        aiBotEnabled: nextEnabled,
+        aiBotAllowOrdering: nextAllowOrdering,
+        aiBotShowExactStock: nextShowExactStock,
+        aiBotName: nextName,
+        aiBotWelcomeMessage: nextWelcome,
+        aiBotPrompt: compiledSystemPrompt,
+        systemPrompt: compiledSystemPrompt,
+        language: nextLanguage,
+        aiBotWorkingHours: draft.aiBotWorkingHours,
+        aiBotActiveBrainId: draft.aiBotActiveBrainId,
+        aiBotProfiles: draft.aiBotProfiles,
+        profileTemplates: nextTemplates,
+        knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase || '',
+        updatedAt: nowIso,
+      }).catch(() => {});
       setSavedSnapshot(JSON.stringify(draft));
-      flashBanner('ok', 'চ্যাট বট সেটিংস সংরক্ষিত হয়েছে');
+      flashBanner('ok', 'চ্যাট বট সেটিংস সংরক্ষিত ও সিঙ্ক হয়েছে');
     } catch (err: any) {
       flashBanner('err', err?.message || 'সেটিংস সংরক্ষণ ব্যর্থ হয়েছে');
     } finally {
@@ -448,15 +621,22 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     }
   };
 
-  // §4 Save Rules immediately to Firestore settings so rules never go stale
+  // §4 Save Rules immediately to Firestore + Worker (+ XADIK sync when active)
   const handleUpdateRules = async (nextRules: ChatBotRule[]) => {
     setRules(nextRules);
     try {
+      const nowIso = new Date().toISOString();
       await onUpdateSettings({
         ...siteSettings,
         chatBotRules: nextRules,
       });
-      flashBanner('ok', 'রুল তালিকা হালনাগাদ হয়েছে');
+      await saveChatBotRulesApi({
+        rules: nextRules,
+        orderFlow,
+        fallbackMessage,
+        updatedAt: nowIso,
+      }).catch(() => {});
+      flashBanner('ok', 'রুল তালিকা সংরক্ষিত হয়েছে');
     } catch {
       flashBanner('err', 'রুল সংরক্ষণ ব্যর্থ হয়েছে');
     }
@@ -470,23 +650,65 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       window.clearTimeout(orderFlowSaveTimer.current);
     }
     orderFlowSaveTimer.current = window.setTimeout(() => {
-      Promise.resolve(
-        onUpdateSettings({
-          ...siteSettings,
-          aiBotOrderFlow: nextFlow,
-        })
-      ).catch(() => {});
+      Promise.all([
+        Promise.resolve(
+          onUpdateSettings({
+            ...siteSettings,
+            aiBotOrderFlow: nextFlow,
+          })
+        ),
+        saveChatBotRulesApi({
+          rules,
+          orderFlow: nextFlow,
+          fallbackMessage,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {}),
+      ]).catch(() => {});
     }, 600);
+  };
+
+  const handleSaveOrderFlow = async (flowToSave?: ChatBotOrderFlowConfig) => {
+    const nextFlow = flowToSave || orderFlow;
+    setSavingOrderFlow(true);
+    if (orderFlowSaveTimer.current) {
+      window.clearTimeout(orderFlowSaveTimer.current);
+      orderFlowSaveTimer.current = null;
+    }
+    try {
+      const nowIso = new Date().toISOString();
+      await onUpdateSettings({
+        ...siteSettings,
+        aiBotOrderFlow: nextFlow,
+      });
+      await saveChatBotRulesApi({
+        rules,
+        orderFlow: nextFlow,
+        fallbackMessage,
+        updatedAt: nowIso,
+      }).catch(() => {});
+      flashBanner('ok', 'অর্ডার ফ্লো টেমপ্লেট সংরক্ষিত হয়েছে');
+    } catch {
+      flashBanner('err', 'অর্ডার ফ্লো সংরক্ষণ ব্যর্থ হয়েছে');
+    } finally {
+      setSavingOrderFlow(false);
+    }
   };
 
   // §7 Save Editable Generic Fallback Message
   const handleSaveFallbackMessage = async () => {
     setSavingFallback(true);
     try {
+      const nowIso = new Date().toISOString();
       await onUpdateSettings({
         ...siteSettings,
         aiBotFallbackMessage: fallbackMessage,
       });
+      await saveChatBotRulesApi({
+        rules,
+        orderFlow,
+        fallbackMessage,
+        updatedAt: nowIso,
+      }).catch(() => {});
       flashBanner('ok', 'ফলব্যাক মেসেজ সংরক্ষিত হয়েছে');
     } catch {
       flashBanner('err', 'ফলব্যাক মেসেজ সংরক্ষণ ব্যর্থ হয়েছে');
@@ -550,35 +772,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     { key: 'orders', label: 'বটের অর্ডার', icon: ShoppingBag },
   ];
 
-  // §0A If Integration has zero connected AI brains, show clean gated empty screen (data kept!)
-  if (!loadingOverview && overview && overview.connectedCount === 0) {
-    return (
-      <div className="max-w-3xl mx-auto py-8 px-3 sm:px-4">
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 text-center space-y-4">
-          <div className="w-12 h-12 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/40 text-[#0F766E] flex items-center justify-center mx-auto">
-            <Plug className="w-6 h-6" />
-          </div>
-          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-            কোনো AI ব্রেইন সংযুক্ত নেই
-          </h1>
-          <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-            চ্যাট বট ব্যবহার করতে ইন্টিগ্রেশন ট্যাব থেকে অন্তত একটি AI ব্রেইন সংযুক্ত করুন। আপনার
-            পূর্বের সব সেটিংস, রুল ও কথোপকথন নিরাপদে সংরক্ষিত আছে।
-          </p>
-          {onNavigateToIntegration && (
-            <button
-              type="button"
-              onClick={onNavigateToIntegration}
-              className="h-10 px-5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <Plug className="w-4 h-4" />
-              <span>ইন্টিগ্রেশন ট্যাবে যান</span>
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
+  // KenaX Built-in AI is always available so the admin workspace stays accessible.
 
   return (
     <div className="space-y-3 sm:space-y-4 pb-6">
@@ -648,6 +842,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         {activeSubTab === 'conversations' && (
           <ChatBotConversationsPanel
             brains={brains}
+            activeBrain={activeBrain}
             retention={retention}
             initialOpenConversationId={openConversationId}
             currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
@@ -664,7 +859,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           {activeSubTab === 'settings' && (
             <ChatBotSettingsPanel
               brains={brains}
+              aiKeyStatuses={aiKeyStatuses}
               siteSettings={siteSettings}
+              products={products}
               draft={draft}
               onChangeDraft={(updater) => setDraft((prev) => updater(prev))}
               hasUnsavedChanges={hasUnsavedChanges}
@@ -672,9 +869,12 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               lastSavedAt={siteSettings.aiBotPromptLastSavedAt}
               onSaveAll={handleSaveSettings}
               onNavigateToIntegration={onNavigateToIntegration}
+              onRefreshOverview={loadOverview}
               testDataCounts={testDataCounts}
               purgingTestData={purgingTestData}
               onPurgeAllTestData={handlePurgeAllTestData}
+              onActivateEngine={handleActivateEngine}
+              activatingEngineId={activatingEngineId}
             />
           )}
 
@@ -688,6 +888,8 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               activeBrain={activeBrain}
               onUpdateRules={handleUpdateRules}
               onUpdateOrderFlow={handleUpdateOrderFlow}
+              onSaveOrderFlow={handleSaveOrderFlow}
+              savingOrderFlow={savingOrderFlow}
               onCreateTestOrder={
                 onAddOrder
                   ? async (ord) => {
@@ -703,6 +905,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           {activeSubTab === 'memory' && (
             <ChatBotMemoryPanel
               retention={retention}
+              orders={orders}
+              siteSettings={siteSettings}
+              activeBrain={activeBrain}
+              onNavigateToStoreSettings={onNavigateToStoreSettings}
               onRetentionUpdated={(nextRet) =>
                 setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
               }
@@ -723,6 +929,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           {activeSubTab === 'orders' && (
             <ChatBotOrdersAnalyticsPanel
               orders={orders}
+              activeBrain={activeBrain}
               analytics={
                 overview?.analytics || {
                   daily: [],

@@ -46,9 +46,12 @@ import {
 } from '../../../lib/chatBotUnifiedSync';
 import { toBanglaDigits } from '../../../utils/formatters';
 import { isPreviewEnvironment } from '../../../utils/envHelper';
+import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
+import { IntegrationLogo } from '../integrations/IntegrationLogo';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
+  activeBrain?: AiBrainConfig | null;
   retention: ChatBotRetentionConfig;
   initialOpenConversationId?: string | null;
   currentStaffName?: string;
@@ -149,11 +152,21 @@ function getPreviewLine(conv: ChatBotConversation): { prefix: string; text: stri
 }
 
 export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps> = ({
+  brains,
+  activeBrain,
   initialOpenConversationId,
   currentStaffName = 'Admin',
   onBlockIp,
   onCreateOrderFromChat,
 }) => {
+  const resolvedActiveBrain = useMemo(
+    () => activeBrain || brains.find((b) => b.isActive) || brains.find((b) => b.isConnected) || brains[0] || null,
+    [activeBrain, brains]
+  );
+  const activeEngineMeta = useMemo(
+    () => getEngineMeta(resolvedActiveBrain?.provider || resolvedActiveBrain?.id || 'kenax'),
+    [resolvedActiveBrain]
+  );
   const [items, setItems] = useState<ChatBotConversation[]>([]);
   const [filterCounts, setFilterCounts] = useState<ChatInboxFilterCounts>({
     all: 0,
@@ -423,16 +436,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           {/* Inbox Header */}
           <div className="px-4 pt-4 pb-3 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-[#F4F6FA] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 flex items-center justify-center shrink-0 text-[#475569] dark:text-slate-300">
-                <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.7} />
+              <div className="w-9 h-9 rounded-xl bg-[#F4F6FA] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 flex items-center justify-center shrink-0">
+                <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={22} />
               </div>
               <div className="min-w-0">
-                <h2 className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight">
-                  ইনবক্স
+                <h2 className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight truncate">
+                  ইনবক্স · {activeEngineMeta.shortLabel}
                 </h2>
-                <p className="text-[12px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums">
+                <p className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums truncate">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                  <span>{toBanglaDigits(filterCounts.all)}টি কথোপকথন</span>
+                  <span>{toBanglaDigits(filterCounts.all)}টি কথোপকথন · সক্রিয় বট: {activeEngineMeta.shortLabel}</span>
                 </p>
               </div>
             </div>
@@ -573,21 +586,28 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
                       <div className="flex flex-wrap items-center gap-1.5 mt-2">
                         {isHumanReq ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                             মানব সহায়তা চাওয়া হয়েছে
                           </span>
                         ) : conv.humanTakeover ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
                             মানব সক্রিয়
                           </span>
                         ) : (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#F1F5F9] dark:bg-slate-800 text-[#475569] dark:text-slate-300">
-                            AI সক্রিয়
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-[#F1F5F9] dark:bg-slate-800 text-[#334155] dark:text-slate-300 border border-[#E5EAF1] dark:border-slate-700">
+                            <IntegrationLogo
+                              id={getEngineMeta(conv.sourceBot || conv.botId || 'kenax').logoId}
+                              name={conv.botName || 'AI'}
+                              size={12}
+                            />
+                            <span>
+                              {getSourceBotBadgeLabel(conv.sourceBot || conv.botId, conv.sourceBotLabel)}
+                            </span>
                           </span>
                         )}
 
                         {(conv.customerBlocked || conv.isBlockedIp) && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
                             ব্লকড
                           </span>
                         )}
@@ -657,7 +677,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5 font-mono">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5 font-mono">
                       <span>IP: {activeConv.visitorIp || 'unknown'}</span>
                       {activeConv.visitorIp && activeConv.visitorIp !== 'unknown' && (
                         <button
@@ -674,6 +694,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           )}
                         </button>
                       )}
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 font-sans text-[10.5px] font-medium text-[#334155] dark:text-slate-300">
+                        <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={12} />
+                        <span>সক্রিয়: {activeEngineMeta.shortLabel}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 font-sans text-[10.5px] font-medium text-[#64748B] dark:text-slate-400">
+                        উৎস: {getSourceBotBadgeLabel(activeConv.sourceBot || activeConv.botId, activeConv.sourceBotLabel)}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -886,6 +913,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 {(activeConv.messages || []).map((msg) => {
                   const isCustomer = msg.sender === 'customer';
                   const isStaff = msg.sender === 'staff';
+                  const msgSourceKey = isStaff
+                    ? 'human'
+                    : msg.sourceBot || activeConv.sourceBot || activeConv.botId || 'kenax';
+                  const msgMeta = getEngineMeta(msgSourceKey);
+                  const msgLabel = isStaff
+                    ? `Human${msg.staffName ? ` · ${msg.staffName}` : ''}`
+                    : getSourceBotBadgeLabel(msgSourceKey, msg.sourceBotLabel || activeConv.sourceBotLabel);
                   return (
                     <div
                       key={msg.id}
@@ -894,15 +928,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       <div className="flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 mb-1 px-1">
                         {isCustomer ? (
                           <User className="w-3 h-3" />
+                        ) : isStaff ? (
+                          <UserCheck className="w-3 h-3 text-sky-600" />
                         ) : (
-                          <Bot className="w-3 h-3" />
+                          <IntegrationLogo id={msgMeta.logoId} name={msgMeta.label} size={13} />
                         )}
                         <span>
                           {isCustomer
                             ? activeConv.customerName || 'কাস্টমার'
-                            : isStaff
-                              ? `স্টাফ${msg.staffName ? ` · ${msg.staffName}` : ''}`
-                              : 'AI এজেন্ট'}
+                            : msgLabel}
                         </span>
                       </div>
 

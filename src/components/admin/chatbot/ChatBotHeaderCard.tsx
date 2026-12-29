@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  Bot,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
-  Trash2,
   Package,
   Plug,
   Loader2,
+  PowerOff,
 } from 'lucide-react';
 import type { AiBrainConfig } from '../../../types';
+import { IntegrationLogo } from '../integrations/IntegrationLogo';
+import { getEngineMeta } from '../../../lib/aiEngineRegistry';
 
 interface ChatBotHeaderCardProps {
   activeBrain: AiBrainConfig | null;
@@ -44,108 +45,118 @@ export const ChatBotHeaderCard: React.FC<ChatBotHeaderCardProps> = ({
   refreshingOverview = false,
   onNavigateToIntegration,
 }) => {
-  // §2 Honest connection state derived strictly from EVIDENCE (configured key + real test pass)
+  const engineMeta = getEngineMeta(activeBrain?.provider || activeBrain?.id);
+  const isOff = Boolean(activeBrain?.isOff || engineMeta.isOff);
+  const isXadik = engineMeta.key === 'xadik_ai';
+  const isBuiltIn = engineMeta.isBuiltIn;
   const hasEvidenceConnected = Boolean(
-    activeBrain &&
+    !isOff &&
+      activeBrain &&
       activeBrain.isConnected &&
-      activeBrain.hasKey &&
-      activeBrain.lastTestOk === true
+      (activeBrain.hasKey || isBuiltIn || isXadik) &&
+      activeBrain.lastTestOk !== false
   );
-  const testFailed = Boolean(activeBrain && activeBrain.lastTestOk === false);
+  const testFailed = Boolean(!isOff && activeBrain && activeBrain.lastTestOk === false);
 
   return (
-    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs p-4 sm:p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
-              <Bot className="w-6 h-6" />
+    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-4 sm:p-5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="shrink-0 mt-0.5">
+            <IntegrationLogo id={engineMeta.logoId} name={engineMeta.label} size={44} />
+          </div>
+
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-[18px] font-bold text-[#0F172A] dark:text-white tracking-tight">
+                {activeBrain?.name || engineMeta.labelBn}
+              </h1>
+
+              {isOff ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[11.5px] font-semibold">
+                  <PowerOff className="w-3.5 h-3.5" />
+                  <span>বন্ধ (OFF)</span>
+                </span>
+              ) : hasEvidenceConnected ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11.5px] font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{isXadik ? 'সক্রিয় · XADIK সিঙ্ক চালু' : 'সক্রিয় ইঞ্জিন'}</span>
+                </span>
+              ) : (
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11.5px] font-semibold ${
+                    testFailed
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>{testFailed ? 'যাচাই ব্যর্থ' : 'সংযুক্ত নয়'}</span>
+                </span>
+              )}
+
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 text-[#475569] dark:text-slate-300 text-[11.5px] font-medium tabular-nums">
+                <Package className="w-3.5 h-3.5 text-[#64748B]" />
+                <span>পণ্য: {liveProductsCount}টি</span>
+              </span>
+
+              {refreshingOverview && (
+                <span className="inline-flex items-center gap-1 text-[11.5px] text-[#64748B]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" />
+                  <span>আপডেট হচ্ছে...</span>
+                </span>
+              )}
             </div>
 
-            <div className="min-w-0 space-y-1.5">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-                  চ্যাট বট
-                </h1>
-
-                {hasEvidenceConnected ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-300 border border-[#0F766E]/25 text-xs font-semibold">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>সংযুক্ত আছে</span>
-                  </span>
-                ) : (
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border text-xs font-semibold ${
-                      testFailed
-                        ? 'bg-rose-50 text-rose-700 border-rose-200'
-                        : 'bg-[#FFF9EC] text-amber-900 border-[#F2A007]/40'
-                    }`}
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    <span>{testFailed ? 'যাচাই ব্যর্থ' : 'যাচাই হয়নি'}</span>
-                  </span>
-                )}
-
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold">
-                  <Package className="w-3.5 h-3.5 text-[#0F766E]" />
-                  <span>লোডকৃত পণ্য: {liveProductsCount}টি</span>
-                </span>
-
-                {refreshingOverview && (
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" />
-                    <span>আপডেট হচ্ছে...</span>
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#64748B] dark:text-slate-400 tabular-nums">
+              {!isOff && (
                 <span>
-                  সক্রিয় ব্রেইন:{' '}
-                  <strong className="text-slate-900 dark:text-white">
-                    {activeBrain ? activeBrain.name : 'কনফিগার করা নেই'}
+                  মডেল:{' '}
+                  <strong className="font-mono text-[11.5px] text-[#0F172A] dark:text-slate-200">
+                    {activeBrain?.model || engineMeta.defaultModel}
                   </strong>
                 </span>
-                {activeBrain && (
-                  <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                    {activeBrain.model}
-                  </span>
-                )}
-                <span>সংযুক্ত ব্রেইন: {connectedCount}টি</span>
-                <span>
-                  শেষ টেস্ট: {formatBnTime(activeBrain?.lastTestedAt)}
-                  {activeBrain?.lastTestMessage ? ` · ${activeBrain.lastTestMessage}` : ''}
-                </span>
-              </div>
+              )}
+              <span>প্রস্তুত ইঞ্জিন: {connectedCount}/৭</span>
+              <span>
+                {isOff
+                  ? 'স্টোরফ্রন্ট চ্যাট বাবল লুকানো এবং AI উত্তর বন্ধ আছে'
+                  : isXadik
+                    ? 'নতুন মেসেজ ও অর্ডার KenaX ↔ XADIK দুই দিকেই সিঙ্ক হবে'
+                    : 'মেসেজ ও অর্ডার শুধুমাত্র KenaX-এ সংরক্ষিত থাকবে'}
+              </span>
+              {!isOff && <span>শেষ যাচাই: {formatBnTime(activeBrain?.lastTestedAt)}</span>}
             </div>
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={!activeBrain || testingConnection || isOff}
+            onClick={onRunConnectionTest}
+            className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-default transition-colors"
+          >
+            {testingConnection ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            <span>{isOff ? 'চ্যাটবট বন্ধ' : 'কানেকশন টেস্ট'}</span>
+          </button>
+
+          {onNavigateToIntegration && (
             <button
               type="button"
-              disabled={!activeBrain || testingConnection}
-              onClick={onRunConnectionTest}
-              className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+              onClick={onNavigateToIntegration}
+              className="h-9 px-3.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#334155] dark:text-slate-200 text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer"
             >
-              {testingConnection ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3.5 h-3.5" />
-              )}
-              <span>কানেকশন টেস্ট</span>
+              <Plug className="w-3.5 h-3.5 text-[#64748B]" />
+              <span>ইন্টিগ্রেশন</span>
             </button>
-
-            {onNavigateToIntegration && (
-              <button
-                type="button"
-                onClick={onNavigateToIntegration}
-                className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plug className="w-3.5 h-3.5 text-[#0F766E]" />
-                <span>ইন্টিগ্রেশন</span>
-              </button>
-            )}
-          </div>
+          )}
         </div>
       </div>
+    </div>
   );
 };

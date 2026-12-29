@@ -30,16 +30,21 @@ import type {
   TelegramStaffAlertsConfig,
 } from '../../../types/index.ts';
 import {
+  activateAiEngineApi,
+  fetchActiveAiEngineApi,
   fetchAiAssistantKeyStatus,
   saveAiAssistantProviderKey,
   simulateAiAssistantChat,
   syncProductsToAi,
   testAiAssistantConnection,
+  type ActiveEngineInfo,
   type AiProviderKeyStatus,
 } from '../../../lib/chatBotApiClient.ts';
 import type { IntegrationPublicState } from '../../../lib/integrationCatalogue.ts';
-import { connectIntegration } from '../../../lib/integrationsApiClient.ts';
+import { connectIntegration, fetchStorefrontXadikWidgetConfig } from '../../../lib/integrationsApiClient.ts';
 import { runClientIntegrationTest } from '../../../lib/integrationHealthTester.ts';
+import { IntegrationLogo } from './IntegrationLogo.tsx';
+import { getEngineMeta } from '../../../lib/aiEngineRegistry.ts';
 
 type AiProviderKey = AiAssistantProviderKey;
 type BubbleIconKey = ChatWidgetAppearanceConfig['bubbleIcon'];
@@ -109,11 +114,27 @@ export const AI_PROVIDER_OPTIONS: ProviderOptionMeta[] = [
   {
     key: 'muse_custom',
     label: 'Muse AI / Custom Provider',
-    shortLabel: 'Muse AI / Custom Provider',
-    defaultModel: '',
-    chips: [],
+    shortLabel: 'Muse AI',
+    defaultModel: 'muse-pro',
+    chips: ['muse-pro', 'muse-mini'],
     keyHelper: 'Enter your OpenAI-compatible provider API key and Custom API Base Endpoint below.',
     requiresCustomEndpoint: true,
+  },
+  {
+    key: 'xadik_ai',
+    label: 'XADIK AI (Two-Way Connected Bot)',
+    shortLabel: 'XADIK AI',
+    defaultModel: 'xadik-bot-v2',
+    chips: ['xadik-bot-v2', 'xadik-widget'],
+    keyHelper: 'XADIK AI connects via Integrations → XADIK AI two-way handshake (no API key needed here). Activating it routes new storefront chats & orders to XADIK and mirrors them in KenaX.',
+  },
+  {
+    key: 'off',
+    label: 'No Chatbot (OFF) — বন্ধ রাখুন',
+    shortLabel: 'OFF (বন্ধ)',
+    defaultModel: 'off',
+    chips: [],
+    keyHelper: 'স্টোরফ্রন্ট চ্যাট বাবল ও AI উত্তর সম্পূর্ণ বন্ধ থাকবে।',
   },
 ];
 
@@ -288,13 +309,78 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
     fetchAiAssistantKeyStatus().then((map) => setKeyStatusMap(map));
   }, []);
 
+  const [activeEngine, setActiveEngine] = useState<ActiveEngineInfo | null>(null);
+  const [xadikConnected, setXadikConnected] = useState<boolean>(false);
+  const [xadikBotOnline, setXadikBotOnline] = useState<boolean>(false);
+  const [xadikWidgetId, setXadikWidgetId] = useState<string>('');
+  const [activatingEngine, setActivatingEngine] = useState<boolean>(false);
+
+  useEffect(() => {
+    let alive = true;
+    void fetchActiveAiEngineApi()
+      .then((res) => {
+        if (!alive) return;
+        if (res?.activeEngine) setActiveEngine(res.activeEngine);
+      })
+      .catch(() => {});
+    void fetchStorefrontXadikWidgetConfig()
+      .then((res) => {
+        if (!alive) return;
+        setXadikConnected(Boolean(res?.connected && res?.widgetId));
+        setXadikBotOnline(Boolean(res?.botOnline));
+        setXadikWidgetId(String(res?.widgetId || ''));
+        if (res?.activeEngine) setActiveEngine((prev) => prev || (res.activeEngine as ActiveEngineInfo));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const currentProviderMeta =
     PROVIDER_META_MAP[assistant.provider] || PROVIDER_META_MAP.kenax_default;
+  const currentEngineMeta = getEngineMeta(assistant.provider);
   const currentKeyStatus = keyStatusMap[assistant.provider];
   const PreviewIcon =
     BUBBLE_ICONS.find((i) => i.id === appearance.bubbleIcon)?.Icon || MessageCircle;
   const isCustomProvider = assistant.provider === 'muse_custom';
+  const isXadikProvider = assistant.provider === 'xadik_ai';
+  const isCurrentEngineActive = activeEngine
+    ? getEngineMeta(activeEngine.activeProvider).frontendKey === assistant.provider
+    : false;
   const productCount = products.length;
+
+  const handleActivateSelectedEngine = async () => {
+    setActivatingEngine(true);
+    setTestBanner(null);
+    try {
+      const res = await activateAiEngineApi({
+        provider: assistant.provider,
+        model: assistant.model.trim() || currentProviderMeta.defaultModel,
+      });
+      setActiveEngine(res.activeEngine);
+      const nextAssistant: AiAssistantSetupConfig = {
+        ...assistant,
+        model: res.activeEngine.activeModel,
+        updatedAt: new Date().toISOString(),
+      };
+      setAssistant(nextAssistant);
+      await onUpdateSettings({
+        aiBotEnabled: res.activeEngine.activeProvider !== 'off',
+        aiBotActiveBrainId: res.activeEngine.activeBrainId,
+        aiBotName: assistant.assistantName || res.activeEngine.activeLabel,
+        aiAssistantSettings: nextAssistant,
+      });
+      setTestBanner({ ok: true, text: res.message });
+      onFeedback({ ok: true, text: res.message });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to activate engine.';
+      setTestBanner({ ok: false, text: msg });
+      onFeedback({ ok: false, text: msg });
+    } finally {
+      setActivatingEngine(false);
+    }
+  };
 
   const handleProviderChange = (nextProvider: AiProviderKey) => {
     const meta = PROVIDER_META_MAP[nextProvider] || PROVIDER_META_MAP.kenax_default;
@@ -521,10 +607,12 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
           <div className="flex items-center gap-3 shrink-0">
             <span
               data-testid="ai-assistant-provider-status"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold border ${
-                assistant.provider === 'kenax_default' || currentKeyStatus?.configured
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border ${
+                assistant.provider === 'off'
+                  ? 'bg-slate-100 border-slate-200 text-slate-700'
+                  : assistant.provider === 'kenax_default' || currentKeyStatus?.configured
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-amber-50 border-amber-200 text-amber-800'
               }`}
             >
               {assistant.provider === 'kenax_default' || currentKeyStatus?.configured ? (
@@ -533,11 +621,13 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
                 <AlertTriangle className="w-3.5 h-3.5" />
               )}
               <span>
-                {assistant.provider === 'kenax_default'
-                  ? 'KenaX Engine Active'
-                  : currentKeyStatus?.configured
-                    ? 'Key Saved'
-                    : 'API Key Required'}
+                {assistant.provider === 'off'
+                  ? 'চ্যাটবট বন্ধ (OFF)'
+                  : assistant.provider === 'kenax_default'
+                    ? 'KenaX Engine Active'
+                    : currentKeyStatus?.configured
+                      ? 'Key Saved'
+                      : 'API Key Required'}
               </span>
             </span>
 
@@ -585,6 +675,66 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
               </span>
             </div>
           )}
+
+          {/* Active Brain Status Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E5EAF1] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-950/60">
+            <div className="flex items-center gap-3 min-w-0">
+              <IntegrationLogo id={currentEngineMeta.logoId} name={currentEngineMeta.label} size={34} />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[13px] font-bold text-[#0F172A] dark:text-white">
+                    {currentProviderMeta.shortLabel}
+                  </span>
+                  {isCurrentEngineActive ? (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Active Brain
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
+                      Inactive
+                    </span>
+                  )}
+                  {assistant.provider === 'off' ? (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                      স্টোরফ্রন্ট বন্ধ থাকবে
+                    </span>
+                  ) : isXadikProvider ? (
+                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${xadikConnected ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
+                      {xadikConnected ? `Connected (${xadikWidgetId}) · ${xadikBotOnline ? 'Bot Online' : 'Offline'}` : 'Not Connected'}
+                    </span>
+                  ) : assistant.provider === 'kenax_default' ? (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                      {currentKeyStatus?.configured ? 'Key Saved' : 'Built-in Ready'}
+                    </span>
+                  ) : (
+                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${currentKeyStatus?.configured ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                      {currentKeyStatus?.configured ? `Key Saved (${currentKeyStatus.maskedKey || '••••'})` : 'Key Missing'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-[#64748B] truncate mt-0.5">
+                  {activeEngine
+                    ? `Current active engine: ${activeEngine.activeLabel} (${activeEngine.activeModel})`
+                    : 'Only one engine can be active at a time.'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="ai-activate-engine-btn"
+              disabled={activatingEngine || isCurrentEngineActive || (isXadikProvider && !xadikConnected)}
+              onClick={() => void handleActivateSelectedEngine()}
+              className={`h-9 px-3.5 rounded-lg text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-default ${
+                isCurrentEngineActive
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-[#B23A55] hover:bg-[#992F47] text-white'
+              }`}
+            >
+              {activatingEngine ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+              <span>{isCurrentEngineActive ? 'Active' : `Activate ${currentProviderMeta.shortLabel}`}</span>
+            </button>
+          </div>
 
           {/* Engine / Provider + Model Name / ID */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -671,47 +821,69 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className={labelCls}>
-                API Key {currentKeyStatus?.configured ? '(Saved)' : ''}
+                API Key {!isXadikProvider && currentKeyStatus?.configured ? '(Saved)' : ''}
               </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type={showApiKeyDraft ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  data-testid="ai-api-key-input"
-                  value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
-                  placeholder="•••••••••••• (leave blank to keep saved)"
-                  className={`${inputCls} pl-9 pr-10`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowApiKeyDraft((prev) => !prev)}
-                  aria-label={showApiKeyDraft ? 'Hide API key input' : 'Show API key input'}
-                  title={showApiKeyDraft ? 'Hide' : 'Show'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
-                >
-                  {showApiKeyDraft ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <p className="text-[11px] text-[#64748B] mt-1 flex flex-wrap items-center gap-1">
-                <span>{currentProviderMeta.keyHelper}</span>
-                {currentProviderMeta.keyUrl && (
-                  <a
-                    href={currentProviderMeta.keyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-0.5 text-[#B23A55] hover:underline font-medium"
-                  >
-                    <span>Get key</span>
-                    <ExternalLink className="w-2.5 h-2.5" />
-                  </a>
-                )}
-              </p>
-              {currentKeyStatus?.configured && currentKeyStatus.maskedKey && (
-                <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
-                  Saved: {currentKeyStatus.maskedKey}
-                </p>
+              {assistant.provider === 'off' ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-[12px] text-[#475569] dark:text-slate-300 space-y-1">
+                  <div className="font-semibold text-[#0F172A] dark:text-white">
+                    কোনো Chatbot নয় (OFF)
+                  </div>
+                  <p className="text-[11.5px] text-[#64748B]">
+                    {currentProviderMeta.keyHelper}
+                  </p>
+                </div>
+              ) : isXadikProvider ? (
+                <div className="rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 p-3 text-[12px] text-[#475569] dark:text-slate-300 space-y-1">
+                  <div className="font-semibold text-[#0F172A] dark:text-white">
+                    {xadikConnected ? `XADIK AI সংযুক্ত (${xadikWidgetId})` : 'XADIK AI এখনো সংযুক্ত হয়নি'}
+                  </div>
+                  <p className="text-[11.5px] text-[#64748B]">
+                    {currentProviderMeta.keyHelper}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type={showApiKeyDraft ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      data-testid="ai-api-key-input"
+                      value={apiKeyDraft}
+                      onChange={(e) => setApiKeyDraft(e.target.value)}
+                      placeholder="•••••••••••• (leave blank to keep saved)"
+                      className={`${inputCls} pl-9 pr-10`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowApiKeyDraft((prev) => !prev)}
+                      aria-label={showApiKeyDraft ? 'Hide API key input' : 'Show API key input'}
+                      title={showApiKeyDraft ? 'Hide' : 'Show'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                    >
+                      {showApiKeyDraft ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#64748B] mt-1 flex flex-wrap items-center gap-1">
+                    <span>{currentProviderMeta.keyHelper}</span>
+                    {currentProviderMeta.keyUrl && (
+                      <a
+                        href={currentProviderMeta.keyUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 text-[#B23A55] hover:underline font-medium"
+                      >
+                        <span>Get key</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    )}
+                  </p>
+                  {currentKeyStatus?.configured && currentKeyStatus.maskedKey && (
+                    <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
+                      Saved: {currentKeyStatus.maskedKey}
+                    </p>
+                  )}
+                </>
               )}
             </div>
 

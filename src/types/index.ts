@@ -806,6 +806,8 @@ export interface Order {
   isAiBotOrder?: boolean;
   botId?: string;
   botName?: string;
+  sourceBot?: string;
+  sourceBotLabel?: string;
   botConversationId?: string;
   isTest?: boolean;
   isTestOrder?: boolean;
@@ -2574,20 +2576,41 @@ export interface ChatBotRule {
   category?: 'Orders' | 'Delivery' | 'Payment' | 'Support' | 'Discount' | 'General' | string;
 }
 
-export type AiBrainProvider = 'gemini_builtin' | 'gemini_api' | 'openai' | 'openai_compatible';
-export type AiBrainConnectionMethod = 'server_env' | 'api_key' | 'custom_endpoint';
+export type AiBrainProvider =
+  | 'gemini_builtin'
+  | 'gemini_api'
+  | 'openai'
+  | 'openai_compatible'
+  | 'kenax'
+  | 'gemini'
+  | 'claude'
+  | 'grok'
+  | 'custom'
+  | 'xadik_ai'
+  | 'off';
+export type AiBrainConnectionMethod = 'server_env' | 'api_key' | 'custom_endpoint' | 'widget' | 'none';
 
 export interface AiBrainConfig {
   id: string;
   name: string;
+  shortLabel?: string;
+  providerKey?: AiAssistantProviderKey;
   provider: AiBrainProvider;
   connectionMethod: AiBrainConnectionMethod;
   model: string;
+  models?: string[];
   baseUrl?: string;
   isConnected: boolean;
+  isOff?: boolean;
+  isActive?: boolean;
+  canActivate?: boolean;
   hasKey: boolean;
+  configured?: boolean;
+  keyStatus?: 'saved' | 'missing' | 'builtin' | 'connected' | 'not_connected' | 'off';
   maskedKey?: string;
   isBuiltIn?: boolean;
+  widgetId?: string;
+  botOnline?: boolean;
   lastTestedAt?: string;
   lastTestOk?: boolean;
   lastTestMessage?: string;
@@ -2595,11 +2618,24 @@ export interface AiBrainConfig {
   updatedAt: string;
 }
 
+export interface ChatBotProfileTemplateTabs {
+  greeting?: string;
+  delivery?: string;
+  payment?: string;
+  orderFlow?: string;
+}
+
 export interface ChatBotProfileConfig {
   brainId: string;
+  model?: string;
+  botNameOverride?: string;
   personaPrompt?: string;
   allowOrdering: boolean;
+  showExactStock?: boolean;
+  language?: 'bn' | 'en' | 'both';
   greeting?: string;
+  templateTabs?: ChatBotProfileTemplateTabs;
+  customised?: boolean;
   updatedAt?: string;
 }
 
@@ -2640,6 +2676,10 @@ export interface ChatBotMessage {
   savedQaId?: string;
   suggestedProductIds?: string[];
   imageUrl?: string;
+  sourceBot?: string;
+  sourceBotLabel?: string;
+  externalMessageId?: string;
+  syncStatus?: string;
   readStatus?: 'sent' | 'delivered' | 'read';
 }
 
@@ -2650,7 +2690,8 @@ export type AiAssistantProviderKey =
   | 'xai_grok'
   | 'anthropic'
   | 'muse_custom'
-  | 'xadik_ai';
+  | 'xadik_ai'
+  | 'off';
 
 export interface AiAssistantSetupConfig {
   enabled: boolean;
@@ -2672,6 +2713,7 @@ export interface AiAssistantSetupConfig {
   lastTestStatus?: 'ok' | 'error' | 'untested';
   lastTestMessage?: string;
   lastTestedAt?: string;
+  autoReplyOnStorefront?: boolean;
   updatedAt?: string;
 }
 
@@ -2748,14 +2790,34 @@ export interface ChatBotConversation {
   humanRequested?: boolean;
   humanRequestedAt?: string;
   customerBlocked?: boolean;
+  sourceBot?: string;
+  sourceBotLabel?: string;
+  syncStatus?: string;
 }
 
 export interface ChatBotCustomerMemory {
   phone: string;
   name?: string;
   address?: string;
+  area?: string;
+  district?: string;
   lastBotId?: string;
+  lastSourceBot?: string;
+  sourceBotLabel?: string;
+  notes?: string;
+  orderCount?: number;
+  totalOrders?: number;
+  lastOrderDate?: string;
   pastOrderIds: string[];
+  orderHistory?: Array<{
+    orderId: string;
+    date: string;
+    totalAmount: number;
+    items: Array<{ name: string; quantity: number; price: number; variant?: string }>;
+  }>;
+  productsBought?: string[];
+  preferredVariants?: string[];
+  syncStatus?: string;
   lastSeenAt: string;
   updatedAt: string;
   isTest?: boolean;

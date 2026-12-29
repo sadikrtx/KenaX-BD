@@ -45,7 +45,7 @@ export const StorefrontXadikWidget: React.FC = () => {
         const res = await fetchStorefrontXadikWidgetConfig();
         if (!active) return;
         setConfig({
-          enabled: Boolean(res.enabled && res.widgetId),
+          enabled: Boolean(res.enabled && res.widgetId && res.isActiveBrain !== false && !res.botOff),
           widgetId: res.widgetId || '',
         });
       } catch {

@@ -51,6 +51,7 @@ import {
 } from './lib/storefrontCache';
 import { markStaffOfflineNow } from './lib/staffPresenceService';
 import { prefixTitleForEnv } from './lib/appEnv.ts';
+import { captureCustomerMemoryApi } from './lib/chatBotApiClient';
 
 const ShopCatalogView = lazyWithRetry(() =>
   import('./components/ShopCatalogView').then((m) => ({ default: m.ShopCatalogView }))
@@ -3944,6 +3945,27 @@ export default function App() {
       toStatus: newOrder.orderStatus || 'Pending',
       source: 'storefront',
       details: `New storefront order ${newOrder.id} by ${newOrder.customerName || newOrder.deliveryName || 'Customer'} (৳${Number(newOrder.totalAmount || 0).toLocaleString()})`,
+    }).catch(() => {});
+
+    captureCustomerMemoryApi({
+      phone: newOrder.customerMobile || newOrder.customerPhone || newOrder.deliveryMobile,
+      customerName: newOrder.customerName || newOrder.deliveryName,
+      customerAddress: newOrder.fullAddress || newOrder.deliveryAddress,
+      area: newOrder.upazila || newOrder.area,
+      district: newOrder.district || newOrder.division,
+      orderId: newOrder.id,
+      items: (newOrder.items || []).map((it) => ({
+        name: it.productName || it.name,
+        quantity: it.quantity,
+        price: it.price,
+        selectedColor: it.selectedColor,
+        selectedSize: it.selectedSize,
+        variant: it.variant,
+      })),
+      totalAmount: newOrder.totalAmount,
+      lastOrderDate: newOrder.createdAt || new Date().toISOString(),
+      sourceBot: newOrder.orderSource === 'chatbot' ? 'kenax' : undefined,
+      isTest: Boolean(newOrder.isTest),
     }).catch(() => {});
 
     // Clean up ordered items from cart ONLY AFTER confirmed order creation succeeds (outside setCart updater)

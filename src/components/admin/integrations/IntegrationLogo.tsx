@@ -23,6 +23,7 @@ import {
   Image as ImageIcon,
   MessageSquareText,
   Plug,
+  PowerOff,
   Shield,
   Sparkles,
   Truck,
@@ -31,7 +32,8 @@ import {
 
 export interface IntegrationLogoProps {
   id: string;
-  size?: 'sm' | 'md' | 'lg';
+  name?: string;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | number;
   uniform?: boolean;
   className?: string;
 }
@@ -50,13 +52,25 @@ export const CUSTOM_SECTION_ICON_OPTIONS: Array<{ key: string; labelBn: string }
 ];
 
 const SIZE_CLASSES: Record<
-  'sm' | 'md' | 'lg',
+  'xs' | 'sm' | 'md' | 'lg',
   { box: string; wideBox: string; icon: string }
 > = {
+  xs: { box: 'w-5 h-5 rounded-md', wideBox: 'w-7 h-5 rounded-md px-0.5', icon: 'w-3 h-3' },
   sm: { box: 'w-9 h-9 rounded-xl', wideBox: 'w-14 h-9 rounded-xl px-1.5 py-1', icon: 'w-5 h-5' },
   md: { box: 'w-11 h-11 rounded-xl', wideBox: 'w-[72px] h-11 rounded-xl px-1.5 py-1', icon: 'w-6 h-6' },
   lg: { box: 'w-12 h-12 rounded-2xl', wideBox: 'w-20 h-12 rounded-2xl px-2 py-1.5', icon: 'w-7 h-7' },
 };
+
+function resolveLogoSizeKey(size: IntegrationLogoProps['size']): 'xs' | 'sm' | 'md' | 'lg' {
+  if (typeof size === 'number') {
+    if (size <= 22) return 'xs';
+    if (size <= 36) return 'sm';
+    if (size <= 46) return 'md';
+    return 'lg';
+  }
+  if (size === 'xs' || size === 'sm' || size === 'md' || size === 'lg') return size;
+  return 'md';
+}
 
 const OFFICIAL_IMAGE_LOGOS: Record<
   string,
@@ -70,6 +84,8 @@ const OFFICIAL_IMAGE_LOGOS: Record<
   aamarpay: { src: '/assets/aistudio/aamarpay_7fe2f829.png', wide: true },
   steadfast: { src: '/assets/aistudio/steadfast_e3a08660.png', wide: true },
   payverify: { src: '/assets/aistudio/pay-verify-icon-transparent__1__152f91a2.png', paddingClass: 'p-1' },
+  claude: { src: '/assets/aistudio/claude_7e38b5ab.png', paddingClass: 'p-1.5' },
+  anthropic: { src: '/assets/aistudio/claude_7e38b5ab.png', paddingClass: 'p-1.5' },
   muse: { src: '/assets/aistudio/claude_7e38b5ab.png', paddingClass: 'p-2' },
   xadik_ai: {
     src: '/assets/aistudio/d681f3163512e0d81fa850a0762e56192343d9122f64fb89eaa9cbe0b044f650_d681f316.png',
@@ -82,12 +98,13 @@ const OFFICIAL_IMAGE_LOGOS: Record<
  */
 export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
   id,
+  name,
   size = 'md',
   uniform = false,
   className = '',
 }) => {
   const key = String(id || '').trim().toLowerCase();
-  const sz = SIZE_CLASSES[size];
+  const sz = SIZE_CLASSES[resolveLogoSizeKey(size)];
 
   const officialImg = OFFICIAL_IMAGE_LOGOS[key];
   if (officialImg) {
@@ -102,7 +119,7 @@ export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
       >
         <img
           src={officialImg.src}
-          alt=""
+          alt={name || ''}
           decoding="async"
           draggable={false}
           className="max-w-full max-h-full w-auto h-auto object-contain select-none pointer-events-none"
@@ -153,7 +170,32 @@ export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
       return wrap('bg-white', <SiGoogle className={sz.icon} color="#4285F4" />);
 
     case 'gemini':
+    case 'gemini_ai':
       return wrap('bg-[#4E82EE]/10', <SiGooglegemini className={sz.icon} color="#4E82EE" />);
+
+    case 'kenax':
+    case 'kenax_ai':
+    case 'kenax_default':
+      return wrap('bg-[#0F766E]/10', <Bot className={sz.icon} color="#0F766E" />);
+
+    case 'grok':
+    case 'xai_grok':
+      return wrap(
+        'bg-slate-900 text-white',
+        <svg viewBox="0 0 24 24" className={sz.icon} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+          <path d="M4 4l16 16M20 4L4 20" />
+        </svg>
+      );
+
+    case 'muse_ai':
+    case 'muse_custom':
+    case 'custom':
+      return wrap('bg-violet-600/10', <Sparkles className={sz.icon} color="#7C3AED" />);
+
+    case 'off':
+    case 'power_off':
+    case 'brain-off':
+      return wrap('bg-slate-100 dark:bg-slate-800 text-slate-600', <PowerOff className={sz.icon} color="#64748B" />);
 
     case 'openai':
       return wrap(

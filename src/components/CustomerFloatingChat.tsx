@@ -30,10 +30,12 @@ import { evaluateChatBotRules, searchCatalogHierarchicalMatrix } from '../lib/ch
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { buildBackendApiUrl } from '../lib/appEnv';
 import {
+  captureCustomerMemoryApi,
   recordBotOrderLink,
   flagConversationHumanRequest,
   logStorefrontChatExchangeToBackend,
 } from '../lib/chatBotApiClient';
+import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
 import {
   CHATBOT_CONVS_STORAGE_KEY,
   CHATBOT_UNIFIED_UPDATED_EVENT,
@@ -55,6 +57,7 @@ import {
   type EffectivePaymentGatewayConfig,
 } from '../utils/payverifySyncHelper';
 import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
+import { getEngineMeta, getSourceBotBadgeLabel, normalizeEngineKey } from '../lib/aiEngineRegistry';
 import { registerCustomerViaServer } from '../lib/firebase';
 import {
   buildPhoneCustomerId,
@@ -420,8 +423,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const widgetBubbleColor = /^#[0-9a-fA-F]{3,8}$/.test(widgetAppearance?.bubbleColor || '')
     ? String(widgetAppearance?.bubbleColor)
     : '#B23A55';
-  const [xadikWidgetState, setXadikWidgetState] = useState<{ enabled: boolean; widgetId: string }>({
+  const [xadikWidgetState, setXadikWidgetState] = useState<{
+    enabled: boolean;
+    botOff?: boolean;
+    widgetId: string;
+    activeProvider?: string;
+    activeModel?: string;
+  }>({
     enabled: false,
+    botOff: false,
     widgetId: '',
   });
   useEffect(() => {
@@ -430,9 +440,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       try {
         const res = await fetchStorefrontXadikWidgetConfig();
         if (!mounted) return;
+        const providerStr = String(res?.activeProvider || '');
         setXadikWidgetState({
-          enabled: Boolean(res?.enabled && res?.widgetId),
+          enabled: Boolean(res?.enabled && res?.widgetId && res?.isActiveBrain !== false && !res?.botOff),
+          botOff: Boolean(res?.botOff || normalizeEngineKey(providerStr) === 'off'),
           widgetId: String(res?.widgetId || ''),
+          activeProvider: providerStr || undefined,
+          activeModel: res?.activeEngine?.activeModel ? String(res.activeEngine.activeModel) : undefined,
         });
       } catch {}
     };
@@ -443,8 +457,23 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       window.removeEventListener(INTEGRATIONS_UPDATED_EVENT, syncXadik);
     };
   }, []);
-  const isXadikActive = Boolean(xadikWidgetState.enabled && xadikWidgetState.widgetId);
-  const configuredBotName = aiSetup?.assistantName?.trim() || siteSettings.aiBotName?.trim() || 'KenaX AI Bot';
+  const configuredEngineKey = normalizeEngineKey(
+    xadikWidgetState.activeProvider ||
+      siteSettings.aiBotActiveBrainId ||
+      siteSettings.aiAssistantSettings?.provider ||
+      'kenax'
+  );
+  const isChatbotOff = Boolean(
+    xadikWidgetState.botOff || siteSettings.aiBotEnabled === false || configuredEngineKey === 'off'
+  );
+  const isXadikActive = Boolean(!isChatbotOff && xadikWidgetState.enabled && xadikWidgetState.widgetId);
+  const activeEngineMeta = useMemo(
+    () => getEngineMeta(isXadikActive ? 'xadik_ai' : configuredEngineKey),
+    [isXadikActive, configuredEngineKey]
+  );
+  const effectiveProviderKey = isXadikActive ? 'xadik_ai' : activeEngineMeta.key;
+  const effectiveSourceLabel = isXadikActive ? 'XADIK' : getSourceBotBadgeLabel(effectiveProviderKey);
+  const configuredBotName = aiSetup?.assistantName?.trim() || siteSettings.aiBotName?.trim() || activeEngineMeta.labelBn;
   const botName = isXadikActive ? 'XADIK AI' : configuredBotName;
   const widgetHeaderTitle = isXadikActive
     ? 'XADIK AI'
@@ -585,26 +614,32 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     };
   }, [serverConversationId, activeChatModal, widgetUnreadEnabled, widgetSoundEnabled]);
 
-  // Delivery Charges (Fix 4: derived from configured deliveryZones)
-  const chatConfiguredZones = Array.isArray(siteSettings.deliveryZones) ? siteSettings.deliveryZones : [];
-  const chatInsideZone = chatConfiguredZones.find(
-    (z) => z.id === 'inside_dhaka' || String(z.name || '').toLowerCase().includes('inside dhaka')
-  );
-  const chatOutsideZone = chatConfiguredZones.find(
-    (z) => z.id === 'outside_dhaka' || String(z.name || '').toLowerCase().includes('outside dhaka')
-  );
-  const insideDhakaFee =
-    chatInsideZone?.charge ??
-    siteSettings.deliveryInsideDhaka ??
-    siteSettings.insideDhakaDeliveryCharge ??
-    siteSettings.insideDhakaDeliveryFee ??
-    60;
-  const outsideDhakaFee =
-    chatOutsideZone?.charge ??
-    siteSettings.deliveryOutsideDhaka ??
-    siteSettings.outsideDhakaDeliveryCharge ??
-    siteSettings.outsideDhakaDeliveryFee ??
-    120;
+  // Delivery Charges & Free Delivery Threshold (always live from siteSettings — Shop Memory)
+  const liveDeliverySettings = useMemo(() => getUnifiedDeliverySettings(siteSettings), [siteSettings]);
+  const insideDhakaFee = liveDeliverySettings.insideDhakaFee;
+  const outsideDhakaFee = liveDeliverySettings.outsideDhakaFee;
+  const computeChatDeliveryCharge = (subtotal: number, zone: 'dhaka' | 'outside') =>
+    liveDeliverySettings.isFreeDeliveryEnabled &&
+    liveDeliverySettings.freeDeliveryThreshold > 0 &&
+    subtotal >= liveDeliverySettings.freeDeliveryThreshold
+      ? 0
+      : zone === 'dhaka'
+        ? insideDhakaFee
+        : outsideDhakaFee;
+
+  // Transient Session Memory (lives ONLY inside current open conversation; never saved as customer record)
+  const [chatSessionContext, setChatSessionContext] = useState<{
+    activeProductId?: string;
+    activeProductName?: string;
+    activeColor?: string;
+    lastMentionedProducts: string[];
+  }>({ lastMentionedProducts: [] });
+
+  useEffect(() => {
+    if (activeChatModal === 'none') {
+      setChatSessionContext({ lastMentionedProducts: [] });
+    }
+  }, [activeChatModal]);
 
   // Active user details - persisted in sessionStorage (cleared on browser tab close, preserved on refresh)
   const [guestName] = useState(() => {
@@ -708,25 +743,39 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       }
     } catch {}
     const customWelcome = siteSettings.aiAssistantSettings?.welcomeMessage?.trim();
+    const initialWelcomeText = isXadikActive
+      ? 'আসসালামু আলাইকুম স্যার! **XADIK AI**-তে আপনাকে স্বাগতম।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের কালেকশন দেখতে চান?'
+      : customWelcome ||
+        `আসসালামু আলাইকুম স্যার! **${siteSettings.siteName || 'KenaX BD'}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
     return [
       {
         id: `welcome-${Date.now()}`,
         sender: 'bot',
-        text:
-          customWelcome ||
-          `আসসালামু আলাইকুম স্যার! **KenaX BD**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`,
+        text: initialWelcomeText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         status: 'read',
         quickReplies: [
-          { label: '🛍️ পণ্য অর্ডার করতে চাই', text: 'আমি একটি পণ্য অর্ডার করতে চাই' },
           { label: '👶 বেবি ও বাচ্চাদের প্রোডাক্ট', text: 'বাচ্চাদের জন্য কী কী প্রোডাক্ট আছে দেখান' },
           { label: '🔥 সকল পণ্যসমূহ দেখুন', text: 'আপনাদের স্টোরে কী কী প্রোডাক্ট আছে দেখান' },
-          { label: '🚚 ডেলিভারি চার্জ কত?', text: 'ডেলিভারি চার্জ এবং সময় কত?' },
-          { label: '📦 অর্ডার ট্র্যাক করুন', text: 'আমার অর্ডার ট্র্যাক করতে চাই' },
+          { label: '💳 পেমেন্ট ও ক্যাশ অন ডেলিভারি', text: 'পেমেন্ট কীভাবে করা যায়?' },
         ],
       },
     ];
   });
+
+  // Sync un-interacted welcome bubble text when active engine / XADIK state changes
+  useEffect(() => {
+    setAiMessages((prev) => {
+      if (prev.length !== 1 || !prev[0]?.id?.startsWith('welcome-')) return prev;
+      const customWelcome = siteSettings.aiAssistantSettings?.welcomeMessage?.trim();
+      const nextWelcomeText = isXadikActive
+        ? 'আসসালামু আলাইকুম স্যার! **XADIK AI**-তে আপনাকে স্বাগতম।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের কালেকশন দেখতে চান?'
+        : customWelcome ||
+          `আসসালামু আলাইকুম স্যার! **${siteSettings.siteName || 'KenaX BD'}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
+      if (prev[0].text === nextWelcomeText) return prev;
+      return [{ ...prev[0], text: nextWelcomeText }];
+    });
+  }, [isXadikActive, botName, siteSettings.siteName, siteSettings.aiAssistantSettings?.welcomeMessage]);
 
   const [aiInput, setAiInput] = useState('');
   const [isAiThinking, setIsAiThinking] = useState(false);
@@ -1426,8 +1475,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         conversationId: serverConversationId,
         customerText: textToSend,
         botReplyText: '',
-        botId: activeServerBot.id,
+        botId: activeEngineMeta.brainId,
         botName: activeServerBot.name || botName,
+        sourceBot: effectiveProviderKey,
+        sourceBotLabel: effectiveSourceLabel,
         customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
         customerPhone:
           currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
@@ -1455,8 +1506,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         conversationId: serverConversationId,
         customerText: textToSend,
         botReplyText: handoffReply,
-        botId: activeServerBot.id,
+        botId: activeEngineMeta.brainId,
         botName: activeServerBot.name || botName,
+        sourceBot: effectiveProviderKey,
+        sourceBotLabel: effectiveSourceLabel,
         customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
         customerPhone:
           currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
@@ -1539,8 +1592,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           conversationId: serverConversationId,
           customerText: textToSend,
           botReplyText: ruleMatch.replyText,
-          botId: activeServerBot.id,
+          botId: activeEngineMeta.brainId,
           botName: activeServerBot.name || botName,
+          sourceBot: effectiveProviderKey,
+          sourceBotLabel: effectiveSourceLabel,
           customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
           customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
           outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
@@ -1548,6 +1603,28 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           isTest: isPreviewEnvironment(),
         });
         if (!serverConversationId) setServerConversationId(unifiedConvId);
+
+        logStorefrontChatExchangeToBackend({
+          conversationId: unifiedConvId || serverConversationId,
+          customerText: textToSend,
+          botReplyText: ruleMatch.replyText,
+          botId: activeEngineMeta.brainId,
+          botName: activeServerBot.name || botName,
+          sourceBot: effectiveProviderKey,
+          sourceBotLabel: effectiveSourceLabel,
+          matchedRuleId: ruleMatch.matchedRule?.id,
+          matchedRuleName: ruleMatch.matchedRule?.nameBn || ruleMatch.matchedRule?.name,
+          customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
+          customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
+          outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
+          isTest: isPreviewEnvironment(),
+        })
+          .then((backendConvId) => {
+            if (backendConvId && backendConvId !== serverConversationId) {
+              setServerConversationId(backendConvId);
+            }
+          })
+          .catch(() => {});
 
         setAiMessages((prev) => [...prev, botMsg]);
         setIsAiThinking(false);
@@ -1591,6 +1668,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             message: textToSend,
             language: currentLang,
             conversationId: serverConversationId,
+            provider: effectiveProviderKey,
             isTest: isPreviewEnvironment(),
             history: historyPayload,
             excludeProductIds: shownProductIds,
@@ -1605,13 +1683,27 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             },
             botSettings: {
               aiBotName: botName,
-              aiBotActiveBrainId: siteSettings.aiBotActiveBrainId,
+              provider: effectiveProviderKey,
+              aiBotActiveBrainId: activeEngineMeta.brainId,
               aiBotShowExactStock: siteSettings.aiBotShowExactStock,
               whatsappNumber: officialAgentNumber,
               officialWhatsAppAgentNumber: officialAgentNumber,
               whatsappSuperAdminNumber: superAdminNumber,
               telegramBotUsername: telegramBotUsername,
               messengerLink: messengerUrl,
+            },
+            sessionMemory: {
+              ...chatSessionContext,
+              selectedProductId: selectedProductId || chatSessionContext.activeProductId,
+              selectedProductName: orderProductName || chatSessionContext.activeProductName,
+            },
+            shopMemory: {
+              insideDhakaFee,
+              outsideDhakaFee,
+              freeDeliveryThreshold: liveDeliverySettings.isFreeDeliveryEnabled
+                ? liveDeliverySettings.freeDeliveryThreshold
+                : 0,
+              codAvailable: true,
             },
             productsList: enrichedProducts,
           }),
@@ -1626,7 +1718,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         }
         if (data.botId || data.botName) {
           setActiveServerBot({
-            id: data.botId || activeServerBot.id,
+            id: data.botId || activeEngineMeta.brainId,
             name: data.botName || botName,
           });
         }
@@ -1650,29 +1742,81 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
             body: JSON.stringify({
               message: textToSend,
+              provider: effectiveProviderKey,
+              model: xadikWidgetState.activeModel || siteSettings.aiAssistantSettings?.model || activeEngineMeta.defaultModel,
               conversationId: serverConversationId,
-              customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
+              customerName: orderCustomerName || currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
               customerPhone: currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || undefined,
               isTest: isPreviewEnvironment(),
+              sessionMemory: {
+                ...chatSessionContext,
+                selectedProductId: selectedProductId || chatSessionContext.activeProductId,
+                selectedProductName: orderProductName || chatSessionContext.activeProductName,
+              },
+              shopMemory: {
+                insideDhakaFee,
+                outsideDhakaFee,
+                freeDeliveryThreshold: liveDeliverySettings.isFreeDeliveryEnabled
+                  ? liveDeliverySettings.freeDeliveryThreshold
+                  : 0,
+                codAvailable: true,
+              },
               botSettings: {
-                provider: siteSettings.aiAssistantSettings?.provider || 'kenax_default',
-                model: siteSettings.aiAssistantSettings?.model,
+                provider: effectiveProviderKey,
+                model: xadikWidgetState.activeModel || siteSettings.aiAssistantSettings?.model || activeEngineMeta.defaultModel,
                 systemPrompt: siteSettings.aiAssistantSettings?.systemPrompt || siteSettings.aiBotPrompt,
                 knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase,
                 temperature: siteSettings.aiAssistantSettings?.temperature,
                 maxTokens: siteSettings.aiAssistantSettings?.maxTokens,
                 aiBotName: botName,
-                aiBotActiveBrainId: siteSettings.aiBotActiveBrainId,
+                aiBotActiveBrainId: activeEngineMeta.brainId,
               },
               productsList: enrichedProducts.slice(0, 25).map((p: any) => ({
                 id: p.id,
                 name: p.name,
                 price: p.price,
+                discountPrice: p.discountPrice,
+                stock: p.stock,
+                color: p.color,
+                colors: p.colors,
+                variants: p.variants,
               })),
             }),
           });
           if (isJsonContentResponse(workerRes)) {
             const wData = await workerRes.json().catch(() => ({}));
+            if (workerRes.status === 403 && (wData.botOff || wData.error === 'chatbot_disabled')) {
+              setXadikWidgetState((prev) => ({ ...prev, botOff: true, enabled: false }));
+              setIsAiThinking(false);
+              return;
+            }
+            if (wData.sourceBot) data.sourceBot = wData.sourceBot;
+            if (wData.sourceBotLabel) data.sourceBotLabel = wData.sourceBotLabel;
+            if (wData.botId) data.botId = wData.botId;
+            if (wData.botName) data.botName = wData.botName;
+            if (wData.resolvedSessionProduct) {
+              setChatSessionContext((prev) => ({
+                activeProductId: wData.resolvedSessionProduct.id || prev.activeProductId,
+                activeProductName: wData.resolvedSessionProduct.name || prev.activeProductName,
+                activeColor: wData.resolvedSessionProduct.color || prev.activeColor,
+                lastMentionedProducts: [
+                  wData.resolvedSessionProduct.name,
+                  ...prev.lastMentionedProducts.filter((x) => x !== wData.resolvedSessionProduct.name),
+                ].slice(0, 5),
+              }));
+            }
+            if (wData.recognizedCustomer) {
+              if (wData.recognizedCustomer.name && !orderCustomerName) {
+                setOrderCustomerName(wData.recognizedCustomer.name);
+              }
+              if (wData.recognizedCustomer.phone && !orderCustomerMobile) {
+                setOrderCustomerMobile(wData.recognizedCustomer.phone);
+              }
+              if (wData.recognizedCustomer.address && !orderAddressDetails) {
+                setOrderAddressDetails(wData.recognizedCustomer.address);
+                setOrderAddress(wData.recognizedCustomer.address);
+              }
+            }
             if (wData.conversationId) {
               data.conversationId = wData.conversationId;
               setServerConversationId(wData.conversationId);
@@ -1686,7 +1830,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         if (!botReply) {
           botReply = hierarchicalMatch
             ? hierarchicalMatch.replyMessage
-            : 'KenaX BD-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।';
+            : isXadikActive
+              ? 'আসসালামু আলাইকুম! XADIK AI-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।'
+              : `${siteSettings.siteName || 'KenaX BD'}-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`;
         }
       }
 
@@ -1828,8 +1974,22 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           productSectionTitle = currentLang === 'en' ? '🛍️ Featured Products:' : '🛍️ নির্বাচিত সেরা পণ্যসমূহ:';
         }
 
-        // Keep track of shown product IDs across conversational session
+        // Keep track of shown product IDs across conversational session & update transient session context
         if (suggestedProds && suggestedProds.length > 0) {
+          const firstProd = suggestedProds[0];
+          if (firstProd?.id || firstProd?.name) {
+            setChatSessionContext((prev) => ({
+              ...prev,
+              activeProductId: firstProd.id || prev.activeProductId,
+              activeProductName: firstProd.name || prev.activeProductName,
+              lastMentionedProducts: [
+                ...suggestedProds.map((p: any) => p.name).filter(Boolean),
+                ...prev.lastMentionedProducts,
+              ]
+                .filter((v, idx, arr) => arr.indexOf(v) === idx)
+                .slice(0, 5),
+            }));
+          }
           const newIds = suggestedProds.map((p: any) => p.id).filter(Boolean);
           setShownProductIds((prev) => {
             const combined = Array.from(new Set([...prev, ...newIds]));
@@ -1999,13 +2159,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             createdAt: new Date().toISOString(),
             isAiBotOrder: true,
             orderSource: 'chatbot',
-            botId: activeServerBot.id,
-            botName: activeServerBot.name,
+            sourceBot: effectiveProviderKey,
+            sourceBotLabel: effectiveSourceLabel,
+            botId: activeEngineMeta.brainId,
+            botName: activeServerBot.name || botName,
             botConversationId: serverConversationId,
             isTest: isPreviewEnvironment() ? true : undefined,
-            source: 'Ordered by KenaX Bot',
-            sourceChannel: 'Ordered by KenaX Bot',
-            createdByStaffName: 'Ordered by KenaX Bot',
+            source: `Ordered by ${effectiveSourceLabel}`,
+            sourceChannel: `Ordered by ${effectiveSourceLabel}`,
+            createdByStaffName: `Ordered by ${effectiveSourceLabel}`,
             notes: `Auto-booked by ${botName} with status pending.`,
           } as any;
 
@@ -2019,8 +2181,11 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           recordBotOrderLink({
             orderId: newOrder.id,
             conversationId: serverConversationId,
-            botId: activeServerBot.id,
-            botName: activeServerBot.name,
+            botId: activeEngineMeta.brainId,
+            botName: activeServerBot.name || botName,
+            sourceBot: effectiveProviderKey,
+            sourceBotLabel: effectiveSourceLabel,
+            totalAmount: totalAmt,
             customerPhone: newOrder.customerMobile,
             customerName: newOrder.customerName,
             customerAddress: newOrder.deliveryAddress,
@@ -2061,8 +2226,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         conversationId: data?.conversationId || serverConversationId,
         customerText: textToSend,
         botReplyText: botReply,
-        botId: data?.botId || activeServerBot.id,
+        botId: data?.botId || activeEngineMeta.brainId,
         botName: data?.botName || activeServerBot.name || botName,
+        sourceBot: data?.sourceBot || effectiveProviderKey,
+        sourceBotLabel: data?.sourceBotLabel || effectiveSourceLabel,
         customerName:
           finalOrderData?.customerName ||
           currentCustomer?.name ||
@@ -2090,8 +2257,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           conversationId: data?.conversationId || savedConvId || serverConversationId,
           customerText: textToSend,
           botReplyText: botReply,
-          botId: data?.botId || activeServerBot.id,
+          botId: data?.botId || activeEngineMeta.brainId,
           botName: data?.botName || activeServerBot.name || botName,
+          sourceBot: data?.sourceBot || effectiveProviderKey,
+          sourceBotLabel: data?.sourceBotLabel || effectiveSourceLabel,
           customerName:
             finalOrderData?.customerName ||
             currentCustomer?.name ||
@@ -2254,7 +2423,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         (sum, item) => sum + (Number(item.product.price) || 0) * item.quantity,
         0
       );
-      const deliveryCharge = subtotal >= 5000 ? 0 : (orderDeliveryZone === 'dhaka' ? insideDhakaFee : outsideDhakaFee);
+      const deliveryCharge = computeChatDeliveryCharge(subtotal, orderDeliveryZone);
       const totalAmount = subtotal + deliveryCharge;
 
       let orderId = 'KB-PENDING';
@@ -2341,13 +2510,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         createdAt: new Date().toISOString(),
         isAiBotOrder: true,
         orderSource: 'chatbot',
-        botId: activeServerBot.id,
-        botName: activeServerBot.name,
+        sourceBot: effectiveProviderKey,
+        sourceBotLabel: effectiveSourceLabel,
+        botId: activeEngineMeta.brainId,
+        botName: activeServerBot.name || botName,
         botConversationId: serverConversationId,
         isTest: isPreviewEnvironment() ? true : undefined,
-        source: 'Ordered by KenaX Bot',
-        sourceChannel: 'Ordered by KenaX Bot',
-        createdByStaffName: 'Ordered by KenaX Bot',
+        source: `Ordered by ${effectiveSourceLabel}`,
+        sourceChannel: `Ordered by ${effectiveSourceLabel}`,
+        createdByStaffName: `Ordered by ${effectiveSourceLabel}`,
         notes: `Order placed via ${botName} in web chat (${activeCart.length} items). Payment: ${orderPaymentMethod}${orderTrxId ? ` (TrxID: ${orderTrxId})` : ''}. Address: ${fullComputedAddress}.`,
       } as any;
 
@@ -2362,13 +2533,41 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       recordBotOrderLink({
         orderId: newOrder.id,
         conversationId: serverConversationId,
-        botId: activeServerBot.id,
-        botName: activeServerBot.name,
+        botId: activeEngineMeta.brainId,
+        botName: activeServerBot.name || botName,
+        sourceBot: effectiveProviderKey,
+        sourceBotLabel: effectiveSourceLabel,
+        totalAmount,
         customerPhone: cleanPhone,
         customerName: orderCustomerName.trim(),
         customerAddress: fullComputedAddress,
+        items: activeCart.map((i) => ({
+          name: i.product.name,
+          quantity: i.quantity,
+          price: Number(i.product.price || 0),
+        })),
         isTest: isPreviewEnvironment(),
       });
+
+      captureCustomerMemoryApi({
+        phone: cleanPhone,
+        customerName: orderCustomerName.trim(),
+        customerAddress: fullComputedAddress,
+        area: orderUpazila,
+        district: orderDistrict,
+        orderId: newOrder.id,
+        items: activeCart.map((i) => ({
+          name: i.product.name,
+          quantity: i.quantity,
+          price: Number(i.product.price || 0),
+          selectedColor: i.selectedColor,
+          selectedSize: i.selectedSize,
+        })),
+        totalAmount,
+        lastOrderDate: new Date().toISOString(),
+        sourceBot: effectiveProviderKey,
+        isTest: isPreviewEnvironment(),
+      }).catch(() => {});
 
       try {
         await fetch('/api/orders', {
@@ -2461,6 +2660,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const isNearTop = isCustom && customPosition.y < 160;
   const isNearLeft = isCustom && customPosition.side === 'left';
 
+  if (isChatbotOff) {
+    return null;
+  }
+
   return (
     <>
       <div
@@ -2495,17 +2698,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 setShowGreetingTooltip(false);
                 setActiveChatModal('ai_bot');
               }}
-              className={`pointer-events-auto max-w-[250px] bg-slate-900/95 backdrop-blur-md text-white text-xs p-3 rounded-2xl shadow-2xl border border-sky-500/40 flex items-start gap-2.5 cursor-pointer hover:border-sky-400 transition-all animate-in fade-in zoom-in-95 duration-200 group ${
+              className={`pointer-events-auto max-w-[250px] bg-slate-900 text-white text-xs p-3 rounded-2xl shadow-xl border border-slate-700 flex items-start gap-2.5 cursor-pointer hover:border-[#0F766E] transition-all animate-in fade-in zoom-in-95 duration-200 group ${
                 isNearTop ? 'order-2 mt-3' : 'order-1 mb-3'
               }`}
             >
-              <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-sky-500 via-cyan-500 to-blue-600 text-white flex items-center justify-center shrink-0 font-bold shadow-md shadow-sky-500/30">
-                <Sparkles className="w-4 h-4" />
+              <div className="w-8 h-8 rounded-xl bg-white text-slate-900 flex items-center justify-center shrink-0 border border-slate-200">
+                <IntegrationLogo id={activeEngineMeta.logoId} name={botName} size={22} />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <p className="font-extrabold text-white text-[11px]">{botName}</p>
-                  <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 </div>
                 <p className="text-slate-300 text-[10px] mt-0.5 leading-snug">
                   পণ্য সম্পর্কে জানতে, সরাসরি অর্ডার দিতে বা এজেন্টের সাথে কথা বলতে ক্লিক করুন!
@@ -2543,16 +2746,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     <ArrowLeft className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                   </button>
 
-                  {/* Brand Avatar: XADIK AI badge when enabled, otherwise store logo */}
+                  {/* Brand Avatar: Active Engine logo or store logo */}
                   <div className="relative shrink-0 flex items-center">
                     {isXadikActive ? (
-                      <div className="w-8 h-8 rounded-full bg-[#0F766E] text-white flex items-center justify-center text-sm font-black shadow-xs">
-                        X
-                      </div>
-                    ) : (
+                      <IntegrationLogo id="xadik_ai" name="XADIK AI" size={32} />
+                    ) : siteSettings?.customLogo && activeEngineMeta.key === 'kenax' ? (
                       <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName={siteSettings?.siteName || 'KenaX BD'} />
+                    ) : (
+                      <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={32} />
                     )}
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 absolute -bottom-0.5 -right-0.5 animate-pulse" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 absolute -bottom-0.5 -right-0.5" />
                   </div>
 
                   <div className="min-w-0 flex flex-col justify-center">
@@ -2560,17 +2763,20 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       {widgetHeaderTitle}
                     </h3>
                     <p
-                      className="text-[11px] font-semibold truncate leading-tight mt-0.5"
+                      className="text-[11px] font-semibold truncate leading-tight mt-0.5 flex items-center gap-1"
                       style={{ color: isXadikActive ? '#0F766E' : widgetBubbleColor }}
                     >
-                      {isXadikActive
-                        ? selectedLanguage === 'en'
-                          ? 'XADIK AI • Online Support'
-                          : 'XADIK AI • অনলাইন সাপোর্ট'
-                        : widgetHeaderSubtitle ||
-                          (selectedLanguage === 'en'
-                            ? 'Online • 24/7 Live Support'
-                            : 'অনলাইন • ২৪/৭ লাইভ সাপোর্ট')}
+                      <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={12} />
+                      <span>
+                        {isXadikActive
+                          ? selectedLanguage === 'en'
+                            ? 'XADIK AI • Online Support'
+                            : 'XADIK AI • অনলাইন সাপোর্ট'
+                          : widgetHeaderSubtitle ||
+                            (selectedLanguage === 'en'
+                              ? `${effectiveSourceLabel} • Online`
+                              : `${effectiveSourceLabel} • ২৪/৭ সাপোর্ট`)}
+                      </span>
                     </p>
                   </div>
                 </div>
@@ -3195,21 +3401,36 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                         </div>
                       )}
 
-                      {/* 3. DYNAMIC QUICK REPLIES BUTTONS */}
-                      {msg.quickReplies && msg.quickReplies.length > 0 && (
-                        <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5">
-                          {msg.quickReplies.map((qr, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => handleSendAiMessage(qr.text)}
-                              className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 text-slate-800 dark:text-slate-200 hover:text-emerald-900 dark:hover:text-emerald-300 text-[10px] font-bold border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-                            >
-                              {qr.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      {/* 3. DYNAMIC QUICK REPLIES BUTTONS (deduplicated against sticky footer bar) */}
+                      {msg.quickReplies && msg.quickReplies.length > 0 && (() => {
+                        const footerCovered = msg.id.startsWith('welcome-')
+                          ? ['অর্ডার করতে চাই', 'ডেলিভারি চার্জ কত?', 'অর্ডার ট্র্যাক করুন']
+                          : [];
+                        const seen = new Set<string>();
+                        const uniqueReplies = msg.quickReplies.filter((qr) => {
+                          const key = (qr.text || qr.label || '').trim().toLowerCase();
+                          const lbl = (qr.label || '').replace(/^\S+\s+/, '').trim();
+                          if (!key || seen.has(key)) return false;
+                          if (footerCovered.some((f) => lbl === f || qr.label.includes(f))) return false;
+                          seen.add(key);
+                          return true;
+                        });
+                        if (uniqueReplies.length === 0) return null;
+                        return (
+                          <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5">
+                            {uniqueReplies.map((qr, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => handleSendAiMessage(qr.text)}
+                                className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 text-slate-800 dark:text-slate-200 hover:text-emerald-900 dark:hover:text-emerald-300 text-[10px] font-bold border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                              >
+                                {qr.label}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
 
                       {/* 4. ACTION LINKS BUTTONS (হোয়াটসঅ্যাপ এজেন্ট, সুপার অ্যাডমিন, টেলিগ্রাম, মেসেঞ্জার) */}
                       {msg.actionLinks && msg.actionLinks.length > 0 && (
@@ -3794,7 +4015,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                                   <span className="text-[11px] font-extrabold text-amber-300 bg-amber-950 px-2 py-0.5 rounded-md border border-amber-800">
                                     {orderPaymentMethod === 'advance_delivery'
                                       ? `৳${orderDeliveryZone === 'dhaka' ? insideDhakaFee : outsideDhakaFee}`
-                                      : `৳${((Number(activeOrderProduct.price) || 0) * orderProductQty) + (((Number(activeOrderProduct.price) || 0) * orderProductQty) >= 5000 ? 0 : (orderDeliveryZone === 'dhaka' ? insideDhakaFee : outsideDhakaFee))}`
+                                      : `৳${((Number(activeOrderProduct.price) || 0) * orderProductQty) + computeChatDeliveryCharge((Number(activeOrderProduct.price) || 0) * orderProductQty, orderDeliveryZone)}`
                                     }
                                   </span>
                                 </div>
@@ -3952,12 +4173,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                               0
                             );
                             const totalQty = displayCartItems.reduce((s, i) => s + i.quantity, 0);
-                            const delCharge =
-                              subtotal >= 5000
-                                ? 0
-                                : orderDeliveryZone === 'dhaka'
-                                ? insideDhakaFee
-                                : outsideDhakaFee;
+                            const delCharge = computeChatDeliveryCharge(subtotal, orderDeliveryZone);
                             const grandTotal = subtotal + delCharge;
 
                             return (
@@ -3977,7 +4193,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                                 <div className="flex justify-between text-slate-700 dark:text-slate-300 text-[11px]">
                                   <span>ডেলিভারি চার্জ:</span>
                                   <span className="font-bold text-slate-900 dark:text-white">
-                                    {subtotal >= 5000 ? 'ফ্রি ডেলিভারি 🎁' : `৳${delCharge}`}
+                                    {delCharge === 0 ? 'ফ্রি ডেলিভারি 🎁' : `৳${delCharge}`}
                                   </span>
                                 </div>
                                 <div className="flex justify-between items-center text-slate-900 dark:text-white font-extrabold text-xs pt-1 border-t border-emerald-200 dark:border-emerald-800/60">
@@ -4055,7 +4271,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => handleSendAiMessage('Tell me about KenaX BD')}
+                        onClick={() => handleSendAiMessage(isXadikActive ? 'Tell me about this store' : `Tell me about ${siteSettings.siteName || 'KenaX BD'}`)}
                         className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <span>ℹ️ About Us</span>
@@ -4105,7 +4321,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => handleSendAiMessage('KenaX BD সম্পর্কে জানতে চাই')}
+                        onClick={() => handleSendAiMessage(isXadikActive ? 'স্টোর সম্পর্কে জানতে চাই' : `${siteSettings.siteName || 'KenaX BD'} সম্পর্কে জানতে চাই`)}
                         className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <span>ℹ️ আমাদের সম্পর্কে</span>
@@ -4303,7 +4519,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   </defs>
                 </svg>
 
-                {/* Inner Logo Disc: XADIK AI badge when enabled, otherwise store logo */}
+                {/* Inner Logo Disc: XADIK AI logo when enabled, otherwise store/engine logo */}
                 <div
                   className={`relative z-10 w-[calc(100%-5px)] h-[calc(100%-5px)] rounded-full flex items-center justify-center p-1 overflow-hidden pointer-events-none ${
                     isXadikActive ? 'bg-[#0F766E] text-white' : 'bg-white dark:bg-slate-900'
@@ -4311,8 +4527,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   style={{ filter: 'none', boxShadow: 'none' }}
                 >
                   {isXadikActive ? (
-                    <span className="text-lg font-black tracking-tight select-none">X</span>
-                  ) : siteSettings?.customLogo ? (
+                    <IntegrationLogo id="xadik_ai" name="XADIK AI" size={30} />
+                  ) : siteSettings?.customLogo && activeEngineMeta.key === 'kenax' ? (
                     <img
                       src={siteSettings.customLogo}
                       alt={botName}
@@ -4323,7 +4539,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       }}
                     />
                   ) : (
-                    <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName={siteSettings?.siteName || 'KenaX BD'} />
+                    <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={30} />
                   )}
                 </div>
               </>

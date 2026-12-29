@@ -1037,8 +1037,18 @@ export async function updateXadikWidgetConfig(payload: {
 export async function fetchStorefrontXadikWidgetConfig(): Promise<{
   ok: boolean;
   enabled: boolean;
+  botOff?: boolean;
   connected?: boolean;
   botOnline?: boolean;
+  isActiveBrain?: boolean;
+  activeProvider?: string;
+  activeEngine?: {
+    activeProvider: string;
+    activeBrainId: string;
+    activeLabel: string;
+    activeShortLabel: string;
+    activeModel: string;
+  };
   error?: string | null;
   widgetId: string;
   xadikConfirmed?: boolean;
@@ -1052,8 +1062,10 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
     return {
       ok: false,
       enabled: false,
+      botOff: false,
       connected: false,
       botOnline: false,
+      isActiveBrain: false,
       error: `HTTP ${res.status}`,
       widgetId: '',
       xadikConfirmed: false,
@@ -1064,8 +1076,12 @@ export async function fetchStorefrontXadikWidgetConfig(): Promise<{
   return {
     ok: Boolean(data?.ok),
     enabled: Boolean(data?.enabled),
+    botOff: Boolean(data?.botOff || data?.activeProvider === 'off'),
     connected: Boolean(data?.connected ?? data?.xadikConfirmed),
     botOnline: Boolean(data?.botOnline ?? (data?.enabled && data?.xadikConfirmed)),
+    isActiveBrain: Boolean(data?.isActiveBrain),
+    activeProvider: typeof data?.activeProvider === 'string' ? data.activeProvider : undefined,
+    activeEngine: data?.activeEngine && typeof data.activeEngine === 'object' ? data.activeEngine : undefined,
     error: typeof data?.error === 'string' ? data.error : null,
     widgetId: typeof data?.widgetId === 'string' ? data.widgetId : '',
     xadikConfirmed: Boolean(data?.xadikConfirmed),

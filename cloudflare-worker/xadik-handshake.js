@@ -163,6 +163,11 @@ export function resolveXadikEndpoints(env = {}, bucket = 'test') {
     connectUrl: cCheck.url,
     statusUrl: sCheck.url,
     disconnectUrl: dCheck.url,
+    syncMessageUrl: `${baseRaw}/api/store-connection/sync/message`,
+    syncSettingsUrl: `${baseRaw}/api/store-connection/sync/settings`,
+    syncTemplatesUrl: `${baseRaw}/api/store-connection/sync/templates`,
+    syncMemoryUrl: `${baseRaw}/api/store-connection/sync/memory`,
+    syncOrderUrl: `${baseRaw}/api/store-connection/sync/order`,
     healthEndpoint: `${workerBaseRaw}/api/integration/health`,
     permissionsEndpoint: `${workerBaseRaw}/api/integration/permissions`,
     confirmWebhookUrl: `${workerBaseRaw}/api/integration/xadik/confirm`,
@@ -1016,3 +1021,84 @@ export async function disconnectXadikTwoWay({
         : 'Disconnected locally and revoked store handshake key.',
   };
 }
+
+/**
+ * Push a single per-store sync event to XADIK AI when (and ONLY when) XADIK is
+ * confirmed connected in TEST. Never leaks secrets and never throws.
+ */
+export async function pushXadikSyncEvent({
+  env,
+  targetEnv,
+  kind,
+  payload,
+  decryptSecret,
+  fetchImpl = fetch,
+}) {
+  const bucket = resolveBucket(targetEnv);
+  if (bucket !== 'test') {
+    return { ok: false, synced: false, skipped: true, reason: 'xadik_sync_test_only' };
+  }
+  const state = await readXadikHandshakeState(env, bucket, fetchImpl);
+  if (!state.connected || !state.widgetId) {
+    return { ok: false, synced: false, skipped: true, reason: 'xadik_not_connected' };
+  }
+  const endpoints = resolveXadikEndpoints(env, bucket);
+  if (!endpoints.ok) {
+    return { ok: false, synced: false, skipped: true, reason: endpoints.error };
+  }
+  const urlMap = {
+    message: endpoints.syncMessageUrl,
+    settings: endpoints.syncSettingsUrl,
+    templates: endpoints.syncTemplatesUrl,
+    memory: endpoints.syncMemoryUrl,
+    order: endpoints.syncOrderUrl,
+  };
+  const targetUrl = urlMap[String(kind || '').toLowerCase()];
+  if (!targetUrl) {
+    return { ok: false, synced: false, skipped: true, reason: 'invalid_sync_kind' };
+  }
+  const urlCheck = validateXadikRemoteUrl(targetUrl, env);
+  if (!urlCheck.ok) {
+    return { ok: false, synced: false, skipped: true, reason: urlCheck.error };
+  }
+  const secret = await readDecryptedXadikApiKey(env, bucket, decryptSecret, fetchImpl);
+  if (!secret.ok || !secret.apiKey) {
+    return { ok: false, synced: false, skipped: true, reason: 'handshake_key_missing' };
+  }
+
+  const remote = await fetchJsonStrict(
+    fetchImpl,
+    urlCheck.url,
+    {
+      method: 'POST',
+      headers: buildXadikHeaders(env, secret.apiKey, true),
+      body: JSON.stringify({
+        environment: 'test',
+        widgetId: state.widgetId,
+        storeId: state.widgetId,
+        storeBaseUrl: endpoints.storeBaseUrl,
+        workerBaseUrl: endpoints.workerBaseUrl,
+        source: 'kenax',
+        timestamp: new Date().toISOString(),
+        ...payload,
+      }),
+    },
+    secret.apiKey
+  );
+
+  if (!remote.ok) {
+    return {
+      ok: false,
+      synced: false,
+      error: remote.code,
+      message: remote.message,
+    };
+  }
+  return {
+    ok: true,
+    synced: true,
+    error: null,
+    data: remote.data,
+  };
+}
+
