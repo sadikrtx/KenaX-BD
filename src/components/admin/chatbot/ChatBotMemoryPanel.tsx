@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronDown,
+  Copy,
+  Eye,
+  EyeOff,
   Loader2,
+  MoreHorizontal,
   Pencil,
   RefreshCw,
   Search,
@@ -150,10 +154,12 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
 
   // Accordion: ALL closed by default, strictly one open at a time
   const [openSection, setOpenSection] = useState<AccordionSectionKey | null>(null);
-  // In-place row expansion (keeps parent section open)
+  // In-place row expansion — independent multi-open so owner can compare two customers side by side
   const [expandedPhones, setExpandedPhones] = useState<Record<string, boolean>>({});
   const [revealedPhones, setRevealedPhones] = useState<Record<string, boolean>>({});
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
+  const [openMenuPhone, setOpenMenuPhone] = useState<string | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Edit modal state (notes field — exact editable field supported today)
   const [editingCustomer, setEditingCustomer] = useState<ChatBotCustomerMemory | null>(null);
@@ -286,6 +292,25 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editingCustomer, savingNote, confirmDeleteCustomer, deletingPhone]);
+
+  // Close per-row ⋯ action menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenuPhone) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenuPhone(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuPhone(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuPhone]);
 
   const toggleSection = (key: AccordionSectionKey) => {
     setOpenSection((prev) => {
@@ -540,7 +565,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
   const sourceText = xadikActive ? 'উৎস: XADIK' : 'উৎস: KenaX';
 
   const cardCls =
-    'rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden';
+    'rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-visible';
 
   const renderEntryRow = (cust: ChatBotCustomerMemory) => {
     const orderCount = cust.totalOrders || cust.orderCount || cust.pastOrderIds?.length || 0;
@@ -704,26 +729,105 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
             )}
           </div>
 
-          {/* Right direct icon actions — 40px+ tap targets, quiet */}
-          <div className="flex items-center gap-0.5 shrink-0 -mr-1.5">
+          {/* Right per-row ⋯ menu + rotating chevron (40px+ tap targets, stopPropagation so menu never toggles row) */}
+          <div
+            ref={openMenuPhone === cust.phone ? menuContainerRef : undefined}
+            className="relative flex items-center gap-0.5 shrink-0 -mr-1.5"
+          >
             <button
               type="button"
-              onClick={(e) => openEditModal(cust, e.currentTarget)}
-              aria-label="সম্পাদনা"
-              title="সম্পাদনা"
-              className="w-10 h-10 rounded-[10px] flex items-center justify-center text-[#0F766E] dark:text-teal-400 hover:bg-[#0F766E]/8 dark:hover:bg-teal-900/30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenMenuPhone((cur) => (cur === cust.phone ? null : cust.phone));
+              }}
+              aria-label="অপশন"
+              aria-haspopup="menu"
+              aria-expanded={openMenuPhone === cust.phone}
+              title="অপশন"
+              className="w-10 h-10 rounded-[10px] flex items-center justify-center text-[#6B7280] dark:text-slate-400 hover:bg-[#F3F0EA] dark:hover:bg-slate-800 hover:text-[#1F2937] dark:hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
             >
-              <Pencil className="w-[17px] h-[17px]" />
+              <MoreHorizontal className="w-[18px] h-[18px]" />
             </button>
+
             <button
               type="button"
-              onClick={(e) => openDeleteModal(cust, e.currentTarget)}
-              aria-label="মুছুন"
-              title="মুছুন"
-              className="w-10 h-10 rounded-[10px] flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
+              onClick={() => toggleExpandRow(cust.phone)}
+              aria-label={isExpanded ? 'সংক্ষিপ্ত করুন' : 'বিস্তারিত দেখুন'}
+              aria-expanded={isExpanded}
+              className="w-9 h-10 rounded-[10px] flex items-center justify-center text-[#6B7280] dark:text-slate-400 hover:bg-[#F3F0EA] dark:hover:bg-slate-800 hover:text-[#1F2937] dark:hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
             >
-              <Trash2 className="w-[17px] h-[17px]" />
+              <ChevronDown
+                aria-hidden="true"
+                className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${
+                  isExpanded ? 'rotate-180 text-[#0F766E] dark:text-teal-400' : ''
+                }`}
+              />
             </button>
+
+            {openMenuPhone === cust.phone && (
+              <div
+                role="menu"
+                onClick={(e) => e.stopPropagation()}
+                className="absolute right-0 top-[42px] z-30 w-[190px] rounded-[10px] border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-[#111827] shadow-[0_8px_24px_rgba(15,23,42,0.12)] py-1"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    toggleRevealPhone(cust.phone);
+                    setOpenMenuPhone(null);
+                    if (!expandedPhones[cust.phone]) {
+                      setExpandedPhones((prev) => ({ ...prev, [cust.phone]: true }));
+                    }
+                  }}
+                  className="w-full min-h-[40px] px-3.5 text-left text-[13.5px] font-medium text-[#1F2937] dark:text-slate-100 hover:bg-[#F9FAFB] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  {isPhoneRevealed ? (
+                    <EyeOff className="w-4 h-4 text-[#6B7280] shrink-0" />
+                  ) : (
+                    <Eye className="w-4 h-4 text-[#6B7280] shrink-0" />
+                  )}
+                  <span>{isPhoneRevealed ? 'নম্বর লুকান' : 'নম্বর দেখান'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    handleCopyPhone(cust.phone);
+                    setOpenMenuPhone(null);
+                  }}
+                  className="w-full min-h-[40px] px-3.5 text-left text-[13.5px] font-medium text-[#1F2937] dark:text-slate-100 hover:bg-[#F9FAFB] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Copy className="w-4 h-4 text-[#6B7280] shrink-0" />
+                  <span>{isCopied ? 'কপি হয়েছে' : 'নম্বর কপি করুন'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    setOpenMenuPhone(null);
+                    openEditModal(cust, e.currentTarget);
+                  }}
+                  className="w-full min-h-[40px] px-3.5 text-left text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:bg-[#F9FAFB] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Pencil className="w-4 h-4 shrink-0" />
+                  <span>সম্পাদনা</span>
+                </button>
+                <div className="my-1 border-t border-[#E5E7EB] dark:border-slate-800" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    setOpenMenuPhone(null);
+                    openDeleteModal(cust, e.currentTarget);
+                  }}
+                  className="w-full min-h-[40px] px-3.5 text-left text-[13.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>মুছুন</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -731,8 +835,8 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
   };
 
   return (
-    <div className="kx-ai-setup-font rounded-2xl bg-[#FFF9EC] dark:bg-[#0B1120] transition-colors">
-      <div className="max-w-[880px] mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-3.5">
+    <div className="kx-ai-setup-font transition-colors">
+      <div className="space-y-3.5">
         {/* 1. ONE COMPACT STATUS LINE (replaces repeated XADIK status box) */}
         <div className="space-y-2">
           <header

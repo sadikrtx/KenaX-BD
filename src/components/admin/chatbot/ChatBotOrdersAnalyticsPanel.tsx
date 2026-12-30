@@ -18,6 +18,7 @@ interface ChatBotOrdersAnalyticsPanelProps {
   orders: Order[];
   activeBrain?: AiBrainConfig | null;
   loadingOverview?: boolean;
+  unansweredCount?: number | null;
   analytics: {
     daily: ChatBotDailyAggregate[];
     byBot: Array<{
@@ -335,6 +336,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
   orders,
   activeBrain,
   loadingOverview = false,
+  unansweredCount = null,
   analytics,
   dateFrom,
   dateTo,
@@ -633,51 +635,62 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
         </div>
       </div>
 
-      {/* Block C — Slim toolbar */}
-      <div className="space-y-2.5">
-        <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
-          {/* Search */}
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="w-4 h-4 text-[#6B7280] pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="নাম, মোবাইল বা অর্ডার নম্বর খুঁজুন"
-              aria-label="নাম, মোবাইল বা অর্ডার নম্বর খুঁজুন"
-              className={`${fieldClasses} w-full pl-9 pr-9`}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="খোঁজ মুছুন"
-                className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+      {/* Block C — Slim toolbar (quiet at 0 orders: hide search & status filter when list is empty) */}
+      {(() => {
+        const showListFilters =
+          modeBotOrders.length > 0 || Boolean(searchQuery.trim()) || statusFilter !== 'all';
+        return (
+          <div className="space-y-2.5">
+            <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+              {showListFilters && (
+                <div className="relative flex-1 min-w-0">
+                  <Search
+                    className="w-4 h-4 text-[#6B7280] pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="নাম, মোবাইল বা অর্ডার নম্বর খুঁজুন"
+                    aria-label="নাম, মোবাইল বা অর্ডার নম্বর খুঁজুন"
+                    className={`${fieldClasses} w-full pl-9 pr-9`}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="খোঁজ মুছুন"
+                      className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
 
-          {/* Filters row (2-up on mobile, inline on desktop) */}
-          <div className="grid grid-cols-2 lg:flex lg:items-center gap-2.5 shrink-0">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as StatusFilterValue)}
-              aria-label="অবস্থা"
-              className={`${fieldClasses} px-3 lg:w-[150px] cursor-pointer`}
-            >
-              <option value="all">সব অবস্থা</option>
-              <option value="pending">অপেক্ষমাণ</option>
-              <option value="confirmed">নিশ্চিত</option>
-              <option value="shipped">পাঠানো হয়েছে</option>
-              <option value="delivered">ডেলিভারি হয়েছে</option>
-              <option value="cancelled">বাতিল</option>
-              {hasOtherStatus && <option value="other">অন্যান্য</option>}
-            </select>
+              {/* Filters row (2-up on mobile, inline on desktop) */}
+              <div
+                className={`grid grid-cols-2 lg:flex lg:items-center gap-2.5 shrink-0 ${
+                  showListFilters ? '' : 'w-full lg:w-auto'
+                }`}
+              >
+                {showListFilters && (
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value as StatusFilterValue)}
+                    aria-label="অবস্থা"
+                    className={`${fieldClasses} px-3 lg:w-[150px] cursor-pointer`}
+                  >
+                    <option value="all">সব অবস্থা</option>
+                    <option value="pending">অপেক্ষমাণ</option>
+                    <option value="confirmed">নিশ্চিত</option>
+                    <option value="shipped">পাঠানো হয়েছে</option>
+                    <option value="delivered">ডেলিভারি হয়েছে</option>
+                    <option value="cancelled">বাতিল</option>
+                    {hasOtherStatus && <option value="other">অন্যান্য</option>}
+                  </select>
+                )}
 
             <select
               value={activeDatePreset}
@@ -741,6 +754,8 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
           </div>
         )}
       </div>
+        );
+      })()}
 
       {/* Block D — Orders list */}
       <div className="space-y-2">
@@ -775,14 +790,9 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
         ) : filteredOrders.length === 0 ? (
           <div className="rounded-[10px] border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#111827] px-4 py-9 text-center space-y-1.5">
             {modeBotOrders.length === 0 ? (
-              <>
-                <div className="text-[14px] font-semibold text-[#1F2937] dark:text-slate-100">
-                  এখনো কোনো বট অর্ডার নেই
-                </div>
-                <div className="text-[13px] text-[#6B7280] dark:text-slate-400">
-                  বট থেকে অর্ডার এলে এখানে দেখা যাবে।
-                </div>
-              </>
+              <div className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                এই সময়ে বট কোনো অর্ডার করেনি
+              </div>
             ) : (
               <>
                 <div className="text-[14px] font-semibold text-[#1F2937] dark:text-slate-100">
@@ -1019,7 +1029,7 @@ export const ChatBotOrdersAnalyticsPanel: React.FC<ChatBotOrdersAnalyticsPanelPr
                       উত্তর হয়নি
                     </div>
                     <div className="text-[15px] font-semibold text-[#1F2937] dark:text-slate-100 tabular-nums">
-                      {toBnDigits(analytics.totals.unanswered)}
+                      {typeof unansweredCount === 'number' ? toBnDigits(unansweredCount) : '—'}
                     </div>
                   </div>
                 </div>

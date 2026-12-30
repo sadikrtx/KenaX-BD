@@ -674,11 +674,11 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
 
   return (
     <div
-      className={`kx-ai-setup-font rounded-2xl bg-[#FFF9EC] dark:bg-[#0B1120] transition-colors ${
-        showSaveBar ? 'pb-0' : 'pb-6'
+      className={`kx-ai-setup-font transition-colors ${
+        showSaveBar ? 'pb-24 sm:pb-6' : 'pb-2'
       }`}
     >
-      <div className="max-w-[880px] mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-6 space-y-4">
+      <div className="space-y-4">
         {/* 1. ONE COMPACT STATUS HEADER */}
         <header
           data-testid="chatbot-settings-status-header"
@@ -781,7 +781,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                   aria-controls={`chatbot-engine-detail-${engine.id}`}
                   data-testid={`chatbot-engine-row-${spec.key}`}
                   onClick={() => toggleAccordion(`engine:${engine.id}`)}
-                  className={`w-full min-h-[54px] px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer bg-white dark:bg-[#111827] hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40 ${
+                  className={`group w-full min-h-[54px] px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer bg-white dark:bg-[#111827] hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40 ${
                     !isLastMobile ? 'border-b border-[#E7E2D9] dark:border-slate-800' : ''
                   } ${
                     isBottomRowDesktop ? 'md:border-b-0' : 'md:border-b md:border-[#E7E2D9] md:dark:border-slate-800'
@@ -803,14 +803,24 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                     {displayName}
                   </span>
 
-                  <span
-                    className={`text-[13px] shrink-0 whitespace-nowrap ${
-                      isRowActive
-                        ? 'font-semibold text-[#0F766E] dark:text-teal-400'
-                        : 'font-normal text-[#6B7280] dark:text-slate-400'
-                    }`}
-                  >
-                    {statusText}
+                  <span className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-[13px] whitespace-nowrap ${
+                        isRowActive
+                          ? 'font-semibold text-[#0F766E] dark:text-teal-400'
+                          : 'font-normal text-[#6B7280] dark:text-slate-400'
+                      }`}
+                    >
+                      {statusText}
+                    </span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={`w-4 h-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
+                        isRowOpen
+                          ? 'rotate-180 text-[#0F766E] dark:text-teal-400'
+                          : 'text-[#6B7280] dark:text-slate-400 group-hover:text-[#1F2937] dark:group-hover:text-slate-200'
+                      }`}
+                    />
                   </span>
                 </button>
               );
@@ -1413,9 +1423,9 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
       {showSaveBar && (
         <div
           data-testid="chatbot-sticky-save-bar"
-          className="sticky bottom-0 z-20 px-4 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-b-2xl bg-white/95 dark:bg-[#111827]/95 backdrop-blur-xs border-t border-[#E7E2D9] dark:border-slate-800"
+          className="sticky bottom-0 z-20 mt-4 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-[12px] border border-[#E5E7EB] dark:border-slate-800 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-xs shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
         >
-          <div className="max-w-[880px] mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 text-[13.5px] font-medium flex items-center gap-2 truncate">
               {isSaving ? (
                 <>

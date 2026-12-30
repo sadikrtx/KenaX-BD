@@ -12,12 +12,16 @@ import {
 } from 'lucide-react';
 import type { AiBrainConfig, ChatBotUnansweredItem } from '../../../types';
 import {
-  fetchChatBotUnanswered,
   resolveUnansweredItemApi,
   saveChatBotKnowledgeItem,
 } from '../../../lib/chatBotApiClient';
 import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
-import { APP_ENV } from '../../../lib/appEnv';
+import {
+  emitUnansweredTruthUpdated,
+  fetchActiveUnansweredTruth,
+  readDismissedUnansweredIds,
+  writeDismissedUnansweredIds,
+} from '../../../lib/chatBotUnansweredTruth';
 
 interface ChatBotUnansweredPanelProps {
   fallbackMessage: string;
@@ -36,7 +40,6 @@ type StatusFilter = 'all' | 'new' | 'seen';
 type SortOrder = 'newest' | 'oldest';
 
 const PAGE_SIZE = 30;
-const DISMISSED_STORAGE_KEY = `kenax_unanswered_dismissed_v1:${APP_ENV === 'production' ? 'production' : 'test'}`;
 
 // Session-scoped draft & seen persistence across subtab switches (NEVER auto-saved to knowledge)
 const sessionDrafts = new Map<string, string>();
@@ -78,26 +81,7 @@ function formatRelativeBn(iso?: string): string {
   return `${toBnDigits(d.getDate())} ${BN_MONTHS[d.getMonth()] || ''} ${toBnDigits(d.getFullYear())}`.trim();
 }
 
-function readDismissedIds(): Set<string> {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = window.localStorage.getItem(DISMISSED_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function writeDismissedIds(ids: Set<string>): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(Array.from(ids)));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
+// Shared dismissed helpers live in lib/chatBotUnansweredTruth.ts
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -142,6 +126,10 @@ const AutoGrowTextarea: React.FC<{
 };
 
 export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
+  fallbackMessage,
+  onChangeFallbackMessage,
+  onSaveFallbackMessage,
+  savingFallback,
   activeBrain,
   storeName = 'KenaX BD',
   loadingOverview = false,
@@ -150,10 +138,11 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
   const xadikSnapshot = useMemo(() => readXadikHandshakeSnapshot(), []);
 
   const [items, setItems] = useState<ChatBotUnansweredItem[]>([]);
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => readDismissedIds());
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => readDismissedUnansweredIds());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [fallbackOpen, setFallbackOpen] = useState(false);
 
   // Controls
   const [searchInput, setSearchInput] = useState('');
@@ -228,11 +217,10 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
     else setLoading(true);
     setLoadError(false);
     try {
-      // NEVER include test/simulator traffic as teachable unanswered items
-      const res = await fetchChatBotUnanswered(false);
-      const raw = Array.isArray(res.unanswered) ? res.unanswered : [];
-      const openReal = raw.filter((u) => u && u.status === 'open' && !u.isTest);
+      // Single source of truth: open, non-test, non-dismissed
+      const openReal = await fetchActiveUnansweredTruth();
       setItems(openReal);
+      setDismissedIds(readDismissedUnansweredIds());
       setSelectedIds((prev) => {
         if (prev.size === 0) return prev;
         const validSet = new Set(openReal.map((u) => u.id));
@@ -260,10 +248,11 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
     [items, dismissedIds]
   );
 
-  // Keep parent subtab badge synchronized truthfully
+  // Keep parent subtab badge, Knowledge tab, and Bot Orders strip synchronized truthfully
   useEffect(() => {
     if (!loading && !loadError) {
       onUnansweredCountChange?.(activeItems.length);
+      emitUnansweredTruthUpdated(activeItems.length);
     }
   }, [activeItems.length, loading, loadError, onUnansweredCountChange]);
 
@@ -469,7 +458,7 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
         nextDismissed.add(id);
         sessionDrafts.delete(id);
       });
-      writeDismissedIds(nextDismissed);
+      writeDismissedUnansweredIds(nextDismissed);
       setDismissedIds(nextDismissed);
       setDraftVersion((v) => v + 1);
       setSelectedIds((prev) => {
@@ -585,24 +574,24 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
   const hasSelection = selectedIds.size > 0;
 
   return (
-    <div className="kx-unanswered-font rounded-2xl bg-[#FFF9EC] dark:bg-[#0B1120] transition-colors">
+    <div className="kx-unanswered-font transition-colors">
       <div
-        className={`max-w-[920px] p-4 sm:p-5 lg:p-6 space-y-3 ${
-          hasSelection ? 'pb-28 md:pb-6' : ''
+        className={`space-y-3.5 ${
+          hasSelection ? 'pb-28 md:pb-4' : ''
         }`}
       >
         {/* 1. HEADER ROW */}
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <h1 className="text-[17px] md:text-[18px] font-bold text-[#1F2937] dark:text-white leading-[1.3]">
+              <h1 className="text-[18px] font-semibold text-[#1F2937] dark:text-white leading-[1.35]">
                 উত্তর হয়নি
               </h1>
               <span
                 data-testid="unanswered-count-pill"
-                className="inline-flex items-center justify-center px-2.5 py-[2px] rounded-full bg-[#F2A007] text-[#1F2937] text-[12.5px] font-bold leading-[1.35] tabular-nums shrink-0"
+                className="inline-flex items-center justify-center px-2.5 py-[2px] rounded-full bg-[#F3F4F6] dark:bg-slate-800 text-[#1F2937] dark:text-slate-100 text-[12.5px] font-semibold leading-[1.35] tabular-nums shrink-0"
               >
-                {loading ? '…' : toBnDigits(activeItems.length)}
+                {loading || loadError ? '—' : `${toBnDigits(activeItems.length)}টি বাকি`}
               </span>
             </div>
 
@@ -610,14 +599,15 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
               type="button"
               onClick={() => void fetchList(true)}
               disabled={refreshing || loading}
-              aria-label="আবার চেষ্টা করুন"
-              title="আবার চেষ্টা করুন"
-              className="w-10 h-10 rounded-[10px] flex items-center justify-center text-[#6B7280] dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 hover:text-[#1F2937] dark:hover:text-white transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+              aria-label="রিফ্রেশ"
+              title="রিফ্রেশ"
+              className="h-9 px-3 rounded-[8px] border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-[#111827] inline-flex items-center gap-1.5 text-[13px] font-medium text-[#6B7280] dark:text-slate-300 hover:bg-[#F9FAFB] dark:hover:bg-slate-800 hover:text-[#1F2937] dark:hover:text-white transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
             >
               <RefreshCw
-                className={`w-[18px] h-[18px] ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`}
-                strokeWidth={1.75}
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                strokeWidth={1.8}
               />
+              <span className="hidden sm:inline">রিফ্রেশ</span>
             </button>
           </div>
 
@@ -632,70 +622,72 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
           </div>
         </div>
 
-        {/* 3. SEARCH + FILTER + SORT TOOLBAR */}
-        <div className="flex flex-col md:flex-row md:items-center gap-2 pt-1">
-          <div className="relative flex-1 min-w-0">
-            <Search
-              aria-hidden="true"
-              className="w-[18px] h-[18px] text-[#6B7280] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              strokeWidth={1.75}
-            />
-            <input
-              ref={searchRef}
-              type="text"
-              value={searchInput}
-              disabled={loading}
-              onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder="প্রশ্ন খুঁজুন"
-              aria-label="প্রশ্ন খুঁজুন"
-              className={`w-full h-[42px] pl-10 ${
-                searchInput ? 'pr-10' : 'pr-3'
-              } rounded-[10px] border border-[#E7E0CF] dark:border-slate-700 bg-white dark:bg-[#111827] text-[14.5px] text-[#1F2937] dark:text-slate-100 placeholder:text-[#6B7280] dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 disabled:opacity-60 transition-colors`}
-            />
-            {searchInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleSearchChange('');
-                  searchRef.current?.focus();
-                }}
-                aria-label="নির্বাচন মুছুন"
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
-              >
-                <X className="w-4 h-4" strokeWidth={1.75} />
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 md:flex items-center gap-2 shrink-0">
-            <div className="md:w-[172px]">
-              <select
-                aria-label="অবস্থা"
-                value={statusFilter}
+        {/* 3. SEARCH + FILTER + SORT TOOLBAR — hidden cleanly when count is 0 */}
+        {(loading || activeItems.length > 0) && (
+          <div className="flex flex-col md:flex-row md:items-center gap-2 pt-0.5">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                aria-hidden="true"
+                className="w-[18px] h-[18px] text-[#6B7280] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                strokeWidth={1.75}
+              />
+              <input
+                ref={searchRef}
+                type="text"
+                value={searchInput}
                 disabled={loading}
-                onChange={(e) => handleFilterChange(e.target.value as StatusFilter)}
-                className="w-full h-[42px] px-3 rounded-[10px] border border-[#E7E0CF] dark:border-slate-700 bg-white dark:bg-[#111827] text-[14px] font-medium text-[#1F2937] dark:text-slate-100 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 disabled:opacity-60 cursor-pointer"
-              >
-                <option value="all">অবস্থা: সব</option>
-                <option value="new">নতুন</option>
-                <option value="seen">দেখা হয়েছে</option>
-              </select>
+                onChange={(e) => handleSearchChange(e.target.value)}
+                placeholder="প্রশ্ন খুঁজুন"
+                aria-label="প্রশ্ন খুঁজুন"
+                className={`w-full h-[42px] pl-10 ${
+                  searchInput ? 'pr-10' : 'pr-3'
+                } rounded-[10px] border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-[#111827] text-[14.5px] text-[#1F2937] dark:text-slate-100 placeholder:text-[#6B7280] dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 disabled:opacity-60 transition-colors`}
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSearchChange('');
+                    searchRef.current?.focus();
+                  }}
+                  aria-label="নির্বাচন মুছুন"
+                  className="w-9 h-9 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
+                >
+                  <X className="w-4 h-4" strokeWidth={1.75} />
+                </button>
+              )}
             </div>
 
-            <div className="md:w-[172px]">
-              <select
-                aria-label="সাজান"
-                value={sortOrder}
-                disabled={loading}
-                onChange={(e) => handleSortChange(e.target.value as SortOrder)}
-                className="w-full h-[42px] px-3 rounded-[10px] border border-[#E7E0CF] dark:border-slate-700 bg-white dark:bg-[#111827] text-[14px] font-medium text-[#1F2937] dark:text-slate-100 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 disabled:opacity-60 cursor-pointer"
-              >
-                <option value="newest">সাজান: নতুন আগে</option>
-                <option value="oldest">পুরনো আগে</option>
-              </select>
+            <div className="grid grid-cols-2 md:flex items-center gap-2 shrink-0">
+              <div className="md:w-[172px]">
+                <select
+                  aria-label="অবস্থা"
+                  value={statusFilter}
+                  disabled={loading}
+                  onChange={(e) => handleFilterChange(e.target.value as StatusFilter)}
+                  className="w-full h-[42px] px-3 rounded-[10px] border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-[#111827] text-[14px] font-medium text-[#1F2937] dark:text-slate-100 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 disabled:opacity-60 cursor-pointer"
+                >
+                  <option value="all">অবস্থা: সব</option>
+                  <option value="new">নতুন</option>
+                  <option value="seen">দেখা হয়েছে</option>
+                </select>
+              </div>
+
+              <div className="md:w-[172px]">
+                <select
+                  aria-label="সাজান"
+                  value={sortOrder}
+                  disabled={loading}
+                  onChange={(e) => handleSortChange(e.target.value as SortOrder)}
+                  className="w-full h-[42px] px-3 rounded-[10px] border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-[#111827] text-[14px] font-medium text-[#1F2937] dark:text-slate-100 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/20 disabled:opacity-60 cursor-pointer"
+                >
+                  <option value="newest">সাজান: নতুন আগে</option>
+                  <option value="oldest">পুরনো আগে</option>
+                </select>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* 4. DESKTOP BULK BAR (only when >=1 selected) */}
         {hasSelection && (
@@ -767,18 +759,15 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
             </button>
           </div>
         ) : activeItems.length === 0 ? (
-          <div className="py-12 px-4 text-center space-y-2">
+          <div className="rounded-[10px] border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#111827] py-9 px-4 text-center space-y-2">
             <CheckCircle2
               aria-hidden="true"
-              className="w-10 h-10 text-[#0F766E] dark:text-teal-400 mx-auto"
-              strokeWidth={1.6}
+              className="w-7 h-7 text-[#0F766E] dark:text-teal-400 mx-auto"
+              strokeWidth={1.75}
             />
-            <h2 className="text-[16px] font-semibold text-[#1F2937] dark:text-white">
-              কোনো উত্তর-বাকি প্রশ্ন নেই
-            </h2>
-            <p className="text-[14px] text-[#6B7280] dark:text-slate-400">
-              সব প্রশ্নের উত্তর দেওয়া হয়েছে।
-            </p>
+            <div className="text-[14.5px] font-semibold text-[#1F2937] dark:text-white">
+              সব প্রশ্নের উত্তর দেওয়া হয়েছে
+            </div>
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="py-12 px-4 text-center space-y-2.5">
@@ -995,6 +984,55 @@ export const ChatBotUnansweredPanel: React.FC<ChatBotUnansweredPanelProps> = ({
             )}
           </div>
         )}
+
+        {/* COLLAPSED FALLBACK MESSAGE SETTING (always reachable, even at zero unanswered items) */}
+        <section className="rounded-[10px] border border-[#E5E7EB] dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={fallbackOpen}
+            onClick={() => setFallbackOpen((v) => !v)}
+            className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#F9FAFB] dark:hover:bg-slate-800/40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]"
+          >
+            <span className="text-[14px] font-semibold text-[#1F2937] dark:text-white">
+              ডিফল্ট উত্তর বার্তা
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className={`w-4 h-4 text-[#6B7280] dark:text-slate-400 transition-transform duration-200 motion-reduce:transition-none ${
+                fallbackOpen ? 'rotate-180 text-[#0F766E] dark:text-teal-400' : ''
+              }`}
+            />
+          </button>
+
+          {fallbackOpen && (
+            <div className="border-t border-[#E5E7EB] dark:border-slate-800 p-4 space-y-3">
+              <label
+                htmlFor="kx-fallback-message-input"
+                className="block text-[13px] font-medium text-[#6B7280] dark:text-slate-400"
+              >
+                বট উত্তর না জানলে এই বার্তা পাঠাবে
+              </label>
+              <AutoGrowTextarea
+                id="kx-fallback-message-input"
+                value={fallbackMessage}
+                disabled={savingFallback}
+                onChange={onChangeFallbackMessage}
+                placeholder="উদাহরণ: ধন্যবাদ, আমাদের প্রতিনিধি শীঘ্রই উত্তর দেবেন।"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={savingFallback}
+                  onClick={() => void onSaveFallbackMessage()}
+                  className="h-[40px] px-4 rounded-[8px] bg-[#0F766E] hover:bg-[#0B5E57] disabled:opacity-50 text-white text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  {savingFallback && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>সংরক্ষণ করুন</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       </div>
 
       {/* MOBILE STICKY BULK BAR (only when >=1 selected) */}

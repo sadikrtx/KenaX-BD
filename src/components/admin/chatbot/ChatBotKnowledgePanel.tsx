@@ -15,12 +15,16 @@ import type { AiBrainConfig, ChatBotUnansweredItem } from '../../../types';
 import {
   deleteChatBotKnowledgeItem,
   fetchChatBotKnowledge,
-  fetchChatBotUnanswered,
   resolveUnansweredItemApi,
   saveChatBotKnowledgeItem,
   type ChatBotKnowledgeItem,
 } from '../../../lib/chatBotApiClient';
 import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
+import {
+  emitUnansweredTruthUpdated,
+  fetchActiveUnansweredTruth,
+  UNANSWERED_TRUTH_UPDATED_EVENT,
+} from '../../../lib/chatBotUnansweredTruth';
 
 interface ChatBotKnowledgePanelProps {
   activeBrain?: AiBrainConfig | null;
@@ -253,14 +257,13 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({
     }
   }, [activeBrain, xadikSnapshot?.connected]);
 
-  // Load real unanswered pending questions
+  // Load real unanswered pending questions (single source of truth: open, non-test, non-dismissed)
   const loadPending = useCallback(async () => {
     setLoadingPending(true);
     setPendingError(false);
     try {
-      const res = await fetchChatBotUnanswered(false);
-      const list = Array.isArray(res.unanswered) ? res.unanswered : [];
-      setPendingItems(list.filter((u) => u.status === 'open'));
+      const list = await fetchActiveUnansweredTruth();
+      setPendingItems(list);
     } catch {
       setPendingError(true);
     } finally {
@@ -272,6 +275,17 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({
     void loadKnowledge(false);
     void loadPending();
   }, [loadKnowledge, loadPending]);
+
+  // Live-sync উত্তর বাকি whenever Unanswered tab teaches, dismisses, or deletes an item
+  useEffect(() => {
+    const onTruthUpdated = () => {
+      void loadPending();
+    };
+    window.addEventListener(UNANSWERED_TRUTH_UPDATED_EVENT, onTruthUpdated);
+    return () => {
+      window.removeEventListener(UNANSWERED_TRUTH_UPDATED_EVENT, onTruthUpdated);
+    };
+  }, [loadPending]);
 
   // Keep real XADIK status synced with activeBrain when overview loads
   useEffect(() => {
@@ -500,7 +514,11 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({
         delete pendingSavedKnowledgeIdRef.current[pendingTarget.id];
 
         // Immediate real state update (keep pending group open if it was open)
-        setPendingItems((prev) => prev.filter((u) => u.id !== pendingTarget.id));
+        setPendingItems((prev) => {
+          const next = prev.filter((u) => u.id !== pendingTarget.id);
+          emitUnansweredTruthUpdated(next.length);
+          return next;
+        });
         if (!saved.item) {
           await loadKnowledge(false);
         }
@@ -724,6 +742,22 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({
           >
             উত্তর শেখান
           </button>
+
+          <button
+            type="button"
+            onClick={() => toggleRowExpand('pending', item.id)}
+            aria-label={isExpanded ? 'সংক্ষিপ্ত করুন' : 'বিস্তারিত দেখুন'}
+            aria-expanded={isExpanded}
+            className="kx-kb-focus w-9 h-9 rounded-[8px] flex items-center justify-center text-[#5C6B68] dark:text-slate-400 hover:bg-[#F3F4F6] dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className={`w-[18px] h-[18px] transition-transform duration-[180ms] ease-out motion-reduce:transition-none ${
+                isExpanded ? 'rotate-180 text-[#0F766E] dark:text-teal-400' : ''
+              }`}
+              strokeWidth={1.8}
+            />
+          </button>
         </div>
       </div>
     );
@@ -755,8 +789,8 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({
     'rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D6] dark:border-slate-800 overflow-hidden';
 
   return (
-    <div className="kx-knowledge-font rounded-2xl bg-[#FFF9EC] dark:bg-[#0B1120] min-h-0">
-      <div className="max-w-[1080px] p-3 sm:p-4 lg:p-5 space-y-4">
+    <div className="kx-knowledge-font min-h-0">
+      <div className="space-y-4">
         {/* [A] COMPACT HEADER ROW + [B] ONE-LINE STATUS (no box, no wrapper card) */}
         <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
           <div className="space-y-1 min-w-0">
