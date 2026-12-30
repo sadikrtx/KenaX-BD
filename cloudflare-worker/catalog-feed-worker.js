@@ -278,7 +278,7 @@ export function buildCatalogXmlFromItems(items, storefrontUrl = DEFAULT_STOREFRO
   const channelTitle = opts.title || 'KenaX BD Product Catalog';
   const channelDescription =
     opts.description || 'Official Product Feed for Meta Ads, Instagram Shopping & Dynamic Product Ads';
-  // Google Merchant expects in_stock/out_of_stock; Meta accepts "in stock".
+  // Google Merchant expects in_stock/out_of_stock; Meta/TikTok expect "in stock".
   const availabilityOf = (item) =>
     opts.googleAvailability ? String(item.availability || '').replace(/\s+/g, '_') : item.availability;
 
@@ -487,7 +487,11 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
                 currency: 'BDT',
                 products: items.map((item) => ({
                   ...item,
-                  availability: String(item.availability || '').replace(/\s+/g, '_'),
+                  // Google Merchant expects in_stock/out_of_stock; TikTok
+                  // rejects the underscore form and expects "in stock".
+                  availability: isTikTokFeed
+                    ? item.availability
+                    : String(item.availability || '').replace(/\s+/g, '_'),
                 })),
               }),
           {
@@ -506,7 +510,8 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
         description: isTikTokFeed
           ? 'Official Product Feed for TikTok Catalog & TikTok Ads'
           : 'Official Product Feed for Google Merchant Center & Google Ads',
-        googleAvailability: true,
+        // TikTok catalog rejects in_stock; it requires "in stock".
+        googleAvailability: !isTikTokFeed,
       });
       return new Response(request.method === 'HEAD' ? null : xml, {
         status: 200,

@@ -63,7 +63,8 @@ export async function generateTikTokCatalogXml(
     // Availability calculation
     const isOutOfStock =
       product.stockStatus === 'out_of_stock' || (typeof product.stock === 'number' && product.stock <= 0);
-    const tiktokAvailability = isOutOfStock ? 'out_of_stock' : 'in_stock';
+    // TikTok catalog rejects in_stock; it requires "in stock".
+    const tiktokAvailability = isOutOfStock ? 'out of stock' : 'in stock';
 
     const price = `${(product.price || 0).toFixed(2)} BDT`;
     const brand = sanitizeXml(product.brand || 'KenaX BD');
@@ -134,7 +135,7 @@ export async function generateTikTokCatalogJson(
         link: `${baseUrl.replace(/\/$/, '')}/?product=${encodeURIComponent(p.slug || p.id)}&utm_source=tiktok&utm_medium=catalog`,
         image_link: p.images?.[0] || '',
         additional_image_links: (p.images || []).slice(1, 10),
-        availability: isOutOfStock ? 'out_of_stock' : 'in_stock',
+        availability: isOutOfStock ? 'out of stock' : 'in stock',
         price: `${(p.price || 0).toFixed(2)} BDT`,
         original_price: p.originalPrice ? `${p.originalPrice.toFixed(2)} BDT` : undefined,
         brand: p.brand || 'KenaX BD',
