@@ -1000,8 +1000,10 @@ async function pvProbe(workerUrl, storeKey, fetchImpl) {
   if (probe.status === 404) return { ok: false, errorBn: 'PayVerify Worker-এ session route নেই — Worker আপডেট করুন' };
   return { ok: true, methods: extracted.methods, emptyMethods: extracted.emptyMethods, numbersEndpoint, storeName: String(healthJson?.storeName || healthJson?.store?.name || '') };
 }
+function pvCheckoutMode(meta) { return meta?.checkoutMode === 'hosted' ? 'hosted' : 'onsite'; }
+function pvSafeReturnUrl(raw) { try { const u = new URL(String(raw || '')); if ((u.protocol !== 'https:' && !(u.protocol === 'http:' && u.hostname === 'localhost')) || u.username || u.password) return ''; return u.toString(); } catch { return ''; } }
 function pvSyncPayload(targetEnv, meta, extra = {}) {
-  return { ok: true, connected: Boolean(meta?.configured), stale: Boolean(extra.stale), environment: targetEnv, storeName: meta?.storeName || '', accountUrl: meta?.workerUrl || '', methods: meta?.methods || {}, emptyMethods: meta?.emptyMethods || [], lastSyncedAt: meta?.lastSyncedAt || null, errorMessageBn: extra.errorMessageBn || null };
+  return { ok: true, connected: Boolean(meta?.configured), stale: Boolean(extra.stale), environment: targetEnv, storeName: meta?.storeName || '', accountUrl: meta?.workerUrl || '', methods: meta?.methods || {}, emptyMethods: meta?.emptyMethods || [], lastSyncedAt: meta?.lastSyncedAt || null, errorMessageBn: extra.errorMessageBn || null, checkoutMode: pvCheckoutMode(meta) };
 }
 async function pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force) {
   const loaded = await pvLoad(env, kvPrefix);
@@ -1013,7 +1015,7 @@ async function pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force) {
     let meta = null;
     try { meta = env?.INTEGRATIONS_KV ? await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_meta', { type: 'json' }).catch(() => null) : null; } catch {}
     if (meta?.configured) return pvSyncPayload(targetEnv, meta, { stale: true, errorMessageBn: 'PayVerify connected আছে — সর্বশেষ সিঙ্ক করা তথ্য দেখানো হচ্ছে।' });
-    return { ok: true, connected: false, stale: false, environment: targetEnv, storeName: '', accountUrl: '', methods: {}, emptyMethods: [], lastSyncedAt: null, errorMessageBn: null };
+    return { ok: true, connected: false, stale: false, environment: targetEnv, storeName: '', accountUrl: '', methods: {}, emptyMethods: [], lastSyncedAt: null, errorMessageBn: null, checkoutMode: pvCheckoutMode(meta) };
   }
   const meta = loaded.meta;
   const age = meta.lastSyncedAt ? Date.now() - new Date(meta.lastSyncedAt).getTime() : Infinity;
@@ -1076,7 +1078,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     const force = pathname.endsWith('/sync') || url.searchParams.get('cached') !== '1';
     return jsonResponse(await pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force), 200, request);
   }
-  if ((pathname === '/api/admin/integrations/payverify/connect' || pathname === '/api/admin/integrations/payverify/replace-key' || pathname === '/api/admin/integrations/payverify/test' || pathname === '/api/admin/integrations/payverify/reconnect') && request.method === 'POST') {
+  if (pathname === '/api/admin/payverify/checkout-mode' && request.method === 'POST') { const authResult = await authorizeAdminRequest(request, env, fetchImpl); if (!authResult.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: authResult.reason || 'unauthorized' }, 401, request); const parsed = await safeReadJson(request); const mode = String(parsed.data?.checkoutMode || '').trim().toLowerCase(); if (mode !== 'onsite' && mode !== 'hosted') return jsonResponse({ ok: false, error: 'invalid_checkout_mode' }, 400, request); if (!env?.INTEGRATIONS_KV) return jsonResponse({ ok: false, error: 'kv_unavailable' }, 503, request); let meta = null; try { meta = await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_meta', { type: 'json' }).catch(() => null); } catch {} const next = { ...(meta || {}), checkoutMode: mode, updatedAt: new Date().toISOString() }; await pvSaveMeta(env, kvPrefix, next); return jsonResponse(pvSyncPayload(targetEnv, next), 200, request); } if ((pathname === '/api/admin/integrations/payverify/connect' || pathname === '/api/admin/integrations/payverify/replace-key' || pathname === '/api/admin/integrations/payverify/test' || pathname === '/api/admin/integrations/payverify/reconnect') && request.method === 'POST') {
     const authResult = await authorizeAdminRequest(request, env, fetchImpl);
     if (!authResult.ok) return jsonResponse({ ok: false, tested: false, error: 'unauthorized', reason: authResult.reason }, 401, request);
     const parsed = await safeReadJson(request); const body = parsed.ok ? parsed.data || {} : {};
@@ -1117,11 +1119,11 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     const existingId = String(body.sessionId || '').trim();
     if (existingId && env?.INTEGRATIONS_KV) { const prev = await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_session:' + existingId, { type: 'json' }).catch(() => null); if (prev) return jsonResponse({ ok: true, ...prev }, 200, request); }
     let resp;
-    try { resp = await fetchImpl(loaded.workerUrl + '/session/create', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-store-key': loaded.storeKey }, body: JSON.stringify({ orderId: String(body.orderId || ('KENAX-' + targetEnv.toUpperCase() + '-' + Date.now())), amountPaisa: Math.round(amount * 100), method, source: 'kenax' }) }); }
+    try { resp = await fetchImpl(loaded.workerUrl + '/session/create', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-store-key': loaded.storeKey }, body: JSON.stringify({ orderId: String(body.orderId || ('KENAX-' + targetEnv.toUpperCase() + '-' + Date.now())), amountPaisa: Math.round(amount * 100), method, source: 'kenax', buyerName: String(body.buyerName || body.customerName || ''), buyerPhone: String(body.customerPhone || body.buyerPhone || ''), buyerEmail: String(body.buyerEmail || body.customerEmail || ''), successUrl: pvSafeReturnUrl(body.successUrl || body.returnUrl), failUrl: pvSafeReturnUrl(body.failUrl || body.returnUrl) }) }); }
     catch { return jsonResponse({ ok: false, unreachable: true, error: 'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।' }, 503, request); }
     const data = await resp.json().catch(() => null);
     if (!resp.ok || !data?.sessionId || !data?.number) return jsonResponse({ ok: false, error: data?.error === 'method_not_configured' ? 'PayVerify-তে এই মেথডের কোনো নম্বর সেট করা হয়নি।' : 'PayVerify পেমেন্ট সেশন তৈরি করা যায়নি।' }, resp.status >= 500 ? 503 : 400, request);
-    const entry = { sessionId: String(data.sessionId), environment: targetEnv, method, methodName: String(body.methodName || method), receivingNumber: String(data.number), accountType: String(body.accountType || 'Personal'), txType: String(body.txType || 'Send Money'), amount, payablePaisa: data.payablePaisa ?? Math.round(amount * 100), storeName: loaded.meta.storeName || '', lastSyncedAt: loaded.meta.lastSyncedAt || null, createdAt: new Date().toISOString(), expiresAt: data.expiresAt || null };
+    const checkoutMode = pvCheckoutMode(loaded.meta); const paymentUrl = String(data.paymentUrl || data.checkoutUrl || data.url || ('https://pay-verify-bd.web.app/pay/' + encodeURIComponent(String(data.sessionId)) + '?worker=' + encodeURIComponent(loaded.workerUrl))); const entry = { sessionId: String(data.sessionId), environment: targetEnv, method, methodName: String(body.methodName || method), receivingNumber: String(data.number), accountType: String(body.accountType || 'Personal'), txType: String(body.txType || 'Send Money'), amount, payablePaisa: data.payablePaisa ?? Math.round(amount * 100), storeName: loaded.meta.storeName || '', lastSyncedAt: loaded.meta.lastSyncedAt || null, createdAt: new Date().toISOString(), expiresAt: data.expiresAt || null, checkoutMode, paymentUrl };
     if (env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'payverify_session:' + entry.sessionId, JSON.stringify(entry), { expirationTtl: 86400 }).catch(() => {});
     const meta = { ...loaded.meta, methods: { ...(loaded.meta.methods || {}), [method]: entry.receivingNumber }, emptyMethods: (loaded.meta.emptyMethods || []).filter((k) => k !== method), lastSyncedAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await pvSaveMeta(env, kvPrefix, meta).catch(() => {});
@@ -1131,7 +1133,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     const sid = decodeURIComponent(pathname.slice('/api/public/payverify/session/'.length));
     const entry = env?.INTEGRATIONS_KV ? await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_session:' + sid, { type: 'json' }).catch(() => null) : null;
     if (!entry) return jsonResponse({ ok: false, error: 'পেমেন্ট সেশন পাওয়া যায়নি।' }, 404, request);
-    return jsonResponse({ ok: true, ...entry }, 200, request);
+    let status = 'waiting'; let trxId = null; let sender = null; const loaded = await pvLoad(env, kvPrefix); if (loaded) { try { const resp = await fetchImpl(loaded.workerUrl + '/session/' + encodeURIComponent(sid) + '/status', { headers: { Accept: 'application/json', 'x-store-key': loaded.storeKey } }); const data = await resp.json().catch(() => null); if (data?.status) status = String(data.status); trxId = data?.trxId || data?.transactionId || null; sender = data?.sender || data?.senderMobile || null; } catch {} } return jsonResponse({ ok: true, ...entry, status, verified: status === 'paid', trxId, sender }, 200, request);
   }
   if (pathname === '/api/public/payverify/verify-payment' && request.method === 'POST') {
     const parsed = await safeReadJson(request); const body = parsed.ok ? parsed.data || {} : {};

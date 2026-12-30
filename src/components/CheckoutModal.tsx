@@ -106,7 +106,11 @@ import {
   migrateMaintenanceSettings,
 } from '../utils/maintenanceEngine';
 import {
+  clearPayVerifyPendingCheckout,
   createPayVerifyCheckoutSession,
+  fetchPayVerifySessionStatus,
+  readPayVerifyPendingCheckout,
+  redirectToHostedPayVerify,
   usePayVerifyPublicNumbers,
   type PayVerifyCheckoutSessionResponse,
 } from '../lib/integrationsApiClient';
@@ -663,6 +667,64 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     verified: boolean;
     messageBn?: string;
   } | null>(null);
+  const placeOrderRef = useRef<any>(null);
+  const payverifyReturnHandledRef = useRef(false);
+
+  // Hosted PayVerify return: restore draft, verify session status server-side,
+  // complete order ONLY when PayVerify says paid. Never fake success.
+  useEffect(() => {
+    if (!isOpen || payverifyReturnHandledRef.current) return;
+    const pending = readPayVerifyPendingCheckout();
+    if (!pending?.sessionId || pending.surface !== 'checkout') return;
+    const isReturn = new URLSearchParams(window.location.search).has('payverifyReturn');
+    if (!isReturn) return;
+    payverifyReturnHandledRef.current = true;
+    const d = pending.draft || {};
+    if (d.customerName) setCustomerName(d.customerName);
+    if (d.customerMobile) setCustomerMobile(d.customerMobile);
+    if (d.customerEmail) setCustomerEmail(d.customerEmail);
+    if (d.deliveryName) setDeliveryName(d.deliveryName);
+    if (d.deliveryMobile) setDeliveryMobile(d.deliveryMobile);
+    if (d.division) setDivision(d.division);
+    if (d.district) setDistrict(d.district);
+    if (d.upazila) setUpazila(d.upazila);
+    if (d.area) setArea(d.area);
+    if (d.houseRoad) setHouseRoad(d.houseRoad);
+    if (d.fullAddress) setFullAddress(d.fullAddress);
+    if (d.postalCode) setPostalCode(d.postalCode);
+    if (d.selectedDeliveryMethod) setSelectedDeliveryMethod(d.selectedDeliveryMethod);
+    if (pending.paymentOptionType) setPaymentOptionType(pending.paymentOptionType);
+    if (pending.gatewayId) setSelectedGatewayId(pending.gatewayId);
+    (async () => {
+      const st = await fetchPayVerifySessionStatus(String(pending.sessionId));
+      try { window.history.replaceState({}, '', window.location.pathname); } catch {}
+      if (st?.status === 'paid' || st?.verified) {
+        const doneKey = `kenax_pv_done_${pending.sessionId}`;
+        if (sessionStorage.getItem(doneKey)) { clearPayVerifyPendingCheckout(); return; }
+        sessionStorage.setItem(doneKey, '1');
+        clearPayVerifyPendingCheckout();
+        const sender = String(st.sender || d.deliveryMobile || d.customerMobile || '');
+        const trx = String(st.trxId || pending.sessionId);
+        setSenderMobile(sender); setTransactionId(trx);
+        setTimeout(() => placeOrderRef.current?.({
+          skipWarningConfirmation: true,
+          forcedAdvance: {
+            paymentOptionType: pending.paymentOptionType === 'full' ? 'full' : 'delivery_only',
+            gatewayId: pending.gatewayId || 'bkash',
+            gatewayName: pending.methodName || st.methodName || 'bKash',
+            senderMobile: sender,
+            transactionId: trx,
+            receivingNumber: st.receivingNumber || pending.receivingNumber,
+            payverifyPaymentId: String(pending.sessionId),
+            advancePaidVerified: true,
+          },
+        }), 350);
+      } else {
+        clearPayVerifyPendingCheckout();
+        setErrors((prev) => ({ ...prev, general: t('PayVerify পেমেন্ট সম্পূর্ণ হয়নি — আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।', 'PayVerify payment was not completed — try again or choose Cash on Delivery.') }));
+      }
+    })();
+  }, [isOpen]);
 
   // Active Order Protection enforcement state (only populated when a rule matches this customer)
   const [protectionRestrictedAction, setProtectionRestrictedAction] =
@@ -1092,6 +1154,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setTimeout(() => setCopiedNumber(false), 2000);
   };
 
+  const buildPayVerifyPendingDraft = (gatewayId: string) => ({
+    surface: 'checkout',
+    paymentOptionType: resolvedPaymentOptionType === 'full' ? 'full' : 'delivery_only',
+    gatewayId,
+    draft: { customerName, customerMobile, customerEmail, deliveryName, deliveryMobile, division, district, upazila, area, houseRoad, fullAddress, postalCode, selectedDeliveryMethod },
+  });
+
   const handleOpenPayVerifyCheckout = async (gatewayOverride?: EffectivePaymentGatewayConfig) => {
     const targetGw = gatewayOverride || currentGateway;
     const pvMethodKey =
@@ -1120,11 +1189,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         accountType: targetGw.accountType,
         txType: targetGw.txType,
         customerPhone: cleanBDPhoneNumber(deliveryMobile || customerMobile),
+        buyerName: deliveryName || customerName,
+        buyerEmail: customerEmail,
         snapshotReceivingNumber: targetGw.accountNumber,
       });
       if (gatewayOverride) {
         setSelectedGatewayId(gatewayOverride.id);
       }
+      if (redirectToHostedPayVerify(session, buildPayVerifyPendingDraft(targetGw.id))) return;
       setPayverifyCheckoutSession(session);
       setPayverifyCheckoutOpen(true);
     } catch (err: any) {
@@ -1562,8 +1634,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           accountType: currentGateway.accountType,
           txType: currentGateway.txType,
           customerPhone: effectivePhoneForProtection,
+          buyerName: deliveryName || customerName,
+          buyerEmail: customerEmail,
           snapshotReceivingNumber: currentGateway.accountNumber,
         });
+        if (redirectToHostedPayVerify(session, buildPayVerifyPendingDraft(currentGateway.id))) return;
         setPayverifyCheckoutSession(session);
         setPayverifyCheckoutOpen(true);
         setIsSubmitting(false);
@@ -1925,6 +2000,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   };
 
+  placeOrderRef.current = handlePlaceOrder;
   const availableDistricts = Object.keys(BANGLADESH_LOCATIONS[division]?.districts || {});
   const availableUpazilas = BANGLADESH_LOCATIONS[division]?.districts[district]?.upazilas || [];
 

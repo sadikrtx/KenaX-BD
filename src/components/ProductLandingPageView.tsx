@@ -105,7 +105,11 @@ import { OrderRestrictionModal, RestrictionReason } from './OrderRestrictionModa
 import { TurnstileWidget, verifyTurnstileToken } from './TurnstileWidget';
 import { useHistoryModal } from '../utils/navigationHistory';
 import {
+  clearPayVerifyPendingCheckout,
   createPayVerifyCheckoutSession,
+  fetchPayVerifySessionStatus,
+  readPayVerifyPendingCheckout,
+  redirectToHostedPayVerify,
   usePayVerifyPublicNumbers,
   type PayVerifyCheckoutSessionResponse,
 } from '../lib/integrationsApiClient.ts';
@@ -601,11 +605,13 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
         accountType: targetGw.accountType,
         txType: targetGw.txType,
         customerPhone: cleanBDPhoneNumber(customerMobile.trim()),
+        buyerName: customerName,
         snapshotReceivingNumber: targetGw.accountNumber,
       });
       if (gatewayOverride) {
         setSelectedGatewayId(gatewayOverride.id);
       }
+      if (redirectToHostedPayVerify(session, { surface: 'landing', paymentOptionType: resolvedLpPaymentOption === 'full' ? 'full' : 'delivery_only', gatewayId: targetGw.id, draft: { customerName, customerMobile, fullAddress, customerNote, quantity, selectedZoneId } })) return;
       setPvSession(session);
       setPvModalOpen(true);
     } catch (err: any) {
@@ -649,6 +655,41 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
   const [turnstileRequired, setTurnstileRequired] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileReset, setTurnstileReset] = useState(0);
+  const executeLandingOrderRef = useRef<any>(null);
+  const pvReturnHandledRef = useRef(false);
+  useEffect(() => {
+    if (pvReturnHandledRef.current || isPreviewMode) return;
+    const pending = readPayVerifyPendingCheckout();
+    if (!pending?.sessionId || pending.surface !== 'landing') return;
+    if (!new URLSearchParams(window.location.search).has('payverifyReturn')) return;
+    pvReturnHandledRef.current = true;
+    const d = pending.draft || {};
+    if (d.customerName) setCustomerName(d.customerName);
+    if (d.customerMobile) setCustomerMobile(d.customerMobile);
+    if (d.fullAddress) setFullAddress(d.fullAddress);
+    if (d.customerNote) setCustomerNote(d.customerNote);
+    if (d.quantity) setQuantity(d.quantity);
+    if (d.selectedZoneId) setSelectedZoneId(d.selectedZoneId);
+    if (pending.paymentOptionType) setSelectedPaymentOption(pending.paymentOptionType);
+    if (pending.gatewayId) setSelectedGatewayId(pending.gatewayId);
+    (async () => {
+      const st = await fetchPayVerifySessionStatus(String(pending.sessionId));
+      try { window.history.replaceState({}, '', window.location.pathname); } catch {}
+      if (st?.status === 'paid' || st?.verified) {
+        const doneKey = `kenax_pv_done_${pending.sessionId}`;
+        if (sessionStorage.getItem(doneKey)) { clearPayVerifyPendingCheckout(); return; }
+        sessionStorage.setItem(doneKey, '1');
+        clearPayVerifyPendingCheckout();
+        const sender = String(st.sender || d.customerMobile || '');
+        const trx = String(st.trxId || pending.sessionId);
+        setSenderMobile(sender); setTransactionId(trx);
+        setTimeout(() => executeLandingOrderRef.current?.({ skipWarningConfirmation: true, forcedAdvance: { paymentOptionType: pending.paymentOptionType === 'full' ? 'full' : 'delivery_only', gatewayId: pending.gatewayId || 'bkash', gatewayName: pending.methodName || st.methodName || 'bKash', senderMobile: sender, transactionId: trx, receivingNumber: st.receivingNumber || pending.receivingNumber, payverifyPaymentId: String(pending.sessionId), advancePaidVerified: true } }), 350);
+      } else {
+        clearPayVerifyPendingCheckout();
+        setFormError('PayVerify পেমেন্ট সম্পূর্ণ হয়নি — আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।');
+      }
+    })();
+  }, [isPreviewMode]);
 
   // Visit Tracking + ViewContent Pixel Dispatch (only on live active page, never preview)
   const trackedVisitPageIdRef = useRef<string | null>(null);
@@ -1103,8 +1144,10 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
           accountType: selectedGateway.accountType,
           txType: selectedGateway.txType,
           customerPhone: cleanPhone,
+          buyerName: customerName,
           snapshotReceivingNumber: selectedGateway.accountNumber,
         });
+        if (redirectToHostedPayVerify(session, { surface: 'landing', paymentOptionType: resolvedLpPaymentOption === 'full' ? 'full' : 'delivery_only', gatewayId: selectedGateway.id, draft: { customerName, customerMobile, fullAddress, customerNote, quantity, selectedZoneId } })) return;
         setPvSession(session);
         setPvModalOpen(true);
         setIsSubmitting(false);
@@ -2572,6 +2615,7 @@ export const ProductLandingPageView: React.FC<ProductLandingPageViewProps> = ({
 
   const contactPhone = siteSettings?.whatsappNumber || siteSettings?.supportPhone || '';
 
+  executeLandingOrderRef.current = executeLandingOrder;
   return (
     <div
       className={`${

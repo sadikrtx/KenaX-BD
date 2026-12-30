@@ -6,6 +6,7 @@ import {
 
 export const PAYVERIFY_METHOD_KEYS = ['bkash', 'nagad', 'rocket', 'upay'] as const;
 export type PayVerifyMethodKey = (typeof PAYVERIFY_METHOD_KEYS)[number];
+export type PayVerifyCheckoutMode = 'onsite' | 'hosted';
 
 export interface PayVerifyPublicSyncState {
   ok: boolean;
@@ -18,6 +19,7 @@ export interface PayVerifyPublicSyncState {
   lastSyncedAt: string | null;
   errorMessageBn?: string | null;
   syncDisabledByPermission?: boolean;
+  checkoutMode?: PayVerifyCheckoutMode;
 }
 
 export interface EffectivePaymentGatewayConfig extends PaymentGatewayConfig {

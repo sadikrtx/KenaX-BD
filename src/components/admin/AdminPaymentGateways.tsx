@@ -36,6 +36,7 @@ import {
   fetchAdminPayVerifySyncState,
   fetchIntegrationsSummary,
   fetchPublicPayVerifyNumbers,
+  setAdminPayVerifyCheckoutMode,
   INTEGRATIONS_UPDATED_EVENT,
   syncAdminPayVerifyNow,
 } from '../../lib/integrationsApiClient';
@@ -58,6 +59,7 @@ import {
   formatPayVerifySyncTimestamp,
   resolveEffectivePaymentGateways,
   type EffectivePaymentGatewayConfig,
+  type PayVerifyCheckoutMode,
   type PayVerifyPublicSyncState,
 } from '../../utils/payverifySyncHelper';
 import {
@@ -262,6 +264,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   const [payverifyStatusLoading, setPayverifyStatusLoading] = useState(true);
   const [isSyncingPayverify, setIsSyncingPayverify] = useState(false);
   const [payverifySyncFeedback, setPayverifySyncFeedback] = useState<string | null>(null);
+  const [isSavingPayverifyMode, setIsSavingPayverifyMode] = useState(false);
 
   React.useEffect(() => {
     let active = true;
@@ -308,7 +311,9 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
         }
         if (!pv?.connected) {
           const pub = await fetchPublicPayVerifyNumbers(true).catch(() => null);
-          if (pub?.connected) pv = pub;
+          if (pub?.connected) pv = { ...pub, accountUrl: pv?.accountUrl || pub.accountUrl, checkoutMode: pv?.checkoutMode || pub.checkoutMode };
+          else if (pub?.checkoutMode && pv && !pv.checkoutMode) pv = { ...pv, checkoutMode: pub.checkoutMode };
+          else if (!pv && pub) pv = pub;
         }
         if (active && pv) {
           const next = pv;
@@ -317,6 +322,8 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           );
         }
       } catch {
+        const pub = await fetchPublicPayVerifyNumbers(true).catch(() => null);
+        if (active && pub) setPayverifyState((prev) => (prev?.connected && !pub.connected ? prev : pub));
         // Silent fallback — keep any known-connected state, never flash
         // Not Connected on a transient fetch failure.
       } finally {
@@ -354,6 +361,19 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     } finally {
       setIsSyncingPayverify(false);
     }
+  };
+
+  const handlePayverifyModeChange = async (mode: PayVerifyCheckoutMode) => {
+    if (isSavingPayverifyMode || (payverifyState?.checkoutMode || 'onsite') === mode) return;
+    setIsSavingPayverifyMode(true);
+    setPayverifySyncFeedback(null);
+    try {
+      const pv = await setAdminPayVerifyCheckoutMode(mode);
+      setPayverifyState((prev) => ({ ...(prev || pv), ...pv, connected: Boolean(prev?.connected || pv.connected), methods: Object.keys(pv.methods || {}).length ? pv.methods : prev?.methods || {}, checkoutMode: mode }));
+      setPayverifySyncFeedback(mode === 'hosted' ? t('PayVerify পেজে পেমেন্ট সেশন যাবে — সেভ হয়েছে।', 'Payment session will open on the PayVerify page — saved.') : t('নিজের সাইটেই পেমেন্ট ডায়ালগ আসবে — সেভ হয়েছে।', 'Payment dialog will stay on this site — saved.'));
+    } catch {
+      setPayverifySyncFeedback(t('Mode সেভ করা যায়নি — আবার চেষ্টা করুন।', 'Could not save mode — try again.'));
+    } finally { setIsSavingPayverifyMode(false); }
   };
 
   // Add / Edit Modal states
@@ -1235,6 +1255,25 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
               </button>
             )}
           </div>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-xs font-bold text-slate-800 dark:text-slate-100">{t('পেমেন্ট সেশন কোথায় খুলবে?', 'Where should the payment session open?')}</p>
+          <div className="grid sm:grid-cols-2 gap-2">
+            {([
+              { mode: 'onsite' as PayVerifyCheckoutMode, title: t('নিজের সাইটে', 'On this site'), desc: t('Checkout-এর ভিতরেই PayVerify ডায়ালগ আসবে', 'PayVerify dialog inside checkout') },
+              { mode: 'hosted' as PayVerifyCheckoutMode, title: t('PayVerify পেজে', 'PayVerify page'), desc: t('Mobile Banking / Card / Bank / QR সহ PayVerify payment page-এ যাবে', 'Goes to the PayVerify payment page with Mobile Banking / Card / Bank / QR') },
+            ]).map((opt) => {
+              const selected = (payverifyState?.checkoutMode || 'onsite') === opt.mode;
+              return (
+                <button key={opt.mode} type="button" disabled={isSavingPayverifyMode} onClick={() => handlePayverifyModeChange(opt.mode)} className={`text-left p-3 rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${selected ? 'border-[#0F766E] bg-teal-50 dark:bg-teal-950/40 ring-1 ring-[#0F766E]' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#0F766E]/50'}`}>
+                  <span className="flex items-center justify-between gap-2 text-xs font-bold text-slate-900 dark:text-white">{opt.title}{selected && <CheckCircle2 className="w-4 h-4 text-[#0F766E]" />}</span>
+                  <span className="block mt-1 text-[11px] leading-snug text-slate-600 dark:text-slate-400">{opt.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          {!payverifyConnected && <p className="text-[11px] text-slate-500">{t('PayVerify connected না থাকলে default bKash/Nagad নম্বরই দেখাবে; mode connected হলেই কার্যকর হবে।', 'While PayVerify is disconnected the default bKash/Nagad numbers show; this mode applies once connected.')}</p>}
         </div>
 
         {payverifyConnected && payverifyState?.stale && (

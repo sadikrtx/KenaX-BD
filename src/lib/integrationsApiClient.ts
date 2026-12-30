@@ -5,7 +5,7 @@ import {
   runClientAlertChannelTest,
   runClientIntegrationTest,
 } from './integrationHealthTester.ts';
-import type { PayVerifyMethodKey, PayVerifyPublicSyncState } from '../utils/payverifySyncHelper.ts';
+import type { PayVerifyCheckoutMode, PayVerifyMethodKey, PayVerifyPublicSyncState } from '../utils/payverifySyncHelper.ts';
 import type {
   AlertChannelId,
   AlertChannelPublicState,
@@ -1181,6 +1181,16 @@ export async function syncAdminPayVerifyNow(): Promise<PayVerifyPublicSyncState>
   return res;
 }
 
+export async function setAdminPayVerifyCheckoutMode(checkoutMode: PayVerifyCheckoutMode): Promise<PayVerifyPublicSyncState> {
+  const res = await apiRequest<PayVerifyPublicSyncState>('/api/admin/payverify/checkout-mode', {
+    method: 'POST',
+    body: JSON.stringify({ checkoutMode }),
+  });
+  cachedPublicPayverify = { state: res, fetchedAt: Date.now() };
+  dispatchIntegrationsUpdated();
+  return res;
+}
+
 export async function fetchPublicPayVerifyNumbers(
   forceRefresh = false
 ): Promise<PayVerifyPublicSyncState | null> {
@@ -1217,6 +1227,7 @@ export async function fetchPublicPayVerifyNumbers(
         emptyMethods: Array.isArray(json.emptyMethods) ? json.emptyMethods : [],
         lastSyncedAt: json.lastSyncedAt || null,
         errorMessageBn: json.errorMessageBn || null,
+        checkoutMode: json.checkoutMode === 'hosted' ? 'hosted' : 'onsite',
       };
       cachedPublicPayverify = { state: normalized, fetchedAt: Date.now() };
       return normalized;
@@ -1276,6 +1287,13 @@ export interface PayVerifyCheckoutSessionResponse {
   storeName: string;
   lastSyncedAt: string | null;
   createdAt: string;
+  expiresAt?: string | null;
+  checkoutMode?: PayVerifyCheckoutMode;
+  paymentUrl?: string;
+  status?: string;
+  verified?: boolean;
+  trxId?: string | null;
+  sender?: string | null;
 }
 
 export async function createPayVerifyCheckoutSession(payload: {
@@ -1287,11 +1305,15 @@ export async function createPayVerifyCheckoutSession(payload: {
   customerPhone?: string;
   snapshotReceivingNumber?: string;
   sessionId?: string;
+  buyerName?: string;
+  buyerEmail?: string;
+  returnUrl?: string;
 }): Promise<PayVerifyCheckoutSessionResponse> {
+  const returnUrl = payload.returnUrl || (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}?payverifyReturn=1` : undefined);
   const res = await fetch(buildBackendApiUrl('/api/public/payverify/create-payment'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, returnUrl, successUrl: returnUrl, failUrl: returnUrl }),
   });
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok || !data?.ok) {
@@ -1325,3 +1347,29 @@ export async function verifyPayVerifyCheckoutPayment(payload: {
   return data;
 }
 
+
+
+export async function fetchPayVerifySessionStatus(sessionId: string): Promise<PayVerifyCheckoutSessionResponse | null> {
+  try {
+    const res = await fetch(buildBackendApiUrl(`/api/public/payverify/session/${encodeURIComponent(sessionId)}`), { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    return res.ok && data?.ok ? (data as PayVerifyCheckoutSessionResponse) : null;
+  } catch { return null; }
+}
+
+export const PAYVERIFY_PENDING_KEY = 'kenax_payverify_pending_checkout';
+export function savePayVerifyPendingCheckout(data: Record<string, unknown>): void {
+  try { sessionStorage.setItem(PAYVERIFY_PENDING_KEY, JSON.stringify(data)); } catch {}
+}
+export function readPayVerifyPendingCheckout(): Record<string, any> | null {
+  try { const raw = sessionStorage.getItem(PAYVERIFY_PENDING_KEY); return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+export function clearPayVerifyPendingCheckout(): void {
+  try { sessionStorage.removeItem(PAYVERIFY_PENDING_KEY); } catch {}
+}
+export function redirectToHostedPayVerify(session: PayVerifyCheckoutSessionResponse, pending: Record<string, unknown>): boolean {
+  if (session.checkoutMode !== 'hosted' || !session.paymentUrl) return false;
+  savePayVerifyPendingCheckout({ ...pending, sessionId: session.sessionId, method: session.method, methodName: session.methodName, receivingNumber: session.receivingNumber, amount: session.amount, createdAt: Date.now() });
+  window.location.assign(session.paymentUrl);
+  return true;
+}

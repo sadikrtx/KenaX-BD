@@ -20,6 +20,7 @@ import { cleanBDPhoneNumber, isValidBDMobileNumber } from '../utils/phoneUtils';
 import { useLanguage } from '../context/LanguageContext';
 import {
   createPayVerifyCheckoutSession,
+  fetchPayVerifySessionStatus,
   usePayVerifyPublicNumbers,
   type PayVerifyCheckoutSessionResponse,
 } from '../lib/integrationsApiClient';
@@ -302,6 +303,26 @@ export const OrderProtectionModal: React.FC<OrderProtectionModalProps> = ({
         txType: activeGateway.txType,
         snapshotReceivingNumber: activeGateway.accountNumber,
       });
+      if (session.checkoutMode === 'hosted' && session.paymentUrl) {
+        window.open(session.paymentUrl, '_blank', 'noopener');
+        setLocalError(t('PayVerify পেজে পেমেন্ট সম্পূর্ণ করুন — এখানে যাচাই চলছে...', 'Complete payment on the PayVerify page — verifying here...'));
+        const started = Date.now();
+        const poll = async () => {
+          const st = await fetchPayVerifySessionStatus(session.sessionId);
+          if (st?.status === 'paid' || st?.verified) {
+            setLocalError('');
+            onConfirmAdvance?.({ paymentOptionType: action === 'advance_delivery' ? 'delivery_only' : 'full', gatewayId: activeGateway.id, gatewayName: activeGateway.name, senderMobile: String(st.sender || customerPhone || ''), transactionId: String(st.trxId || session.sessionId), receivingNumber: st.receivingNumber || session.receivingNumber, payverifyPaymentId: session.sessionId, advancePaidVerified: true });
+            return;
+          }
+          if (st?.status === 'failed' || st?.status === 'expired' || st?.status === 'cancelled' || Date.now() - started > 15 * 60 * 1000) {
+            setLocalError(t('PayVerify পেমেন্ট সম্পূর্ণ হয়নি — আবার চেষ্টা করুন।', 'PayVerify payment was not completed — try again.'));
+            return;
+          }
+          setTimeout(poll, 3000);
+        };
+        setTimeout(poll, 3000);
+        return;
+      }
       setPvSession(session);
       setPvModalOpen(true);
     } catch (err: any) {
