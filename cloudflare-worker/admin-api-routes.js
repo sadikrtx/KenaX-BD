@@ -950,6 +950,7 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
   if (
     !pathname.startsWith('/api/admin/') &&
     !pathname.startsWith('/api/meta/') &&
+    !pathname.startsWith('/api/tiktok/') &&
     !pathname.startsWith('/api/courier/') &&
     !pathname.startsWith('/api/analytics/') && pathname !== '/api/storefront/xadik-widget' && !pathname.startsWith('/api/chatbot/') && !pathname.startsWith('/api/ai-brains/')
   ) {
@@ -959,6 +960,43 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: buildCorsHeaders(request, env) });
   }
+
+
+  // --- TikTok Events API (KV test:tiktok_ads_secret) ---
+  if (pathname === '/api/tiktok/status' && request.method === 'GET') {
+    let meta=null; try{ const raw=env?.INTEGRATIONS_KV?await env.INTEGRATIONS_KV.get(kvPrefix+'tiktok_ads_meta',{type:'json'}).catch(()=>null):null; meta=raw||null; }catch{}
+    const configured=Boolean(meta&&meta.configured);
+    return jsonResponse({ok:true,env:targetEnv,configured,hasToken:configured,pixelId:meta?.pixelId||'',last4:meta?.last4||'',status:configured?(meta.status||'connected'):'not_connected',updatedAt:meta?.updatedAt||null},200,request);
+  }
+  if ((pathname==='/api/tiktok/events'||pathname==='/api/tiktok/test-event')&&request.method==='POST'){
+    const parsed=await safeReadJson(request); if(!parsed.ok) return jsonResponse({success:false,ok:false,error:'invalid_json'},400,request);
+    const body=parsed.data||{}; const allowed=new Set(['PageView','ViewContent','AddToCart','InitiateCheckout','CompletePayment','Search','CompleteRegistration','Contact','PlaceAnOrder']);
+    const eventName=String(body.eventName||body.event_name||'').trim(); const eventId=String(body.eventId||body.event_id||('tt_'+Date.now())).trim().slice(0,120);
+    if(!allowed.has(eventName)) return jsonResponse({success:false,ok:false,error:'invalid_event_name'},400,request);
+    const dedupKey=await sha256Hex('tiktok:'+targetEnv+':'+eventName+':'+eventId);
+    if(isMemoryDeduped(dedupKey)) return jsonResponse({success:true,ok:true,deduped:true,eventId,eventName},200,request);
+    if(env?.INTEGRATIONS_KV){ const seen=await env.INTEGRATIONS_KV.get('dedup:'+dedupKey).catch(()=>null); if(seen) return jsonResponse({success:true,ok:true,deduped:true,eventId,eventName},200,request); }
+    let meta=null,token=''; try{ meta=env?.INTEGRATIONS_KV?await env.INTEGRATIONS_KV.get(kvPrefix+'tiktok_ads_meta',{type:'json'}).catch(()=>null):null; const enc=env?.INTEGRATIONS_KV?await env.INTEGRATIONS_KV.get(kvPrefix+'tiktok_ads_secret').catch(()=>null):null; if(enc) token=await decryptSecret(enc,env.INTEGRATIONS_ENCRYPTION_KEY).catch(()=> ''); }catch{}
+    const pixelId=String(meta?.pixelId||body.pixelId||'').trim();
+    if(!token||!pixelId) return jsonResponse({success:false,ok:false,error:'tiktok_not_configured',message:'TikTok Events API token/Pixel ID not configured'},400,request);
+    const cd=(body.customData&&typeof body.customData==='object')?body.customData:{};
+    const props={}; if(cd.value!==undefined)props.value=Number(cd.value)||0; if(cd.currency)props.currency=String(cd.currency); if(cd.content_id||cd.contentId)props.content_id=String(cd.content_id||cd.contentId); if(cd.content_name)props.content_name=String(cd.content_name); if(cd.content_type)props.content_type=String(cd.content_type); if(cd.order_id||cd.orderId)props.order_id=String(cd.order_id||cd.orderId); if(Array.isArray(cd.contents))props.contents=cd.contents.slice(0,20);
+    const ud=(body.userData&&typeof body.userData==='object')?body.userData:{};
+    const user={}; if(ud.ttclid)user.ttclid=String(ud.ttclid); const ip=request.headers.get('cf-connecting-ip'); if(ip)user.ip=ip; const ua=request.headers.get('user-agent'); if(ua)user.user_agent=ua;
+    if(ud.email)user.email=await sha256Hex(String(ud.email).trim().toLowerCase());
+    if(ud.phone){let ph=String(ud.phone).replace(/\D/g,''); if(ph.startsWith('0'))ph='880'+ph.slice(1); user.phone_number=await sha256Hex('+'+ph);}
+    const testCode=String(body.testEventCode||body.test_event_code||meta?.testEventCode||'').trim();
+    const payload={event_source:'web',event_source_id:pixelId,data:[{event:eventName,event_time:Math.floor(Date.now()/1000),event_id:eventId,user,page:{url:String(body.eventSourceUrl||body.event_source_url||'https://gen-lang-client-0077501500.web.app/')},properties:props}],...(testCode?{test_event_code:testCode}:{})};
+    try{
+      const resp=await fetchImpl('https://business-api.tiktok.com/open_api/v1.3/event/track/',{method:'POST',headers:{'Content-Type':'application/json','Access-Token':token},body:JSON.stringify(payload)});
+      const data=await resp.json().catch(()=>null); const code=data?.code;
+      if(!resp.ok||(code!==undefined&&code!==0)) return jsonResponse({success:false,ok:false,error:'tiktok_api_error',message:redactSecret(String(data?.message||('TikTok HTTP '+resp.status)),token),tiktokCode:code??null},502,request);
+      markMemoryDedup(dedupKey); if(env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put('dedup:'+dedupKey,'1',{expirationTtl:86400}).catch(()=>{});
+      return jsonResponse({success:true,ok:true,eventId,eventName,message:'Delivered to TikTok Events API'},200,request);
+    }catch(e){ return jsonResponse({success:false,ok:false,error:'tiktok_unreachable',message:redactSecret(String(e?.message||'TikTok unreachable'),token)},502,request); }
+  }
+  if (pathname === '/api/tiktok/logs' && request.method === 'GET') return jsonResponse({ok:true,logs:[]},200,request);
+  if (pathname === '/api/tiktok/logs' && request.method === 'DELETE') return jsonResponse({ok:true},200,request);
 
   // --- GET /api/meta/status ---
   if (pathname === '/api/meta/status' && request.method === 'GET') {

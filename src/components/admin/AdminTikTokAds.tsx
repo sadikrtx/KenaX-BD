@@ -540,8 +540,11 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
     let active = true;
     const loadVaultMeta = async () => {
       try {
-        const res = await fetchIntegrationsSummary();
-        const item = res.integrations?.find((i) => i.id === 'tiktok_ads');
+        let item: any = null;
+        try { const res = await fetchIntegrationsSummary(); item = res.integrations?.find((i) => i.id === 'tiktok_ads'); } catch {}
+        if (!item?.secretMeta?.eventsApiToken?.configured) {
+          try { const { buildBackendApiUrl } = await import('../../lib/appEnv'); const r = await fetch(buildBackendApiUrl('/api/tiktok/status')); if (r.ok) { const d = await r.json(); if (d.configured) item = { disconnected:false, status:d.status||'connected', secretMeta:{eventsApiToken:{configured:true,last4:d.last4||''}} }; } } catch {}
+        }
         if (active && item) {
           const em = item.secretMeta?.eventsApiToken;
           setVaultTikTokMeta({
