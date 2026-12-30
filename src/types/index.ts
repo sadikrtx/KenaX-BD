@@ -1324,6 +1324,7 @@ export interface GoogleAdsSettings {
   googleAdsPurchaseLabel?: string;
   googleAdsBeginCheckoutLabel?: string;
   googleAdsAddToCartLabel?: string;
+  googleAdsViewItemLabel?: string;
   googleAdsSignUpLabel?: string;
   googleAdsLeadLabel?: string;
   enableEnhancedConversions?: boolean;

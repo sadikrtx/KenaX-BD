@@ -1715,6 +1715,7 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
       { key: 'googleAdsPurchaseLabel', labelBn: 'Purchase Conversion Label', type: 'text', placeholder: 'যেমন: AbCdEfGhIjK1234' },
       { key: 'googleAdsBeginCheckoutLabel', labelBn: 'Begin Checkout Label (ঐচ্ছিক)', type: 'text', placeholder: 'Checkout label' },
       { key: 'googleAdsAddToCartLabel', labelBn: 'Add to Cart Label (ঐচ্ছিক)', type: 'text', placeholder: 'Cart label' },
+      { key: 'googleAdsViewItemLabel', labelBn: 'View Item Label (ঐচ্ছিক)', type: 'text', placeholder: 'View item label' },
       { key: 'gtmContainerId', labelBn: 'GTM Container ID (ঐচ্ছিক — সব ট্যাগ ম্যানেজার)', type: 'text', placeholder: 'GTM-XXXXXXX' },
     ],
   },

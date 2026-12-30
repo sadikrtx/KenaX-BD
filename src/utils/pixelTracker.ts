@@ -1091,19 +1091,23 @@ export function initTrackingPixels(settings?: SiteSettings | null) {
             script.async = true;
             script.src = `https://www.googletagmanager.com/gtag/js?id=${gtagId}`;
             document.head.appendChild(script);
-
-            window.dataLayer = window.dataLayer || [];
+          }
+          // Always (re)config GA4 + Ads IDs when the saved config key changes,
+          // even if gtag.js was already loaded by index.html — otherwise the
+          // AW- conversion destination is never registered and Google Ads
+          // conversion actions stay "Awaiting" at 0.
+          window.dataLayer = window.dataLayer || [];
+          if (typeof window.gtag !== 'function') {
             window.gtag = function () {
               window.dataLayer?.push(arguments);
             };
             window.gtag('js', new Date());
-
-            if (google.ga4MeasurementId) {
-              window.gtag('config', google.ga4MeasurementId.trim());
-            }
-            if (google.googleAdsConversionId) {
-              window.gtag('config', google.googleAdsConversionId.trim());
-            }
+          }
+          if (google.ga4MeasurementId) {
+            window.gtag('config', google.ga4MeasurementId.trim());
+          }
+          if (google.googleAdsConversionId) {
+            window.gtag('config', google.googleAdsConversionId.trim());
           }
         }
       } catch (err) {
@@ -1380,6 +1384,115 @@ async function dispatchServerCAPI(
   }
 }
 
+let lastTikTokIdentifySig = '';
+
+/**
+ * TikTok Advanced Matching: identify with SHA-256 hashed email / phone /
+ * external_id when the customer is known (signed-in session or explicit
+ * checkout/order data). Never sends raw PII to ttq.
+ */
+async function identifyTikTokUser(explicit?: {
+  phone?: string;
+  email?: string;
+  externalId?: string;
+}): Promise<void> {
+  if (typeof window === 'undefined' || !window.ttq) return;
+  try {
+    const session = getActiveCustomerMetaUserData();
+    const email = String(explicit?.email || session.email || '').trim().toLowerCase();
+    const phoneRaw = String(explicit?.phone || session.phone || '').trim();
+    const phoneDigits = normalizeBdPhone(phoneRaw);
+    const externalId = String(explicit?.externalId || '').trim();
+    if (!email && !phoneDigits && !externalId) return;
+    const sig = `${email}|${phoneDigits}|${externalId}`;
+    if (sig === lastTikTokIdentifySig) return;
+    lastTikTokIdentifySig = sig;
+    const identifyPayload: Record<string, string> = {};
+    if (email && email.includes('@')) identifyPayload.email = await sha256Hash(email);
+    if (phoneDigits) identifyPayload.phone_number = await sha256Hash(`+${phoneDigits}`);
+    if (externalId) identifyPayload.external_id = await sha256Hash(externalId.toLowerCase());
+    if (Object.keys(identifyPayload).length > 0 && window.ttq) {
+      window.ttq.identify(identifyPayload);
+    }
+  } catch {}
+}
+
+/**
+ * Browser TikTok event with the exact server event name casing (PageView,
+ * not ttq.page()'s "Pageview") and the shared event_id, so browser + server
+ * deduplicate in Events Manager instead of counting as separate rows.
+ */
+async function trackTikTokBrowserEvent(
+  eventName: string,
+  payload: Record<string, any>,
+  eventId: string,
+  userData?: { phone?: string; email?: string; externalId?: string }
+): Promise<void> {
+  if (typeof window === 'undefined' || !window.ttq) return;
+  await identifyTikTokUser(userData);
+  try {
+    window.ttq.track(eventName, payload, { event_id: eventId });
+  } catch {}
+}
+
+const firedGoogleConversionKeys = new Set<string>();
+
+/**
+ * Fire a Google Ads conversion (gtag 'conversion' with send_to AW-ID/label).
+ * Previously only the Purchase label ever fired; checkout / add-to-cart /
+ * view-item labels were saved in admin but never sent, so those conversion
+ * actions stayed "Awaiting" with 0 counts. Deduplicated per label+key, and
+ * Enhanced Conversions user_data (email/phone, hashed by gtag) is set first
+ * when the customer is known and the toggle is on.
+ */
+function fireGoogleAdsConversion(
+  adv: SiteSettings['advertiserSettings'] | undefined,
+  label: string | undefined,
+  params: { value?: number; currency?: string; transaction_id?: string; dedupeKey?: string },
+  userData?: { phone?: string; email?: string }
+): boolean {
+  const google = adv?.google;
+  const adsId = String(google?.googleAdsConversionId || '').trim();
+  const cleanLabel = String(label || '').trim();
+  if (!adsId || !cleanLabel || google?.enabled === false) return false;
+  if (typeof window === 'undefined' || typeof window.gtag !== 'function') return false;
+  const dedupeKey = `${adsId}/${cleanLabel}:${params.dedupeKey || params.transaction_id || ''}`;
+  if (params.dedupeKey || params.transaction_id) {
+    if (firedGoogleConversionKeys.has(dedupeKey)) return false;
+    try {
+      const storageKey = `kenax_gads_conv_${dedupeKey}`;
+      if (window.sessionStorage?.getItem(storageKey)) {
+        firedGoogleConversionKeys.add(dedupeKey);
+        return false;
+      }
+      window.sessionStorage?.setItem(storageKey, '1');
+    } catch {}
+    firedGoogleConversionKeys.add(dedupeKey);
+  }
+  try {
+    if (google?.enableEnhancedConversions !== false) {
+      const session = getActiveCustomerMetaUserData();
+      const email = String(userData?.email || session.email || '').trim().toLowerCase();
+      const phoneDigits = normalizeBdPhone(String(userData?.phone || session.phone || ''));
+      const enhanced: Record<string, string> = {};
+      if (email && email.includes('@')) enhanced.email = email;
+      if (phoneDigits) enhanced.phone_number = `+${phoneDigits}`;
+      if (Object.keys(enhanced).length > 0) {
+        window.gtag('set', 'user_data', enhanced);
+      }
+    }
+    window.gtag('event', 'conversion', {
+      send_to: `${adsId}/${cleanLabel}`,
+      value: Number(params.value) || 0,
+      currency: params.currency || 'BDT',
+      ...(params.transaction_id ? { transaction_id: params.transaction_id } : {}),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Dispatch Event to Backend TikTok Events API Proxy (/api/tiktok/events)
  * Guarantees server-side event delivery with exact same event_id for deduplication
@@ -1552,13 +1665,11 @@ export async function trackPixelPageView(
     }
   }
 
-  // TikTok Pixel
+  // TikTok Pixel + Events API — track('PageView') with shared event_id so
+  // browser/server dedupe (ttq.page() reported as "Pageview", a separate row)
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.pageView !== false) {
-    try {
-      if (window.ttq) {
-        window.ttq.page();
-      }
-    } catch {}
+    await trackTikTokBrowserEvent('PageView', {}, eventId);
+    dispatchServerTikTokEvents('PageView', eventId, {}, getActiveCustomerMetaUserData()).catch(() => {});
 
     addEventLog({
       id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -1803,21 +1914,30 @@ export async function trackPixelViewContent(
     }
   }
 
-  // TikTok Pixel
+  // TikTok Pixel + Events API (catalog content_id + contents, shared event_id)
   if (allowTikTok && isTikTokPixelReady(adv) && adv?.tiktok?.events?.viewContent !== false) {
-    try {
-      if (window.ttq) {
-        window.ttq.track('ViewContent', {
-          content_id: product.id,
+    const ttPayload = {
+      content_id: catalogId,
+      content_type: 'product',
+      content_name: product.name,
+      contents: [
+        {
+          content_id: catalogId,
           content_type: 'product',
           content_name: product.name,
           quantity: 1,
-          price: price,
-          value: price,
-          currency: 'BDT',
-        });
-      }
-    } catch {}
+          price: Number(price) || 0,
+        },
+      ],
+      quantity: 1,
+      price: Number(price) || 0,
+      value: Number(price) || 0,
+      currency: 'BDT',
+    };
+    await trackTikTokBrowserEvent('ViewContent', ttPayload, eventId);
+    dispatchServerTikTokEvents('ViewContent', eventId, ttPayload, getActiveCustomerMetaUserData()).catch(
+      () => {}
+    );
 
     addEventLog({
       id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -1866,6 +1986,11 @@ export async function trackPixelViewContent(
               quantity: 1,
             },
           ],
+        });
+        fireGoogleAdsConversion(adv, adv.google?.googleAdsViewItemLabel, {
+          value: Number(price) || 0,
+          currency: 'BDT',
+          dedupeKey: eventId,
         });
       }
     } catch {}
@@ -1985,21 +2110,30 @@ export async function trackPixelAddToCart(
     });
   }
 
-  // TikTok Pixel
+  // TikTok Pixel + Events API (catalog content_id + contents, shared event_id)
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.addToCart !== false) {
-    try {
-      if (window.ttq) {
-        window.ttq.track('AddToCart', {
-          content_id: product.id,
+    const ttPayload = {
+      content_id: catalogId,
+      content_type: 'product',
+      content_name: product.name,
+      contents: [
+        {
+          content_id: catalogId,
           content_type: 'product',
           content_name: product.name,
-          quantity: quantity,
-          price: unitPrice,
-          value: totalValue,
-          currency: 'BDT',
-        });
-      }
-    } catch {}
+          quantity: safeQty,
+          price: safeUnitPrice,
+        },
+      ],
+      quantity: safeQty,
+      price: safeUnitPrice,
+      value: Number(totalValue) || 0,
+      currency: 'BDT',
+    };
+    await trackTikTokBrowserEvent('AddToCart', ttPayload, eventId);
+    dispatchServerTikTokEvents('AddToCart', eventId, ttPayload, getActiveCustomerMetaUserData()).catch(
+      () => {}
+    );
 
     addEventLog({
       id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -2049,6 +2183,11 @@ export async function trackPixelAddToCart(
               quantity: quantity,
             },
           ],
+        });
+        fireGoogleAdsConversion(adv, adv.google?.googleAdsAddToCartLabel, {
+          value: Number(totalValue) || 0,
+          currency: 'BDT',
+          dedupeKey: eventId,
         });
       }
     } catch {}
@@ -2173,23 +2312,30 @@ export async function trackPixelInitiateCheckout(
     }
   }
 
-  // TikTok Pixel
+  // TikTok Pixel + Events API (catalog content_id + contents, shared event_id)
   if (isTikTokPixelReady(adv) && adv?.tiktok?.events?.initiateCheckout !== false) {
-    try {
-      if (window.ttq) {
-        window.ttq.track('InitiateCheckout', {
-          contents: items.map((i) => ({
-            content_id: i.id,
-            content_type: 'product',
-            content_name: i.name,
-            quantity: i.quantity,
-            price: i.price,
-          })),
-          value: totalAmount,
-          currency: 'BDT',
-        });
-      }
-    } catch {}
+    const ttContents = items.map((i) => ({
+      content_id: resolveCatalogContentId(i),
+      content_type: 'product',
+      content_name: i.name,
+      quantity: Math.max(1, Number(i.quantity) || 1),
+      price: Number(i.price) || 0,
+    }));
+    const ttPayload = {
+      content_id: ttContents[0]?.content_id || '',
+      content_type: 'product',
+      contents: ttContents,
+      quantity: numItems,
+      value: Number(totalAmount) || 0,
+      currency: 'BDT',
+    };
+    await trackTikTokBrowserEvent('InitiateCheckout', ttPayload, eventId);
+    dispatchServerTikTokEvents(
+      'InitiateCheckout',
+      eventId,
+      ttPayload,
+      getActiveCustomerMetaUserData()
+    ).catch(() => {});
 
     addEventLog({
       id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -2240,6 +2386,11 @@ export async function trackPixelInitiateCheckout(
             price: i.price,
             quantity: i.quantity,
           })),
+        });
+        fireGoogleAdsConversion(adv, adv.google?.googleAdsBeginCheckoutLabel, {
+          value: Number(totalAmount) || 0,
+          currency: 'BDT',
+          dedupeKey: eventId,
         });
       }
     } catch {}
@@ -2408,20 +2559,29 @@ export async function trackPixelPurchase(
     });
   }
 
-  // TikTok Pixel
+  // TikTok Pixel + Events API — product catalog content_id/contents (was
+  // order.id, which TikTok diagnostics flagged), shared event_id = order id,
+  // hashed email/phone identify when the order carries them
   if (allowTikTok && isTikTokPixelReady(adv) && adv?.tiktok?.events?.purchase !== false) {
-    try {
-      if (window.ttq) {
-        window.ttq.track('CompletePayment', {
-          content_id: order.id,
-          content_type: 'product',
-          value: totalAmount,
-          currency: 'BDT',
-          quantity: numItems,
-        });
-      }
-    } catch {}
-    dispatchServerTikTokEvents('CompletePayment', eventId, metaPayload, userData).catch(() => {});
+    const ttContents = (order.items || []).map((i) => ({
+      content_id: resolveCatalogContentId(i),
+      content_type: 'product',
+      content_name: i.productName || i.name,
+      quantity: Math.max(1, Number(i.quantity) || 1),
+      price: Number(i.price) || 0,
+    }));
+    const ttPayload = {
+      content_id: ttContents[0]?.content_id || contentIds[0] || '',
+      content_type: 'product',
+      content_name: contentNames || 'Order Items',
+      contents: ttContents,
+      order_id: orderId,
+      value: totalAmount,
+      currency: 'BDT',
+      quantity: numItems,
+    };
+    await trackTikTokBrowserEvent('CompletePayment', ttPayload, eventId, userData);
+    dispatchServerTikTokEvents('CompletePayment', eventId, ttPayload, userData).catch(() => {});
 
     addEventLog({
       id: `ev-tt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -2473,15 +2633,12 @@ export async function trackPixelPurchase(
           })),
         });
 
-        if (adv.google?.googleAdsConversionId && adv.google?.googleAdsPurchaseLabel) {
-          const sendTo = `${adv.google.googleAdsConversionId}/${adv.google.googleAdsPurchaseLabel}`;
-          window.gtag('event', 'conversion', {
-            send_to: sendTo,
-            value: totalAmount,
-            currency: 'BDT',
-            transaction_id: order.id,
-          });
-        }
+        fireGoogleAdsConversion(
+          adv,
+          adv.google?.googleAdsPurchaseLabel,
+          { value: totalAmount, currency: 'BDT', transaction_id: orderId },
+          userData
+        );
       }
     } catch {}
 
@@ -2911,7 +3068,7 @@ export async function sendManualTikTokTestEvent(
   if (window.ttq) {
     try {
       if (eventName === 'PageView') {
-        window.ttq.page();
+        window.ttq.track('PageView', customPayload, { event_id: eventId });
       } else {
         window.ttq.track(eventName, customPayload, { event_id: eventId });
       }
@@ -3054,18 +3211,17 @@ export async function sendManualGoogleTestEvent(
       });
       dispatchedViaGtag = true;
 
-      if (
-        eventName === 'purchase' &&
-        gSettings?.googleAdsConversionId?.trim() &&
-        gSettings?.googleAdsPurchaseLabel?.trim()
-      ) {
-        window.gtag('event', 'conversion', {
-          send_to: `${gSettings.googleAdsConversionId.trim()}/${gSettings.googleAdsPurchaseLabel.trim()}`,
-          value: customPayload.value || 1500,
-          currency: 'BDT',
-          transaction_id: transactionId,
-        });
-      }
+      const testLabelByEvent: Record<string, string | undefined> = {
+        purchase: gSettings?.googleAdsPurchaseLabel,
+        begin_checkout: gSettings?.googleAdsBeginCheckoutLabel,
+        add_to_cart: gSettings?.googleAdsAddToCartLabel,
+        view_item: gSettings?.googleAdsViewItemLabel,
+      };
+      fireGoogleAdsConversion(settings?.advertiserSettings, testLabelByEvent[eventName], {
+        value: Number(customPayload.value) || 1500,
+        currency: 'BDT',
+        transaction_id: transactionId,
+      });
     } catch {}
   }
 

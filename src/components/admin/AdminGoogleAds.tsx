@@ -53,6 +53,7 @@ import {
   getOrderSubtotalAmount,
 } from '../../utils/salesAnalytics.ts';
 import { getActivityLogsFromDB } from '../../lib/firebase.ts';
+import { buildBackendApiUrl } from '../../lib/appEnv.ts';
 import { useLanguage } from '../../context/LanguageContext.tsx';
 import {
   fetchIntegrationsSummary,
@@ -264,6 +265,7 @@ function extractSavedGoogleSettings(siteSettings: SiteSettings): GoogleAdsSettin
     googleAdsPurchaseLabel: g?.googleAdsPurchaseLabel ?? '',
     googleAdsBeginCheckoutLabel: g?.googleAdsBeginCheckoutLabel ?? '',
     googleAdsAddToCartLabel: g?.googleAdsAddToCartLabel ?? '',
+    googleAdsViewItemLabel: g?.googleAdsViewItemLabel ?? '',
     enableEnhancedConversions: g?.enableEnhancedConversions ?? true,
     enableEnhancedEcommerce: g?.enableEnhancedEcommerce ?? true,
     events: {
@@ -470,7 +472,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
   const verifyFeedAvailability = async () => {
     setFeedProbe('checking');
     try {
-      const res = await fetch('/api/google/merchant.json', {
+      const res = await fetch(buildBackendApiUrl('/api/google/merchant.json'), {
         method: 'GET',
         headers: { Accept: 'application/json' },
       });
@@ -501,6 +503,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
     if ((draft.googleAdsPurchaseLabel ?? '') !== (savedGoogle.googleAdsPurchaseLabel ?? '')) return true;
     if ((draft.googleAdsBeginCheckoutLabel ?? '') !== (savedGoogle.googleAdsBeginCheckoutLabel ?? '')) return true;
     if ((draft.googleAdsAddToCartLabel ?? '') !== (savedGoogle.googleAdsAddToCartLabel ?? '')) return true;
+    if ((draft.googleAdsViewItemLabel ?? '') !== (savedGoogle.googleAdsViewItemLabel ?? '')) return true;
     if ((draft.enableEnhancedConversions ?? true) !== (savedGoogle.enableEnhancedConversions ?? true)) return true;
     if ((draft.enableEnhancedEcommerce ?? true) !== (savedGoogle.enableEnhancedEcommerce ?? true)) return true;
     const draftEvents = { ...DEFAULT_GOOGLE_EVENTS, ...(draft.events || {}) };
@@ -712,12 +715,10 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
   }, [feedDiagnostics.eligible, feedSearch]);
 
   // Feed URLs
-  const originUrl =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://kenaxbd.com';
-  const merchantXmlUrl = `${originUrl}/api/google/merchant.xml`;
-  const merchantJsonUrl = `${originUrl}/api/google/merchant.json`;
+  // Merchant feed is served by the kenax-bd Worker (static hosting would
+  // return the SPA HTML fallback for same-origin /api/... paths).
+  const merchantXmlUrl = buildBackendApiUrl('/api/google/merchant.xml');
+  const merchantJsonUrl = buildBackendApiUrl('/api/google/merchant.json');
 
   const feedStatusText = useMemo(() => {
     if (feedProbe === 'ready' && feedDiagnostics.eligible.length > 0) {
@@ -1078,6 +1079,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
         googleAdsPurchaseLabel: draft.googleAdsPurchaseLabel ?? '',
         googleAdsBeginCheckoutLabel: draft.googleAdsBeginCheckoutLabel ?? '',
         googleAdsAddToCartLabel: draft.googleAdsAddToCartLabel ?? '',
+        googleAdsViewItemLabel: draft.googleAdsViewItemLabel ?? '',
         enableEnhancedConversions: draft.enableEnhancedConversions ?? true,
         enableEnhancedEcommerce: draft.enableEnhancedEcommerce ?? true,
         events: {
@@ -1095,6 +1097,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
       if ((existingGoogle.googleAdsPurchaseLabel ?? '') !== nextGoogle.googleAdsPurchaseLabel) changedFields.push('Purchase Label');
       if ((existingGoogle.googleAdsBeginCheckoutLabel ?? '') !== nextGoogle.googleAdsBeginCheckoutLabel) changedFields.push('Checkout Label');
       if ((existingGoogle.googleAdsAddToCartLabel ?? '') !== nextGoogle.googleAdsAddToCartLabel) changedFields.push('Add-to-cart Label');
+      if ((existingGoogle.googleAdsViewItemLabel ?? '') !== nextGoogle.googleAdsViewItemLabel) changedFields.push('View-item Label');
       if ((existingGoogle.enableEnhancedConversions ?? true) !== nextGoogle.enableEnhancedConversions) changedFields.push('Enhanced Conversions');
       if ((existingGoogle.enableEnhancedEcommerce ?? true) !== nextGoogle.enableEnhancedEcommerce) changedFields.push('dataLayer');
       const prevEv = { ...DEFAULT_GOOGLE_EVENTS, ...(existingGoogle.events || {}) };
@@ -1223,6 +1226,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
         googleAdsPurchaseLabel: '',
         googleAdsBeginCheckoutLabel: '',
         googleAdsAddToCartLabel: '',
+        googleAdsViewItemLabel: '',
       };
       await onUpdateSettings({
         ...siteSettings,
@@ -1901,7 +1905,7 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
                         <label htmlFor="simple-purchase-label" className="block text-sm font-medium text-slate-800 mb-1">
                           {isBn ? 'Purchase লেবেল' : 'Purchase Label'}{' '}
@@ -1957,6 +1961,22 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                           value={draft.googleAdsAddToCartLabel || ''}
                           onChange={(e) =>
                             setDraft((prev) => ({ ...prev, googleAdsAddToCartLabel: e.target.value }))
+                          }
+                          placeholder={isBn ? 'ঐচ্ছিক' : 'Optional'}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="simple-view-item-label" className="block text-sm font-medium text-slate-800 mb-1">
+                          {isBn ? 'View-item লেবেল' : 'View-item Label'}
+                        </label>
+                        <input
+                          id="simple-view-item-label"
+                          type="text"
+                          value={draft.googleAdsViewItemLabel || ''}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, googleAdsViewItemLabel: e.target.value }))
                           }
                           placeholder={isBn ? 'ঐচ্ছিক' : 'Optional'}
                           className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
@@ -2430,6 +2450,25 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
                     />
                     <p className="text-xs text-slate-600 leading-relaxed">
                       {isBn ? 'কার্টে রাখলে' : 'Counted when an item is added to cart'}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="adv-view-item-label" className="block text-sm font-medium text-slate-800">
+                      {isBn ? 'View-item লেবেল' : 'View-item Label'}
+                    </label>
+                    <input
+                      id="adv-view-item-label"
+                      type="text"
+                      value={draft.googleAdsViewItemLabel || ''}
+                      onChange={(e) =>
+                        setDraft((prev) => ({ ...prev, googleAdsViewItemLabel: e.target.value }))
+                      }
+                      placeholder={isBn ? 'ঐচ্ছিক' : 'Optional'}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                    />
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {isBn ? 'পণ্য দেখলে' : 'Counted when a product is viewed'}
                     </p>
                   </div>
                 </div>

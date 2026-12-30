@@ -8,6 +8,9 @@
  *   GET /catalog.xml                    -> Meta Commerce Manager RSS 2.0 XML feed
  *   GET /api/meta/catalog.xml           -> Alias for compatibility
  *   GET /catalog.json                   -> Matching JSON feed
+ *   GET /api/google/merchant.xml        -> Google Merchant Center RSS 2.0 XML feed (TEST)
+ *   GET /api/google/merchant.json       -> Google Merchant JSON ({platform:'google_merchant',products})
+ *   GET /production/api/google/merchant.* -> Same feed from production Firestore (read-only)
  *   GET /catalog-image/:productId/:idx  -> Serves base64 raster photos as real HTTP image bytes
  *
  * Environment variables (optional — defaults point to KenaX BD Firestore):
@@ -84,8 +87,8 @@ function decodeFirestoreDocument(doc) {
   return obj;
 }
 
-async function fetchAllFirestoreProducts(env, fetchImpl = fetch) {
-  const projectId = (env && env.FIREBASE_PROJECT_ID) || DEFAULT_PROJECT_ID;
+async function fetchAllFirestoreProducts(env, fetchImpl = fetch, projectIdOverride = '') {
+  const projectId = projectIdOverride || (env && env.FIREBASE_PROJECT_ID) || DEFAULT_PROJECT_ID;
   const databaseId = (env && env.FIRESTORE_DATABASE_ID) || DEFAULT_DATABASE_ID;
   const baseEndpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
@@ -268,16 +271,22 @@ export function buildEligibleCatalogItems(rawProducts, workerOrigin, storefrontU
   return items;
 }
 
-export function buildCatalogXmlFromItems(items, storefrontUrl = DEFAULT_STOREFRONT_URL) {
+export function buildCatalogXmlFromItems(items, storefrontUrl = DEFAULT_STOREFRONT_URL, opts = {}) {
   const now = new Date().toUTCString();
   const cleanStorefront = String(storefrontUrl || DEFAULT_STOREFRONT_URL).replace(/\/$/, '');
+  const channelTitle = opts.title || 'KenaX BD Product Catalog';
+  const channelDescription =
+    opts.description || 'Official Product Feed for Meta Ads, Instagram Shopping & Dynamic Product Ads';
+  // Google Merchant expects in_stock/out_of_stock; Meta accepts "in stock".
+  const availabilityOf = (item) =>
+    opts.googleAvailability ? String(item.availability || '').replace(/\s+/g, '_') : item.availability;
 
   let xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss xmlns:g="http://base.google.com/ns/1.0" version="2.0">
   <channel>
-    <title>KenaX BD Product Catalog</title>
+    <title>${sanitizeXml(channelTitle)}</title>
     <link>${sanitizeXml(cleanStorefront)}</link>
-    <description>Official Product Feed for Meta Ads, Instagram Shopping &amp; Dynamic Product Ads</description>
+    <description>${sanitizeXml(channelDescription)}</description>
     <lastBuildDate>${now}</lastBuildDate>
 `;
 
@@ -292,7 +301,7 @@ export function buildCatalogXmlFromItems(items, storefrontUrl = DEFAULT_STOREFRO
     for (const extra of item.additional_image_links || []) {
       xml += `      <g:additional_image_link>${sanitizeXml(extra)}</g:additional_image_link>\n`;
     }
-    xml += `      <g:availability>${item.availability}</g:availability>
+    xml += `      <g:availability>${availabilityOf(item)}</g:availability>
       <g:price>${item.price}</g:price>
 `;
     if (item.sale_price) {
@@ -323,7 +332,12 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
-  if (request.method === 'OPTIONS' && (pathname.startsWith('/catalog') || pathname === '/api/meta/catalog.xml')) {
+  if (
+    request.method === 'OPTIONS' &&
+    (pathname.startsWith('/catalog') ||
+      pathname === '/api/meta/catalog.xml' ||
+      /^\/(production\/|test\/)?api\/google\/merchant\.(xml|json)$/.test(pathname))
+  ) {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
@@ -439,6 +453,76 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
           headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
         }
       );
+    }
+  }
+
+  // Google Merchant Center feed routes.
+  // Root + /test/... read the TEST Firestore project; /production/... reads the
+  // production project read-only so the same Worker can serve both feeds later.
+  const merchantMatch = pathname.match(/^\/(production\/|test\/)?api\/google\/merchant\.(xml|json)$/);
+  if (merchantMatch) {
+    const isProductionFeed = merchantMatch[1] === 'production/';
+    const feedProjectId = isProductionFeed ? 'kenaxbd' : (env && env.FIREBASE_PROJECT_ID) || DEFAULT_PROJECT_ID;
+    const feedStorefrontUrl = isProductionFeed
+      ? 'https://kenaxbd.web.app'
+      : 'https://gen-lang-client-0077501500.web.app';
+    try {
+      const rawProducts = await fetchAllFirestoreProducts(env, fetchImpl, feedProjectId);
+      const items = buildEligibleCatalogItems(rawProducts, workerOrigin, feedStorefrontUrl);
+      if (merchantMatch[2] === 'json') {
+        return new Response(
+          request.method === 'HEAD'
+            ? null
+            : JSON.stringify({
+                ok: true,
+                platform: 'google_merchant',
+                env: isProductionFeed ? 'production' : 'test',
+                title: 'KenaX BD Google Merchant Feed',
+                updatedAt: new Date().toISOString(),
+                itemCount: items.length,
+                currency: 'BDT',
+                products: items.map((item) => ({
+                  ...item,
+                  availability: String(item.availability || '').replace(/\s+/g, '_'),
+                })),
+              }),
+          {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=60, must-revalidate',
+              'X-Catalog-Item-Count': String(items.length),
+            },
+          }
+        );
+      }
+      const xml = buildCatalogXmlFromItems(items, feedStorefrontUrl, {
+        title: 'KenaX BD Google Merchant Feed',
+        description: 'Official Product Feed for Google Merchant Center & Google Ads',
+        googleAvailability: true,
+      });
+      return new Response(request.method === 'HEAD' ? null : xml, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=60, must-revalidate',
+          'X-Catalog-Item-Count': String(items.length),
+        },
+      });
+    } catch (err) {
+      const message = (err && err.message) || 'Failed to build Google Merchant feed';
+      if (merchantMatch[2] === 'json') {
+        return new Response(JSON.stringify({ ok: false, platform: 'google_merchant', error: message }), {
+          status: 502,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
+      return new Response(`<?xml version="1.0" encoding="UTF-8"?><error>${sanitizeXml(message)}</error>`, {
+        status: 502,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/xml; charset=utf-8' },
+      });
     }
   }
 

@@ -980,11 +980,25 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
     const pixelId=String(meta?.pixelId||body.pixelId||'').trim();
     if(!token||!pixelId) return jsonResponse({success:false,ok:false,error:'tiktok_not_configured',message:'TikTok Events API token/Pixel ID not configured'},400,request);
     const cd=(body.customData&&typeof body.customData==='object')?body.customData:{};
-    const props={}; if(cd.value!==undefined)props.value=Number(cd.value)||0; if(cd.currency)props.currency=String(cd.currency); if(cd.content_id||cd.contentId)props.content_id=String(cd.content_id||cd.contentId); if(cd.content_name)props.content_name=String(cd.content_name); if(cd.content_type)props.content_type=String(cd.content_type); if(cd.order_id||cd.orderId)props.order_id=String(cd.order_id||cd.orderId); if(Array.isArray(cd.contents))props.contents=cd.contents.slice(0,20);
+    const props={}; if(cd.value!==undefined)props.value=Number(cd.value)||0; if(cd.currency)props.currency=String(cd.currency);
+    // Normalize Meta-shaped contents ({id,item_price}) and TikTok-shaped
+    // contents ({content_id,price}) into TikTok Events API contents, and
+    // always derive content_id (diagnostics flagged it missing on Purchase,
+    // whose payload carries content_ids[] instead of content_id).
+    const rawContents=Array.isArray(cd.contents)?cd.contents:[];
+    const normContents=rawContents.slice(0,20).map((c)=>{const cid=String((c&&(c.content_id||c.contentId||c.id))||'').trim(); if(!cid)return null; const out={content_id:cid,content_type:String((c&&c.content_type)||'product')}; const nm=String((c&&(c.content_name||c.name))||'').trim(); if(nm)out.content_name=nm; out.quantity=Math.max(1,Number(c&&c.quantity)||1); const pr=Number(c&&(c.price!==undefined?c.price:c.item_price)); if(Number.isFinite(pr))out.price=pr; return out;}).filter(Boolean);
+    if(normContents.length)props.contents=normContents;
+    const firstContentId=String(cd.content_id||cd.contentId||(Array.isArray(cd.content_ids)?cd.content_ids[0]:'')||(normContents[0]&&normContents[0].content_id)||'').trim();
+    if(firstContentId)props.content_id=firstContentId;
+    if(cd.content_name)props.content_name=String(cd.content_name); else if(normContents[0]&&normContents[0].content_name)props.content_name=normContents[0].content_name;
+    props.content_type=String(cd.content_type||'product');
+    if(cd.order_id||cd.orderId)props.order_id=String(cd.order_id||cd.orderId);
+    if(cd.quantity!==undefined)props.quantity=Math.max(1,Number(cd.quantity)||1); else if(normContents.length)props.quantity=normContents.reduce((a,c)=>a+c.quantity,0);
     const ud=(body.userData&&typeof body.userData==='object')?body.userData:{};
     const user={}; if(ud.ttclid)user.ttclid=String(ud.ttclid); const ip=request.headers.get('cf-connecting-ip'); if(ip)user.ip=ip; const ua=request.headers.get('user-agent'); if(ua)user.user_agent=ua;
     if(ud.email)user.email=await sha256Hex(String(ud.email).trim().toLowerCase());
     if(ud.phone){let ph=String(ud.phone).replace(/\D/g,''); if(ph.startsWith('0'))ph='880'+ph.slice(1); user.phone_number=await sha256Hex('+'+ph);}
+    if(ud.externalId||ud.external_id)user.external_id=await sha256Hex(String(ud.externalId||ud.external_id).trim().toLowerCase());
     const testCode=String(body.testEventCode||body.test_event_code||meta?.testEventCode||'').trim();
     const payload={event_source:'web',event_source_id:pixelId,data:[{event:eventName,event_time:Math.floor(Date.now()/1000),event_id:eventId,user,page:{url:String(body.eventSourceUrl||body.event_source_url||'https://gen-lang-client-0077501500.web.app/')},properties:props}],...(testCode?{test_event_code:testCode}:{})};
     try{

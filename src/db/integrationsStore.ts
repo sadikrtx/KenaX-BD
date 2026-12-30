@@ -1267,6 +1267,7 @@ export class IntegrationsStore {
               googleAdsPurchaseLabel: gSet.googleAdsPurchaseLabel || '',
               googleAdsBeginCheckoutLabel: gSet.googleAdsBeginCheckoutLabel || '',
               googleAdsAddToCartLabel: gSet.googleAdsAddToCartLabel || '',
+              googleAdsViewItemLabel: gSet.googleAdsViewItemLabel || '',
               gtmContainerId: gSet.gtmContainerId || '',
             },
             secretMeta: {},
