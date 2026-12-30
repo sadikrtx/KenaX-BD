@@ -942,8 +942,14 @@ const inMemorySteadfast = { secret: null, meta: null }; const inMemoryPathao = {
   const pathname = rawPath;
   const kvPrefix = `${targetEnv}:`;
 
-  // Let catalog-feed-worker.js handle the Meta XML catalog feed route
-  if (pathname === '/api/meta/catalog.xml') {
+  // Let catalog-feed-worker.js handle catalog feed routes (Meta/TikTok/Google)
+  if (
+    pathname === '/api/meta/catalog.xml' ||
+    pathname === '/api/tiktok/catalog.xml' ||
+    pathname === '/api/tiktok/catalog.json' ||
+    pathname === '/api/google/merchant.xml' ||
+    pathname === '/api/google/merchant.json'
+  ) {
     return null;
   }
 
