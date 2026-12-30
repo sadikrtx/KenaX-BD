@@ -43,6 +43,7 @@ const CATEGORIES = [
   { key: 'return', label: 'রিটার্ন/এক্সচেঞ্জ' },
   { key: 'product', label: 'পণ্য ও সাইজ' },
   { key: 'offer', label: 'অফার' },
+  { key: 'policy', label: 'নীতি' },
 ];
 
 const CATEGORY_LABEL_MAP: Record<string, string> = Object.fromEntries(
@@ -820,94 +821,114 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({
           </button>
         </header>
 
-        {/* [C] TOOLBAR — SEARCH + FILTER CHIPS + EXISTING CATEGORY SELECT */}
-        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-          <div className="relative flex-1 min-w-0 lg:min-w-[260px] lg:max-w-[420px]">
-            <Search
-              aria-hidden="true"
-              className="w-[18px] h-[18px] text-[#8A9794] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              strokeWidth={1.8}
-            />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="প্রশ্ন বা উত্তর খুঁজুন"
-              aria-label="জ্ঞান খুঁজুন"
-              className={`kx-kb-focus w-full h-[44px] pl-10 ${
-                searchInput ? 'pr-10' : 'pr-3.5'
-              } rounded-[10px] border border-[#E7E2D6] dark:border-slate-700 bg-white dark:bg-[#111827] text-[15px] leading-[22px] text-[#1C2B29] dark:text-slate-100 placeholder:text-[#8A9794] dark:placeholder:text-slate-500 focus:outline-none focus:border-[#0F766E] focus:ring-[3px] focus:ring-[#0F766E]/15 transition-colors`}
-            />
-            {searchInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchInput('');
-                  searchInputRef.current?.focus();
-                }}
-                aria-label="খোঁজ মুছুন"
-                title="খোঁজ মুছুন"
-                className="kx-kb-focus w-10 h-10 rounded-[10px] flex items-center justify-center text-[#5C6B68] hover:text-[#1C2B29] dark:text-slate-400 dark:hover:text-white absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
-              >
-                <X className="w-4 h-4" strokeWidth={1.8} />
-              </button>
-            )}
-          </div>
+        {/* [C] TOOLBAR — hidden in quiet zero-state when there is nothing to filter/search */}
+        {(() => {
+          const isQuietZeroState =
+            !loadingKnowledge &&
+            !loadingPending &&
+            !knowledgeError &&
+            !pendingError &&
+            totalCount === 0 &&
+            !isSearching;
+          if (isQuietZeroState) {
+            return (
+              <div className={`${groupCardCls} px-4 py-8 text-center text-[14px] leading-[22px] text-[#5C6B68] dark:text-slate-400`}>
+                এখনো কোনো তথ্য শেখানো হয়নি
+              </div>
+            );
+          }
+          return (
+            <>
+              <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+                <div className="relative flex-1 min-w-0 lg:min-w-[260px] lg:max-w-[420px]">
+                  <Search
+                    aria-hidden="true"
+                    className="w-[18px] h-[18px] text-[#8A9794] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    strokeWidth={1.8}
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder="প্রশ্ন বা উত্তর খুঁজুন"
+                    aria-label="জ্ঞান খুঁজুন"
+                    className={`kx-kb-focus w-full h-[44px] pl-10 ${
+                      searchInput ? 'pr-10' : 'pr-3.5'
+                    } rounded-[10px] border border-[#E7E2D6] dark:border-slate-700 bg-white dark:bg-[#111827] text-[15px] leading-[22px] text-[#1C2B29] dark:text-slate-100 placeholder:text-[#8A9794] dark:placeholder:text-slate-500 focus:outline-none focus:border-[#0F766E] focus:ring-[3px] focus:ring-[#0F766E]/15 transition-colors`}
+                  />
+                  {searchInput && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchInput('');
+                        searchInputRef.current?.focus();
+                      }}
+                      aria-label="খোঁজ মুছুন"
+                      title="খোঁজ মুছুন"
+                      className="kx-kb-focus w-10 h-10 rounded-[10px] flex items-center justify-center text-[#5C6B68] hover:text-[#1C2B29] dark:text-slate-400 dark:hover:text-white absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" strokeWidth={1.8} />
+                    </button>
+                  )}
+                </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0 flex-1">
-            {/* Four required filter chips */}
-            <div className="kx-kb-no-scrollbar flex items-center gap-2 overflow-x-auto flex-nowrap min-w-0">
-              {filterChips.map((chip) => {
-                const isActive = activeFilter === chip.key;
-                return (
-                  <button
-                    key={chip.key}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => setActiveFilter(chip.key)}
-                    className={`kx-kb-focus h-[40px] sm:h-[36px] px-3.5 rounded-full text-[13px] leading-[18px] font-semibold shrink-0 whitespace-nowrap transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-[#0F766E] text-white border border-transparent'
-                        : 'bg-white dark:bg-[#111827] text-[#1C2B29] dark:text-slate-200 border border-[#E7E2D6] dark:border-slate-700 hover:bg-[#FFF9EC] dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {chip.label} {chip.count}
-                  </button>
-                );
-              })}
-            </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0 flex-1">
+                  {/* Four required filter chips */}
+                  <div className="kx-kb-no-scrollbar flex items-center gap-2 overflow-x-auto flex-nowrap min-w-0">
+                    {filterChips.map((chip) => {
+                      const isActive = activeFilter === chip.key;
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          aria-pressed={isActive}
+                          onClick={() => setActiveFilter(chip.key)}
+                          className={`kx-kb-focus h-[40px] sm:h-[36px] px-3.5 rounded-full text-[13px] leading-[18px] font-semibold shrink-0 whitespace-nowrap transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#0F766E] text-white border border-transparent'
+                              : 'bg-white dark:bg-[#111827] text-[#1C2B29] dark:text-slate-200 border border-[#E7E2D6] dark:border-slate-700 hover:bg-[#FFF9EC] dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {chip.label} {chip.count}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-            {/* Existing category filter preserved as one compact select */}
-            <div className="flex items-center gap-2 shrink-0 sm:ml-auto">
-              <label
-                htmlFor="knowledge-category-filter"
-                className="text-[13px] leading-[18px] font-semibold text-[#5C6B68] dark:text-slate-400 whitespace-nowrap"
-              >
-                বিভাগ
-              </label>
-              <select
-                id="knowledge-category-filter"
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                className="kx-kb-focus h-[44px] sm:h-[36px] px-3 rounded-[10px] border border-[#E7E2D6] dark:border-slate-700 bg-white dark:bg-[#111827] text-[13px] font-semibold text-[#1C2B29] dark:text-slate-100 focus:outline-none focus:border-[#0F766E] focus:ring-[3px] focus:ring-[#0F766E]/15 cursor-pointer"
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c.key} value={c.key}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
+                  {/* Existing category filter preserved as one compact select */}
+                  <div className="flex items-center gap-2 shrink-0 sm:ml-auto">
+                    <label
+                      htmlFor="knowledge-category-filter"
+                      className="text-[13px] leading-[18px] font-semibold text-[#5C6B68] dark:text-slate-400 whitespace-nowrap"
+                    >
+                      বিভাগ
+                    </label>
+                    <select
+                      id="knowledge-category-filter"
+                      value={categoryFilter}
+                      onChange={(e) => setCategoryFilter(e.target.value)}
+                      className="kx-kb-focus h-[44px] sm:h-[36px] px-3 rounded-[10px] border border-[#E7E2D6] dark:border-slate-700 bg-white dark:bg-[#111827] text-[13px] font-semibold text-[#1C2B29] dark:text-slate-100 focus:outline-none focus:border-[#0F766E] focus:ring-[3px] focus:ring-[#0F766E]/15 cursor-pointer"
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c.key} value={c.key}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
 
-        {/* Search no-results compact line */}
-        {isSearching && !loadingKnowledge && !loadingPending && totalMatches === 0 && !bothFailed && (
-          <div className="py-6 text-center text-[14px] leading-[20px] font-medium text-[#5C6B68] dark:text-slate-400">
-            কিছু পাওয়া যায়নি
-          </div>
-        )}
+              {/* Search no-results compact line */}
+              {isSearching && !loadingKnowledge && !loadingPending && totalMatches === 0 && !bothFailed && (
+                <div className="py-6 text-center text-[14px] leading-[20px] font-medium text-[#5C6B68] dark:text-slate-400">
+                  কিছু পাওয়া যায়নি
+                </div>
+              )}
+            </>
+          );
+        })()}
 
         {/* Full load failure card */}
         {bothFailed ? (
@@ -929,7 +950,7 @@ export const ChatBotKnowledgePanel: React.FC<ChatBotKnowledgePanelProps> = ({
               আবার চেষ্টা করুন
             </button>
           </div>
-        ) : (
+        ) : !loadingKnowledge && !loadingPending && !knowledgeError && !pendingError && totalCount === 0 && !isSearching ? null : (
           <div className="space-y-3">
             {/* [D] GROUP 1: অটো স্টোর জ্ঞান */}
             {showAutoGroup && (

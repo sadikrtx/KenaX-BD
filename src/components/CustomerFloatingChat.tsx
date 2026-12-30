@@ -86,6 +86,7 @@ import {
   isPseudoStaffCustomerId,
   normalizePhoneKey,
 } from '../utils/customerPhoneIdentity';
+import { resolveDisplayStaffName } from '../lib/chatBotDisplayLabels';
 
 interface CustomerFloatingChatProps {
   currentCustomer: CustomerRecord | null;
@@ -661,19 +662,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           ? 'customer'
           : 'bot';
       const rawTs = String(m.rawTimestamp || m.timestamp || getCalibratedNowIso());
+      const cleanStaffName = isStaff ? resolveDisplayStaffName(m.staffName, m.sourceBotLabel) : undefined;
       return {
         id: m.id,
         sender,
         text: String(m.text || ''),
         sourceBot: isMerchantHuman ? 'xadik_human' : isStaff ? 'human' : m.sourceBot,
-        sourceBotLabel: isMerchantHuman
-          ? 'মানুষ · XADIK'
-          : isStaff
-            ? m.staffName
-              ? `Human · ${m.staffName}`
-              : 'Human'
-            : m.sourceBotLabel,
-        staffName: m.staffName,
+        sourceBotLabel: isStaff ? undefined : m.sourceBotLabel,
+        staffName: cleanStaffName,
         rawTimestamp: rawTs,
         seq: typeof m.seq === 'number' ? m.seq : undefined,
         timestamp: formatDhakaTime(rawTs),
@@ -742,7 +738,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               : existing.timestamp;
             const nextSourceLabel =
               incoming.sourceBot === 'xadik_human'
-                ? 'মানুষ · XADIK'
+                ? undefined
                 : incoming.sourceBotLabel || existing.sourceBotLabel;
             const nextSeq = existing.seq ?? incoming.seq;
             if (
@@ -830,8 +826,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 sender: 'staff',
                 eventType: ev.eventType,
                 sourceBot: 'xadik_human',
-                sourceBotLabel: 'মানুষ · XADIK',
-                staffName: ev.staffName || 'XADIK',
+                sourceBotLabel: undefined,
+                staffName: resolveDisplayStaffName(ev.staffName, undefined),
                 text: ev.text,
                 timestamp: ev.timestamp || getCalibratedNowIso(),
               })),
@@ -3503,9 +3499,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     {msg.sender === 'support' && (
                       <span
                         data-no-translate="true"
-                        className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 mb-1 px-1"
+                        className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-1 px-1"
                       >
-                        {(msg as any).staffName || String(msg.sourceBotLabel || '').replace(/^(Human|মানুষ)\s*·\s*/,'').replace(/^(Human|মানুষ)$/,'সাপোর্ট টিম')}
+                        {resolveDisplayStaffName((msg as any).staffName, msg.sourceBotLabel)}
                       </span>
                     )}
                     <div
@@ -4081,14 +4077,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       )}
                     </div>
                     <div className={`flex items-center gap-1.5 mt-0.5 px-1 ${msg.sender === 'customer' ? 'justify-end' : 'justify-start'}`}>
-                      {msg.sender === 'support' && (
-                        <span
-                          data-testid={`widget-msg-source-${msg.id}`}
-                          className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700"
-                        >
-                          {(msg as any).staffName || String(msg.sourceBotLabel || '').replace(/^(Human|মানুষ)\s*·\s*/,'').replace(/^(Human|মানুষ)$/,'সাপোর্ট টিম')}
-                        </span>
-                      )}
                       <span className="text-[9px] text-slate-400">{msg.timestamp}</span>
                     </div>
                   </div>

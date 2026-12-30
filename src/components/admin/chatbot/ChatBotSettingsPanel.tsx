@@ -605,7 +605,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
       return;
     }
     if (spec.isWidget && !engine.isConnected) {
-      setActivateError('আগে Integrations থেকে XADIK AI সংযুক্ত করুন।');
+      setActivateError('আগে ইন্টিগ্রেশন থেকে XADIK AI সংযুক্ত করুন।');
       return;
     }
     if (onActivateEngine) {
@@ -715,7 +715,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 onClick={onNavigateToIntegration}
                 className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 rounded"
               >
-                Integrations
+                ইন্টিগ্রেশন
               </button>
             )}
           </div>
@@ -757,13 +757,13 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
               } else if (spec.isOff) {
                 statusText = 'বন্ধ মোড';
               } else if (spec.isWidget) {
-                statusText = engine.isConnected ? 'কী সেভ করা' : 'কী নেই';
+                statusText = engine.isConnected ? 'সংযুক্ত' : 'সংযুক্ত নয়';
               } else if (engine.hasKey) {
                 statusText = 'কী সেভ করা';
               } else if (spec.isBuiltIn) {
                 statusText = 'কী সেভ করা';
               } else {
-                statusText = 'কী নেই';
+                statusText = 'সংযুক্ত নয়';
               }
 
               // Clean hairline divider classes for 1-col mobile & 2-col desktop
@@ -1241,7 +1241,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                             <span>
                               {selectedEngine.isConnected
                                 ? selectedEngine.botOnline
-                                  ? 'সংযুক্ত · Bot Online'
+                                  ? 'সংযুক্ত · অনলাইন'
                                   : 'সংযুক্ত'
                                 : 'সংযুক্ত নয়'}
                             </span>
@@ -1263,7 +1263,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                                 onClick={onNavigateToIntegration}
                                 className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
                               >
-                                Integrations-এ ম্যানেজ করুন
+                                ইন্টিগ্রেশনে ম্যানেজ করুন
                               </button>
                             )}
                           </div>

@@ -152,14 +152,19 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [search, setSearch] = useState('');
 
-  // Accordion: ALL closed by default, strictly one open at a time
-  const [openSection, setOpenSection] = useState<AccordionSectionKey | null>(null);
+  // Accordion: ALL closed by default, independent multi-open so both sections can stay open together
+  const [openSections, setOpenSections] = useState<Record<AccordionSectionKey, boolean>>({
+    customer: false,
+    shop: false,
+  });
   // In-place row expansion — independent multi-open so owner can compare two customers side by side
   const [expandedPhones, setExpandedPhones] = useState<Record<string, boolean>>({});
   const [revealedPhones, setRevealedPhones] = useState<Record<string, boolean>>({});
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
   const [openMenuPhone, setOpenMenuPhone] = useState<string | null>(null);
+  const [openShopMenuLabel, setOpenShopMenuLabel] = useState<string | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const shopMenuContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Edit modal state (notes field — exact editable field supported today)
   const [editingCustomer, setEditingCustomer] = useState<ChatBotCustomerMemory | null>(null);
@@ -295,14 +300,25 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
 
   // Close per-row ⋯ action menu on outside click or Escape
   useEffect(() => {
-    if (!openMenuPhone) return;
+    if (!openMenuPhone && !openShopMenuLabel) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (openMenuPhone && menuContainerRef.current && !menuContainerRef.current.contains(target)) {
         setOpenMenuPhone(null);
+      }
+      if (
+        openShopMenuLabel &&
+        shopMenuContainerRef.current &&
+        !shopMenuContainerRef.current.contains(target)
+      ) {
+        setOpenShopMenuLabel(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenuPhone(null);
+      if (e.key === 'Escape') {
+        setOpenMenuPhone(null);
+        setOpenShopMenuLabel(null);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -310,17 +326,17 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
       document.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [openMenuPhone]);
+  }, [openMenuPhone, openShopMenuLabel]);
 
   const toggleSection = (key: AccordionSectionKey) => {
-    setOpenSection((prev) => {
-      const next = prev === key ? null : key;
-      if (next && typeof window !== 'undefined' && window.innerWidth < 768) {
+    setOpenSections((prev) => {
+      const willOpen = !prev[key];
+      if (willOpen && typeof window !== 'undefined' && window.innerWidth < 768) {
         window.setTimeout(() => {
-          sectionRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          sectionRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }, 140);
       }
-      return next;
+      return { ...prev, [key]: willOpen };
     });
   };
 
@@ -562,8 +578,6 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
             : 'সক্রিয়'
         : 'সক্রিয়';
 
-  const sourceText = xadikActive ? 'উৎস: XADIK' : 'উৎস: KenaX';
-
   const cardCls =
     'rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-visible';
 
@@ -614,6 +628,24 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 <span>{formatDateBn(cust.lastOrderDate || cust.lastSeenAt)}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono text-[12.5px]">{maskPhoneForList(cust.phone)}</span>
+                {(() => {
+                  const rawSrc = String(cust.lastSourceBot || cust.sourceBotLabel || '').toLowerCase();
+                  const syncVal = String(cust.syncStatus || '').toLowerCase();
+                  const rowSourceLabel =
+                    syncVal === 'local' || syncVal === 'local_only' || syncVal === 'unsynced' || syncVal === 'pending'
+                      ? 'শুধু KenaX-এ'
+                      : rawSrc.includes('xadik') || syncVal === 'synced'
+                        ? 'XADIK'
+                        : 'KenaX';
+                  return (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[11.5px] text-[#9CA3AF] dark:text-slate-500">
+                        {rowSourceLabel}
+                      </span>
+                    </>
+                  );
+                })()}
               </div>
             </button>
 
@@ -855,13 +887,6 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 {statusWord}
               </span>
             </div>
-
-            <span
-              data-testid="memory-source-label"
-              className="text-[13px] font-normal text-[#6B7280] dark:text-slate-400 leading-[1.4] whitespace-nowrap shrink-0"
-            >
-              {sourceText}
-            </span>
           </header>
 
           {/* Honest fallback line when XADIK is offline / stale */}
@@ -1018,7 +1043,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
               <button
                 id="memory-section-customer-btn"
                 type="button"
-                aria-expanded={openSection === 'customer'}
+                aria-expanded={openSections.customer}
                 aria-controls="memory-section-customer-panel"
                 onClick={() => toggleSection('customer')}
                 className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left bg-white dark:bg-[#111827] hover:bg-[#FAF8F4] dark:hover:bg-slate-800/50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
@@ -1033,14 +1058,14 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                   <ChevronDown
                     aria-hidden="true"
                     className={`w-4 h-4 text-[#6B7280] dark:text-slate-400 transition-transform duration-200 motion-reduce:transition-none ${
-                      openSection === 'customer' ? 'rotate-180' : ''
+                      openSections.customer ? 'rotate-180' : ''
                     }`}
                   />
                 </span>
               </button>
 
               <CollapsiblePanel
-                open={openSection === 'customer'}
+                open={openSections.customer}
                 panelId="memory-section-customer-panel"
                 labelledBy="memory-section-customer-btn"
               >
@@ -1082,7 +1107,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
               <button
                 id="memory-section-shop-btn"
                 type="button"
-                aria-expanded={openSection === 'shop'}
+                aria-expanded={openSections.shop}
                 aria-controls="memory-section-shop-panel"
                 onClick={() => toggleSection('shop')}
                 className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left bg-white dark:bg-[#111827] hover:bg-[#FAF8F4] dark:hover:bg-slate-800/50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
@@ -1097,45 +1122,78 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                   <ChevronDown
                     aria-hidden="true"
                     className={`w-4 h-4 text-[#6B7280] dark:text-slate-400 transition-transform duration-200 motion-reduce:transition-none ${
-                      openSection === 'shop' ? 'rotate-180' : ''
+                      openSections.shop ? 'rotate-180' : ''
                     }`}
                   />
                 </span>
               </button>
 
               <CollapsiblePanel
-                open={openSection === 'shop'}
+                open={openSections.shop}
                 panelId="memory-section-shop-panel"
                 labelledBy="memory-section-shop-btn"
               >
-                <div className="border-t border-[#E7E2D9] dark:border-slate-800 divide-y divide-[#ECE7DD] dark:divide-slate-800">
+                <div className="border-t border-[#E7E2D9] dark:border-slate-800">
                   <dl className="divide-y divide-[#ECE7DD] dark:divide-slate-800">
                     {shopInfoRows.map((row) => (
                       <div
                         key={row.label}
-                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4"
+                        className="px-4 py-3 flex items-center justify-between gap-3"
                       >
-                        <dt className="text-[14px] text-[#6B7280] dark:text-slate-400 leading-[1.5]">
-                          {row.label}
-                        </dt>
-                        <dd className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] tabular-nums sm:text-right">
-                          {row.value}
-                        </dd>
+                        <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4">
+                          <dt className="text-[14px] text-[#6B7280] dark:text-slate-400 leading-[1.5]">
+                            {row.label}
+                          </dt>
+                          <dd className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] tabular-nums sm:text-right">
+                            {row.value}
+                          </dd>
+                        </div>
+
+                        {onNavigateToStoreSettings && (
+                          <div
+                            ref={openShopMenuLabel === row.label ? shopMenuContainerRef : undefined}
+                            className="relative shrink-0 -mr-1.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenShopMenuLabel((cur) => (cur === row.label ? null : row.label));
+                              }}
+                              aria-label="অপশন"
+                              aria-haspopup="menu"
+                              aria-expanded={openShopMenuLabel === row.label}
+                              title="অপশন"
+                              className="w-9 h-9 rounded-[10px] flex items-center justify-center text-[#6B7280] dark:text-slate-400 hover:bg-[#F3F0EA] dark:hover:bg-slate-800 hover:text-[#1F2937] dark:hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+                            >
+                              <MoreHorizontal className="w-[18px] h-[18px]" />
+                            </button>
+
+                            {openShopMenuLabel === row.label && (
+                              <div
+                                role="menu"
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-0 top-[40px] z-30 w-[160px] rounded-[10px] border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-[#111827] shadow-[0_8px_24px_rgba(15,23,42,0.12)] py-1"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenShopMenuLabel(null);
+                                    onNavigateToStoreSettings();
+                                  }}
+                                  className="w-full min-h-[40px] px-3.5 text-left text-[13.5px] font-medium text-[#1F2937] dark:text-slate-100 hover:bg-[#F9FAFB] dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                                >
+                                  <Pencil className="w-4 h-4 text-[#6B7280] shrink-0" />
+                                  <span>তথ্য বদলান</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </dl>
-
-                  {onNavigateToStoreSettings && (
-                    <div className="px-4 py-3 flex items-center justify-end">
-                      <button
-                        type="button"
-                        onClick={onNavigateToStoreSettings}
-                        className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 rounded"
-                      >
-                        সেটিংসে পরিবর্তন করুন
-                      </button>
-                    </div>
-                  )}
                 </div>
               </CollapsiblePanel>
             </section>

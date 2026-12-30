@@ -80,6 +80,11 @@ import {
   readXadikHandshakeSnapshot,
   resolveXadikDisplayBotName,
 } from '../../../lib/aiStatusSnapshot';
+import {
+  isSameStaffName,
+  resolveAdminInboxBotLabel,
+  resolveDisplayStaffName,
+} from '../../../lib/chatBotDisplayLabels';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -168,12 +173,34 @@ function renderRichMessageText(text: string): React.ReactNode {
   });
 }
 
-function getPreviewLine(conv: ChatBotConversation): { prefix: string; text: string } {
+function getPreviewLine(
+  conv: ChatBotConversation,
+  currentStaffName?: string
+): { prefix: string; text: string } {
   const last: ChatBotMessage | undefined = conv.messages?.[conv.messages.length - 1];
   if (!last) return { prefix: '', text: 'কোনো মেসেজ নেই' };
-  const cleanText = (last.text || (last.imageUrl ? 'ছবি পাঠিয়েছেন' : '')).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
-  if (last.sender === 'bot') return { prefix: 'AI: ', text: cleanText };
-  if (last.sender === 'staff') return { prefix: 'স্টাফ: ', text: cleanText };
+  const cleanText = (last.text || (last.imageUrl ? 'ছবি পাঠিয়েছেন' : ''))
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (last.sender === 'bot') return { prefix: '', text: cleanText };
+  const anyLast = last as ChatBotMessage & { eventType?: string };
+  const isStaffMsg =
+    last.sender === 'staff' ||
+    anyLast.eventType === 'human_reply' ||
+    anyLast.eventType === 'merchant_reply' ||
+    last.sourceBot === 'xadik_human';
+  if (isStaffMsg) {
+    const resolvedStaff = resolveDisplayStaffName(last.staffName, last.sourceBotLabel);
+    if (
+      currentStaffName &&
+      resolvedStaff !== 'সাপোর্ট টিম' &&
+      isSameStaffName(resolvedStaff, currentStaffName)
+    ) {
+      return { prefix: 'আপনি: ', text: cleanText };
+    }
+    return { prefix: `${resolvedStaff}: `, text: cleanText };
+  }
   return { prefix: '', text: cleanText };
 }
 
@@ -570,8 +597,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       const remainingFailed = Number(latestOutbox?.failedCount || 0) + clientFailed;
 
       if (disconnected) {
-        setSyncErrorOverride('XADIK সংযোগ বিচ্ছিন্ন (disconnected)');
-        showToast('err', 'XADIK সংযোগ বিচ্ছিন্ন (disconnected)। আগে Integrations Hub থেকে পুনরায় Connect করুন।');
+        setSyncErrorOverride('XADIK সংযোগ বিচ্ছিন্ন');
+        showToast('err', 'XADIK সংযোগ বিচ্ছিন্ন। আগে ইন্টিগ্রেশন থেকে পুনরায় সংযুক্ত করুন।');
       } else if (remainingPending === 0 && (totalConfirmed > 0 || remainingFailed === 0)) {
         setSyncErrorOverride('');
         const confirmedIso = maxIsoTimestamp(
@@ -889,14 +916,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   };
 
   const filterTabs: Array<{ key: InboxFilterKey; label: string; count: number }> = [
-    { key: 'all', label: 'All', count: filterCounts.all },
-    { key: 'unread', label: 'Unread', count: filterCounts.unread },
+    { key: 'all', label: 'সব', count: filterCounts.all },
+    { key: 'unread', label: 'অপঠিত', count: filterCounts.unread },
+    { key: 'ai_active', label: 'বট উত্তর দিয়েছে', count: filterCounts.ai_active },
     {
       key: 'human',
-      label: 'Human',
+      label: 'স্টাফ উত্তর দিয়েছে',
       count: filterCounts.human_needed + filterCounts.human_takeover,
     },
-    { key: 'ai_active', label: 'AI Active', count: filterCounts.ai_active },
   ];
 
   const isCustomerBlocked = Boolean(activeConv?.customerBlocked || activeConv?.isBlockedIp);
@@ -925,90 +952,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         </div>
       )}
 
-      {isXadikActiveEngine && (() => {
-        const mergedPending =
-          (serverOutbox?.pendingCount || 0) + syncStatus.pendingCount + syncStatus.retryingCount;
-        const mergedFailed = Math.max(serverOutbox?.failedCount || 0, syncStatus.failedCount);
-        const lastConfirmed = maxIsoTimestamp(
-          serverOutbox?.lastConfirmedAt,
-          serverOutbox?.lastSyncedAt,
-          syncStatus.lastSuccessPushAt,
-          readPersistedLastConfirmedAt(xadikSnap?.widgetId || 'default')
-        );
-        const rawErr =
-          syncErrorOverride !== null
-            ? syncErrorOverride
-            : serverOutbox?.lastFailure ||
-              serverOutbox?.lastError ||
-              syncStatus.lastError ||
-              null;
-        const isAllClear = mergedPending === 0 && mergedFailed === 0 && Boolean(lastConfirmed);
-        const lastErr = syncBusy || isAllClear ? null : rawErr || null;
-        const isDisconnected = serverOutbox?.remoteStatus === 'disconnected';
-        const btnLabel = syncBusy
-          ? syncProgress
-            ? `সিঙ্ক হচ্ছে… (${toBanglaDigits(syncProgress.synced)} সম্পন্ন${
-                syncProgress.remaining > 0 ? `, ${toBanglaDigits(syncProgress.remaining)} বাকি` : ''
-              })`
-            : 'সিঙ্ক হচ্ছে…'
-          : 'এখনই সিঙ্ক করুন';
-        return (
-          <div
-            data-testid="xadik-sync-status-bar"
-            data-no-translate="true"
-            className="relative z-20 shrink-0 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
-          >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#475569] dark:text-slate-300">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A] dark:text-white">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    isDisconnected || (!syncBusy && mergedFailed > 0)
-                      ? 'bg-rose-500'
-                      : syncBusy || mergedPending > 0
-                        ? 'bg-amber-500'
-                        : lastConfirmed
-                          ? 'bg-emerald-500'
-                          : 'bg-slate-400'
-                  }`}
-                />
-                <span>XADIK সিঙ্ক</span>
-              </span>
-              {isDisconnected && (
-                <span className="text-rose-600 font-semibold">সংযোগ বিচ্ছিন্ন</span>
-              )}
-              <span className="tabular-nums">
-                শেষ নিশ্চিত:{' '}
-                <strong className="text-[#0F172A] dark:text-slate-100 font-semibold">
-                  {lastConfirmed ? formatShortTime(lastConfirmed) : 'এখনো নিশ্চিত নয়'}
-                </strong>
-              </span>
-              <span className="tabular-nums">
-                পেন্ডিং: <strong className="text-[#0F172A] dark:text-slate-100 font-semibold">{toBanglaDigits(mergedPending)}</strong>
-              </span>
-              <span className={`tabular-nums ${mergedFailed > 0 ? 'text-rose-600 font-semibold' : ''}`}>
-                ব্যর্থ: <strong>{toBanglaDigits(mergedFailed)}</strong>
-              </span>
-              <span
-                className={`truncate max-w-[260px] ${
-                  lastErr ? 'text-rose-600 font-mono text-[10.5px]' : 'text-slate-400'
-                }`}
-                title={lastErr || 'কোনো ত্রুটি নেই'}
-              >
-                ত্রুটি: {lastErr || 'নেই'}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={syncBusy}
-              onClick={() => void handleRetryXadikSync()}
-              className="h-7 px-2.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:border-[#0F766E] text-[11px] font-semibold text-[#0F766E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-            >
-              <RefreshCw className={`w-3 h-3 ${syncBusy ? 'animate-spin' : ''}`} />
-              <span>{btnLabel}</span>
-            </button>
-          </div>
-        );
-      })()}
+      {/* Sync runs silently in background; visible sync bar removed for clean inbox */}
 
       {/* Two-Pane Full-Height Inbox (no third pane!) */}
       <div className="flex gap-4 h-[calc(100dvh-225px)] min-h-[480px] max-h-[800px]">
@@ -1031,13 +975,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
               <div className="min-w-0">
                 <h2 data-no-translate="true" className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight truncate">
-                  ইনবক্স · {xadikDisplayBotName}
+                  ইনবক্স
                 </h2>
                 <p data-no-translate="true" className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums truncate">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                  <span>
-                    {toBanglaDigits(filterCounts.all)}টি কথোপকথন · সক্রিয় বট: {xadikDisplayBotName}
-                  </span>
+                  <span>{toBanglaDigits(filterCounts.all)}টি কথোপকথন</span>
                 </p>
               </div>
             </div>
@@ -1093,7 +1034,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60'
                     }`}
                   >
-                    {tab.label} ({tab.count})
+                    {tab.label} ({toBanglaDigits(tab.count)})
                   </button>
                 );
               })}
@@ -1124,7 +1065,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 const isHumanReq =
                   Boolean(conv.humanRequested || conv.outcome === 'agent_handoff') &&
                   !conv.humanTakeover;
-                const preview = getPreviewLine(conv);
+                const preview = getPreviewLine(conv, currentStaffName);
                 const displayName = (conv.customerName && conv.customerName !== 'স্টোরফ্রন্ট ক্রেতা') ? conv.customerName : (conv.customerPhone && conv.customerPhone !== 'ভিজিটর' ? conv.customerPhone : `ভিজিটর #${String(conv.id).slice(-4).toUpperCase()}`);
 
                 return (
@@ -1186,46 +1127,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         <span>{preview.text}</span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                        {isHumanReq ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-                            মানব সহায়তা চাওয়া হয়েছে
-                          </span>
-                        ) : conv.humanTakeover ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
-                            মানব সক্রিয়
-                          </span>
-                        ) : (
-                          <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-[#F1F5F9] dark:bg-slate-800 text-[#334155] dark:text-slate-300 border border-[#E5EAF1] dark:border-slate-700"
-                            title={
-                              conv.mergedSources && conv.mergedSources.length > 1
-                                ? conv.mergedSources.join(', ')
-                                : undefined
-                            }
-                          >
-                            <IntegrationLogo
-                              id={getEngineMeta(conv.sourceBot || conv.botId || 'kenax').logoId}
-                              name={conv.botName || 'AI'}
-                              size={12}
-                            />
-                            <span>
-                              {getSourceBotBadgeLabel(conv.sourceBot || conv.botId, conv.sourceBotLabel)}
-                            </span>
-                            {conv.mergedSources && conv.mergedSources.length > 1 && (
-                              <span className="text-[10px] font-semibold text-[#64748B] dark:text-slate-400">
-                                +{conv.mergedSources.length - 1}
-                              </span>
-                            )}
-                          </span>
-                        )}
-
-                        {(conv.customerBlocked || conv.isBlockedIp) && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                            ব্লকড
-                          </span>
-                        )}
-                      </div>
+                      {(conv.customerBlocked || conv.isBlockedIp) && (
+                        <div className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                          ব্লকড
+                        </div>
+                      )}
                     </div>
                   </button>
                 );
@@ -1308,19 +1214,23 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           )}
                         </button>
                       )}
-                      <span data-no-translate="true" className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 font-sans text-[10.5px] font-medium text-[#334155] dark:text-slate-300">
-                        {xadikLogoUrl ? (
-                          <img src={xadikLogoUrl} alt={xadikDisplayBotName} className="w-3 h-3 rounded-xs object-cover" />
-                        ) : (
-                          <IntegrationLogo id={activeEngineMeta.logoId} name={xadikDisplayBotName} size={12} />
-                        )}
-                        <span>সক্রিয়: {xadikDisplayBotName}</span>
-                      </span>
-                      <span data-no-translate="true" className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 font-sans text-[10.5px] font-medium text-[#64748B] dark:text-slate-400">
-                        উৎস:{' '}
-                        {isXadikActiveEngine && (activeConv.sourceBot === 'xadik_ai' || activeConv.botId === 'xadik_ai')
-                          ? xadikDisplayBotName
-                          : getSourceBotBadgeLabel(activeConv.sourceBot || activeConv.botId, activeConv.sourceBotLabel)}
+                      <span
+                        data-no-translate="true"
+                        className="inline-flex items-center gap-1 font-sans text-[11px] text-[#64748B] dark:text-slate-400"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            activeEngineMeta.isOff ? 'bg-slate-400' : 'bg-[#0F766E]'
+                          }`}
+                        />
+                        <span>
+                          {activeEngineMeta.isOff
+                            ? 'বন্ধ'
+                            : isXadikActiveEngine
+                              ? 'XADIK'
+                              : activeEngineMeta.shortLabel}
+                        </span>
                       </span>
                     </div>
                   </div>
@@ -1551,13 +1461,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       : 'human'
                     : msg.sourceBot || activeConv.sourceBot || activeConv.botId || 'kenax';
                   const msgMeta = getEngineMeta(isXadikMerchantHuman ? 'xadik_ai' : msgSourceKey);
-                  const msgLabel = isXadikMerchantHuman
-                    ? 'মানুষ · XADIK'
-                    : isStaff
-                      ? `Human${msg.staffName ? ` · ${msg.staffName}` : ''}`
-                      : isXadikActiveEngine && msgMeta.key === 'xadik_ai'
-                        ? xadikDisplayBotName
-                        : getSourceBotBadgeLabel(msgSourceKey, msg.sourceBotLabel || activeConv.sourceBotLabel);
+                  const msgLabel = isStaff
+                    ? resolveDisplayStaffName(msg.staffName, msg.sourceBotLabel)
+                    : resolveAdminInboxBotLabel(
+                        msg.sourceBot === 'xadik_ai' || msgMeta.key === 'xadik_ai'
+                          ? ''
+                          : activeConv.botName || msg.sourceBotLabel
+                      );
                   return (
                     <div
                       key={msg.id}
@@ -1568,19 +1478,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           <User className="w-3 h-3" />
                         ) : isStaff ? (
                           <UserCheck className="w-3 h-3 text-sky-600" />
-                        ) : (
-                          <IntegrationLogo id={msgMeta.logoId} name={msgMeta.label} size={13} />
-                        )}
+                        ) : null}
                         <span>
                           {isCustomer
-                            ? activeConv.customerName || 'কাস্টমার'
+                            ? activeConv.customerName || 'ক্রেতা'
                             : msgLabel}
                         </span>
-                        {!isCustomer && !isStaff && msg.answerSourceLabel && (
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
-                            {msg.answerSourceLabel}
-                          </span>
-                        )}
                       </div>
 
                       <div
