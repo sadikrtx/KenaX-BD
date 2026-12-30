@@ -4,8 +4,6 @@ import type { Order } from '../../../types/index.ts';
 import type { AdminTab } from '../AdminSidebar.tsx';
 import {
   deduplicateOrdersById,
-  getOrderSubtotalAmount,
-  isCancelledOrSpamOrder,
   isNonRevenueOrder,
 } from '../../../utils/salesAnalytics.ts';
 import {
@@ -66,7 +64,7 @@ export const AdminAdsChannelOverviewCard: React.FC<AdminAdsChannelOverviewCardPr
   isBn,
   onSelectTab,
 }) => {
-  const [period, setPeriod] = useState<ChannelPeriod>('7d');
+  const [period, setPeriod] = useState<ChannelPeriod>('all');
   const [events, setEvents] = useState<AggregatedTrackingEvent[]>(() =>
     getStoredAnalyticsEvents()
   );
@@ -143,12 +141,12 @@ export const AdminAdsChannelOverviewCard: React.FC<AdminAdsChannelOverviewCardPr
 
     const uniqueOrders = deduplicateOrdersById(orders || []);
     for (const order of uniqueOrders) {
-      if (isCancelledOrSpamOrder(order)) continue;
+      if (isNonRevenueOrder(order)) continue;
       const ts = order.createdAt ? new Date(order.createdAt).getTime() : NaN;
       if (period !== 'all' && (!Number.isFinite(ts) || ts < startMs || ts > nowMs)) continue;
 
       const ch = resolveOrderChannel(order);
-      const amt = isNonRevenueOrder(order) ? 0 : getOrderSubtotalAmount(order);
+      const amt = Math.max(0, Number(order.totalAmount ?? (order as { total?: number }).total ?? 0) || 0);
       buckets[ch].orders += 1;
       buckets[ch].revenue += amt;
 

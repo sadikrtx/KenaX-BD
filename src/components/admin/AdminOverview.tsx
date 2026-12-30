@@ -80,6 +80,7 @@ import {
 } from '../../utils/dashboardOverviewHelpers';
 import { useHistoryModal } from '../../utils/navigationHistory';
 import { AdminAdsChannelOverviewCard } from './ads/AdminAdsChannelOverviewCard';
+import { IS_TEST_ENV } from '../../lib/appEnv';
 
 export interface AdminOverviewProps {
   orders: Order[];
@@ -512,10 +513,10 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     });
 
     const sortedProducts = Array.from(productSalesMap.values())
-      .sort((a, b) => b.revenue - a.revenue || b.quantity - a.quantity)
+      .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue)
       .slice(0, 5);
 
-    const maxRev = Math.max(1, ...sortedProducts.map((p) => p.revenue));
+    const maxRev = Math.max(1, ...sortedProducts.map((p) => p.quantity));
 
     const sortedCats: [string, number][] = Array.from(categorySalesCountMap.entries())
       .sort((a, b) => b[1] - a[1])
@@ -526,7 +527,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
 
   // Recent Orders Sorted: Active orders on top (latest first), delivered at the bottom
   const sortedRecentOrders = useMemo(() => {
-    return [...finFilteredOrders].sort((a, b) => {
+    return finFilteredOrders.filter((o) => getCanonicalOrderBucket(o) !== 'spam').sort((a, b) => {
       const aIsDelivered = getCanonicalOrderBucket(a) === 'delivered';
       const bIsDelivered = getCanonicalOrderBucket(b) === 'delivered';
 
@@ -660,6 +661,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     let hold = 0;
     let cancelled = 0;
     let returned = 0;
+    let spam = 0;
+    let failedDelivery = 0;
 
     finFilteredOrders.forEach((o) => {
       const b = getCanonicalOrderBucket(o);
@@ -670,6 +673,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
       else if (b === 'hold') hold += 1;
       else if (b === 'cancelled') cancelled += 1;
       else if (b === 'returned') returned += 1;
+      else if (b === 'spam') spam += 1;
+      else if (b === 'failed_delivery') failedDelivery += 1;
     });
 
     const slices = [
@@ -702,6 +707,16 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
         label: isBn ? 'ফেরত' : 'Returned',
         value: returned,
         color: OVERVIEW_PALETTE.marigoldDark,
+      },
+      {
+        label: isBn ? 'স্প্যাম' : 'Spam',
+        value: spam,
+        color: '#7C3AED',
+      },
+      {
+        label: isBn ? 'ডেলিভারি ব্যর্থ' : 'Failed Delivery',
+        value: failedDelivery,
+        color: '#64748B',
       },
     ];
 
@@ -1960,7 +1975,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                 <span>
                   {isBn
                     ? `${formatDashboardNumber(lowStockProducts.length, true)}টি পণ্যের স্টক কম`
-                    : `${lowStockProducts.length} items low on stock`}
+                    : `${lowStockProducts.length} ${lowStockProducts.length === 1 ? 'item' : 'items'} low on stock`}
                 </span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
@@ -1988,8 +2003,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                   {excludedHeroOrdersCount > 0 && (
                     <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
                       {isBn
-                        ? `− রিটার্ন/বাতিল বাদ: ${formatDashboardNumber(excludedHeroOrdersCount, true)}টি (${formatDashboardTaka(excludedHeroOrdersAmount, true)})`
-                        : `Excl. ${excludedHeroOrdersCount} returned/cancelled (${formatDashboardTaka(excludedHeroOrdersAmount, false)})`}
+                        ? `− বাদ (স্প্যাম/বাতিল/ফেরত): ${formatDashboardNumber(excludedHeroOrdersCount, true)}টি (${formatDashboardTaka(excludedHeroOrdersAmount, true)})`
+                        : `Excl. ${excludedHeroOrdersCount} spam/cancelled/returned excluded (${formatDashboardTaka(excludedHeroOrdersAmount, false)})`}
                     </p>
                   )}
                 </div>
@@ -2065,8 +2080,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                   <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
                     {excludedHeroOrdersCount > 0
                       ? isBn
-                        ? `মোট ${formatDashboardNumber(finFilteredOrders.length, true)}টি · রিটার্ন/বাতিল ${formatDashboardNumber(excludedHeroOrdersCount, true)}টি`
-                        : `Total ${finFilteredOrders.length} · ${excludedHeroOrdersCount} returned/cancelled`
+                        ? `মোট ${formatDashboardNumber(finFilteredOrders.length, true)}টি · বাদ (স্প্যাম/বাতিল/ফেরত) ${formatDashboardNumber(excludedHeroOrdersCount, true)}টি`
+                        : `Total ${finFilteredOrders.length} · ${excludedHeroOrdersCount} spam/cancelled/returned excluded`
                       : isBn
                         ? `মোট অর্ডার: ${formatDashboardNumber(finFilteredOrders.length, true)}টি`
                         : `Total orders: ${finFilteredOrders.length}`}
@@ -2672,7 +2687,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
       {/* Compact Cross-Channel Ads Overview (Summary only — details stay inside each platform tab) */}
       {(perms.canViewOrders || perms.canViewFinancials) && (
         <AdminAdsChannelOverviewCard
-          orders={uniqueOrders}
+          orders={finFilteredOrders}
           isBn={isBn}
           onSelectTab={onSelectTab}
         />
@@ -2682,7 +2697,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
           7. RECENT ORDERS & TOP 5 SELLING PRODUCTS (D4 with Revenue Progress Bars + Permission-gated D6)
          ===================================================================== */}
       {(perms.canViewOrders || perms.canViewProducts) && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
           {/* Recent Orders (2 cols) */}
           {perms.canViewOrders && (
             <div
@@ -2715,7 +2730,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                   {/* Mobile Stacked Cards (< md) */}
                   <div className="md:hidden divide-y divide-[#F1E8D3] dark:divide-slate-800 mt-2">
                     {sortedRecentOrders.slice(0, 6).map((order) => {
-                      const isTest = isRealTestOrder(order);
+                      const isTest = IS_TEST_ENV || isRealTestOrder(order);
                       const itemCount =
                         order?.items?.reduce((sum, it) => sum + (it.quantity || 1), 0) || 0;
                       const bucket = getCanonicalOrderBucket(order);
@@ -2744,7 +2759,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                               </p>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                                 {order.customerMobile} · {formatDashboardNumber(itemCount, isBn)}{' '}
-                                {isBn ? 'টি আইটেম' : 'items'}
+                                {isBn ? 'টি আইটেম' : itemCount === 1 ? 'item' : 'items'}
                               </p>
                             </div>
                             <span
@@ -2804,7 +2819,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                       </thead>
                       <tbody className="divide-y divide-[#F1E8D3] dark:divide-slate-800">
                         {sortedRecentOrders.slice(0, 6).map((order) => {
-                          const isTest = isRealTestOrder(order);
+                          const isTest = IS_TEST_ENV || isRealTestOrder(order);
                           const bucket = getCanonicalOrderBucket(order);
                           const itemCount =
                             order?.items?.reduce((sum, item) => sum + (item.quantity || 1), 0) || 0;
@@ -2835,7 +2850,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                                 </p>
                               </td>
                               <td className="py-3 px-2 text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                                {formatDashboardNumber(itemCount, isBn)} {isBn ? 'টি' : 'items'}
+                                {formatDashboardNumber(itemCount, isBn)} {isBn ? 'টি' : itemCount === 1 ? 'item' : 'items'}
                               </td>
                               <td className="py-3 px-2 font-bold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
                                 {formatDashboardTaka(order.totalAmount, isBn)}
@@ -2921,7 +2936,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                     topProductsDisplay.map((item, idx) => {
                       const pctWidth = Math.max(
                         8,
-                        Math.round((item.revenue / maxTopProductRevenue) * 100)
+                        Math.round((item.quantity / maxTopProductRevenue) * 100)
                       );
                       return (
                         <div
@@ -2988,7 +3003,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
                     <span className="text-xs font-bold text-slate-900 dark:text-amber-100 truncate">
                       {isBn
                         ? `${formatDashboardNumber(lowStockProducts.length, true)}টি পণ্যের স্টক কম`
-                        : `${lowStockProducts.length} items low on stock`}
+                        : `${lowStockProducts.length} ${lowStockProducts.length === 1 ? 'item' : 'items'} low on stock`}
                     </span>
                   </div>
                   <button
