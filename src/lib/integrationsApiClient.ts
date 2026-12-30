@@ -1296,6 +1296,17 @@ export interface PayVerifyCheckoutSessionResponse {
   sender?: string | null;
 }
 
+export function cleanPayVerifyPaymentUrl(raw?: string, sessionId?: string): string | undefined {
+  const fallback = sessionId ? `https://pay-verify-bd.web.app/pay/${encodeURIComponent(sessionId)}` : undefined;
+  if (!raw) return fallback;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password) return fallback;
+    url.searchParams.delete('worker');
+    return url.toString();
+  } catch { return fallback; }
+}
+
 export async function createPayVerifyCheckoutSession(payload: {
   method: PayVerifyMethodKey;
   methodName?: string;
@@ -1319,7 +1330,7 @@ export async function createPayVerifyCheckoutSession(payload: {
   if (!res.ok || !data?.ok) {
     throw new Error(data?.error || 'PayVerify পেমেন্ট সেশন তৈরি করা যায়নি।');
   }
-  return data as PayVerifyCheckoutSessionResponse;
+  return { ...data, paymentUrl: cleanPayVerifyPaymentUrl(data.paymentUrl, data.sessionId) } as PayVerifyCheckoutSessionResponse;
 }
 
 export async function verifyPayVerifyCheckoutPayment(payload: {
@@ -1353,7 +1364,7 @@ export async function fetchPayVerifySessionStatus(sessionId: string): Promise<Pa
   try {
     const res = await fetch(buildBackendApiUrl(`/api/public/payverify/session/${encodeURIComponent(sessionId)}`), { cache: 'no-store' });
     const data = await res.json().catch(() => null);
-    return res.ok && data?.ok ? (data as PayVerifyCheckoutSessionResponse) : null;
+    return res.ok && data?.ok ? ({ ...data, paymentUrl: cleanPayVerifyPaymentUrl(data.paymentUrl, data.sessionId || sessionId) } as PayVerifyCheckoutSessionResponse) : null;
   } catch { return null; }
 }
 
@@ -1368,8 +1379,9 @@ export function clearPayVerifyPendingCheckout(): void {
   try { sessionStorage.removeItem(PAYVERIFY_PENDING_KEY); } catch {}
 }
 export function redirectToHostedPayVerify(session: PayVerifyCheckoutSessionResponse, pending: Record<string, unknown>): boolean {
-  if (session.checkoutMode !== 'hosted' || !session.paymentUrl) return false;
+  const paymentUrl = cleanPayVerifyPaymentUrl(session.paymentUrl, session.sessionId);
+  if (session.checkoutMode !== 'hosted' || !paymentUrl) return false;
   savePayVerifyPendingCheckout({ ...pending, sessionId: session.sessionId, method: session.method, methodName: session.methodName, receivingNumber: session.receivingNumber, amount: session.amount, createdAt: Date.now() });
-  window.location.assign(session.paymentUrl);
+  window.location.assign(paymentUrl);
   return true;
 }

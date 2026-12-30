@@ -1262,7 +1262,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           <div className="grid sm:grid-cols-2 gap-2">
             {([
               { mode: 'onsite' as PayVerifyCheckoutMode, title: t('নিজের সাইটে', 'On this site'), desc: t('Checkout-এর ভিতরেই PayVerify ডায়ালগ আসবে', 'PayVerify dialog inside checkout') },
-              { mode: 'hosted' as PayVerifyCheckoutMode, title: t('PayVerify পেজে', 'PayVerify page'), desc: t('Mobile Banking / Card / Bank / QR সহ PayVerify payment page-এ যাবে', 'Goes to the PayVerify payment page with Mobile Banking / Card / Bank / QR') },
+              { mode: 'hosted' as PayVerifyCheckoutMode, title: t('PayVerify পেজে', 'PayVerify page'), desc: t('PayVerify payment page-এ যাবে — শুধু PayVerify store-এ configured methods দেখাবে', 'Goes to the PayVerify payment page — only methods configured in the PayVerify store will show') },
             ]).map((opt) => {
               const selected = (payverifyState?.checkoutMode || 'onsite') === opt.mode;
               return (
