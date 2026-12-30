@@ -115,7 +115,13 @@ export function resolveEffectivePaymentGateways(
 ): EffectivePaymentGatewayConfig[] {
   const baseList = Array.isArray(manualGateways) ? manualGateways : [];
 
-  if (!payverifyState || !payverifyState.connected) {
+  const pvHasAnyNumber = Boolean(
+    payverifyState?.methods && Object.values(payverifyState.methods).some((n) => String(n || '').trim())
+  );
+  // Connected but PayVerify has not synced any receiving number yet:
+  // keep the manual/default gateways visible instead of blanking checkout.
+  // Once a number syncs (or a PayVerify session returns one), PayVerify wins.
+  if (!payverifyState || !payverifyState.connected || !pvHasAnyNumber) {
     return baseList.map((g) => {
       const idOrName = `${g.id || ''} ${g.name || ''}`.toLowerCase();
       const digits = String(g.accountNumber || '').replace(/\D/g, '');
