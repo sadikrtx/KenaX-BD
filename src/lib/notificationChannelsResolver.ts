@@ -114,6 +114,38 @@ function writeLocalSnapshot(next: IntegrationsPublicSnapshotDoc): void {
   } catch {}
 }
 
+
+// Anti auto-disconnect: a transient summary/hub read that merely fails to
+// re-confirm must never downgrade a known-connected integration. Only an
+// explicit disconnected flag/status (owner/merchant disconnect) downgrades.
+function isExplicitDisconnect(item: any): boolean {
+  return Boolean(item?.disconnected) || String(item?.status || '').toLowerCase() === 'disconnected';
+}
+function stickyConnectedMerge(prev: IntegrationPublicState | undefined, next: IntegrationPublicState): IntegrationPublicState {
+  if (!prev || prev.disconnected || prev.status !== 'connected') return next;
+  if (isExplicitDisconnect(next)) return next;
+  if (next.status === 'connected') return next;
+  const secretMeta: Record<string, any> = { ...(next.secretMeta || {}) };
+  for (const [k, v] of Object.entries(prev.secretMeta || {})) {
+    if ((v as any)?.configured && !secretMeta[k]?.configured) secretMeta[k] = v;
+  }
+  return {
+    ...next,
+    status: 'connected',
+    disconnected: false,
+    lastTestOk: prev.lastTestOk ?? next.lastTestOk,
+    lastTestedAt: next.lastTestedAt || prev.lastTestedAt,
+    lastTestMessageBn: prev.lastTestMessageBn || next.lastTestMessageBn,
+    publicConfig: { ...(prev.publicConfig || {}), ...(next.publicConfig || {}) },
+    secretMeta,
+    extraMetrics: { ...(prev.extraMetrics || {}), ...(next.extraMetrics || {}) },
+  };
+}
+function applyStickyConnected(prevList: IntegrationPublicState[] | undefined, nextList: IntegrationPublicState[]): IntegrationPublicState[] {
+  const prevById = new Map((prevList || []).filter((i) => i?.id).map((i) => [i.id, i]));
+  return nextList.map((n) => stickyConnectedMerge(prevById.get(n.id), n));
+}
+
 export async function readPublicSnapshotFromStore(): Promise<IntegrationsPublicSnapshotDoc | null> {
   const cached = readLocalSnapshot();
   try {
@@ -523,6 +555,7 @@ export async function resolveCanonicalIntegrationsHub(): Promise<IntegrationsHub
     try {
       const res = await fetchIntegrationsHub();
       if (res?.ok && Array.isArray(res.integrations)) {
+        res.integrations = applyStickyConnected(readLocalSnapshot()?.integrations, res.integrations);
         savePublicSnapshotToFirestore({
           integrations: res.integrations,
           gatedTabs: res.gatedTabs,
@@ -548,9 +581,11 @@ export async function resolveCanonicalIntegrationsHub(): Promise<IntegrationsHub
         const mergedStatus: IntegrationConnectionStatus =
           s.status === 'connected'
             ? 'connected'
-            : s.status === 'partial'
-              ? 'partial'
-              : existing?.status || 'not_connected';
+            : existing?.status === 'connected' && !isExplicitDisconnect(s)
+              ? 'connected'
+              : s.status === 'partial'
+                ? 'partial'
+                : existing?.status || 'not_connected';
         if (existing) {
           byId.set(s.id, {
             ...existing,
@@ -560,7 +595,7 @@ export async function resolveCanonicalIntegrationsHub(): Promise<IntegrationsHub
             lastTestOk: s.status === 'connected' ? true : existing.lastTestOk,
             lastTestMessageBn: (typeof raw.lastTestMessageBn === 'string' && raw.lastTestMessageBn) || existing.lastTestMessageBn,
             publicConfig: { ...existing.publicConfig, ...(s.publicConfig || {}) },
-            secretMeta: { ...existing.secretMeta, ...(s.secretMeta || {}) },
+            secretMeta: Object.fromEntries([...Object.entries(s.secretMeta || {}), ...Object.entries(existing.secretMeta || {}).filter(([k, v]: any) => v?.configured && !(s.secretMeta as any)?.[k]?.configured)]),
             extraMetrics: { ...(existing.extraMetrics || {}), ...(s.extraMetrics || {}) },
           });
         }
@@ -570,6 +605,7 @@ export async function resolveCanonicalIntegrationsHub(): Promise<IntegrationsHub
   } catch {
     // Worker summary unavailable — keep Firestore baseline
   }
+  hub.integrations = applyStickyConnected(snapshot?.integrations, hub.integrations);
   return hub;
 }
 

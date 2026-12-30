@@ -390,7 +390,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         cached?.configured &&
           cached.updatedAt &&
           Number.isFinite(Date.parse(cached.updatedAt)) &&
-          Date.now() - Date.parse(cached.updatedAt) < 90 * 1000
+          true /* explicit disconnect clears cache; transient read must not downgrade */
       );
       if (metaStatusRes && metaStatusRes.ok) {
         const ct = String(metaStatusRes.headers.get('content-type') || '').toLowerCase();
@@ -417,8 +417,9 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
               status: cached.status,
               updatedAt: cached.updatedAt,
             });
+          } else if (cached?.configured) {
+            setWorkerMetaStatus({ checked: true, configured: true, last4: cached.last4, status: cached.status, updatedAt: cached.updatedAt });
           } else {
-            setCachedMetaCapiBadge(null);
             setWorkerMetaStatus({ checked: true, configured: false, last4: '', status: 'not_connected' });
           }
         } else {

@@ -198,7 +198,25 @@ export async function fetchIntegrationsHub(): Promise<IntegrationsHubSnapshot> {
 }
 
 export async function fetchIntegrationsSummary(): Promise<IntegrationsSummaryResponse> {
-  return apiRequest<IntegrationsSummaryResponse>('/api/admin/integrations/summary');
+  const res = await apiRequest<IntegrationsSummaryResponse>('/api/admin/integrations/summary');
+  // Anti auto-disconnect: transient summary must not downgrade a known
+  // connected integration; only explicit disconnected flag/status does.
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('kenax_integrations_public_snapshot_v1') : null;
+    const prev = raw ? JSON.parse(raw)?.integrations : null;
+    if (Array.isArray(prev) && Array.isArray((res as any)?.integrations)) {
+      const prevById = new Map(prev.filter((i: any) => i?.id).map((i: any) => [i.id, i]));
+      (res as any).integrations = (res as any).integrations.map((n: any) => {
+        const p0 = prevById.get(n.id);
+        const explicit = Boolean(n.disconnected) || String(n.status || '').toLowerCase() === 'disconnected';
+        if (!p0 || p0.disconnected || p0.status !== 'connected' || explicit || n.status === 'connected') return n;
+        const secretMeta: Record<string, any> = { ...(n.secretMeta || {}) };
+        for (const [k, v] of Object.entries(p0.secretMeta || {})) if ((v as any)?.configured && !secretMeta[k]?.configured) secretMeta[k] = v;
+        return { ...n, status: 'connected', disconnected: false, secretMeta, publicConfig: { ...(p0.publicConfig || {}), ...(n.publicConfig || {}) } };
+      });
+    }
+  } catch {}
+  return res;
 }
 
 export async function fetchGatedTabs(): Promise<GatedTabsSnapshot> {
