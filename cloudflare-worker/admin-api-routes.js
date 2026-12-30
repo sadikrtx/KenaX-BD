@@ -975,7 +975,7 @@ async function pvLoad(env, kvPrefix) {
   let creds = null;
   try { const enc = await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_secret').catch(() => null); if (enc) creds = JSON.parse(await decryptSecret(enc, env.INTEGRATIONS_ENCRYPTION_KEY)); } catch {}
   if (!creds?.workerUrl || !creds?.storeKey) return null;
-  return { meta, workerUrl: creds.workerUrl, storeKey: creds.storeKey };
+  return { meta, workerUrl: creds.workerUrl, storeKey: creds.storeKey, webhookSecret: String(creds.webhookSecret || '') };
 }
 async function pvSaveMeta(env, kvPrefix, meta) { if (env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'payverify_meta', JSON.stringify(meta)); }
 async function pvProbe(workerUrl, storeKey, fetchImpl) {
@@ -1004,9 +1004,13 @@ function pvCheckoutMode(meta) { return meta?.checkoutMode === 'hosted' ? 'hosted
 function pvSafeReturnUrl(raw) { try { const u = new URL(String(raw || '')); if ((u.protocol !== 'https:' && !(u.protocol === 'http:' && u.hostname === 'localhost')) || u.username || u.password) return ''; return u.toString(); } catch { return ''; } }
 function pvCleanPaymentUrl(raw, sessionId) { const fallback = 'https://pay-verify-bd.web.app/pay/' + encodeURIComponent(String(sessionId || '')); try { const u = new URL(String(raw || fallback)); if (u.protocol !== 'https:' || u.username || u.password) return fallback; u.searchParams.delete('worker'); return u.toString(); } catch { return fallback; } }
 function pvSyncPayload(targetEnv, meta, extra = {}) {
-  return { ok: true, connected: Boolean(meta?.configured), stale: Boolean(extra.stale), environment: targetEnv, storeName: meta?.storeName || '', accountUrl: meta?.workerUrl || '', methods: meta?.methods || {}, emptyMethods: meta?.emptyMethods || [], lastSyncedAt: meta?.lastSyncedAt || null, errorMessageBn: extra.errorMessageBn || null, checkoutMode: pvCheckoutMode(meta) };
+  return { ok: true, connected: Boolean(meta?.configured), stale: Boolean(extra.stale), environment: targetEnv, storeName: meta?.storeName || '', accountUrl: meta?.workerUrl || '', methods: meta?.methods || {}, emptyMethods: meta?.emptyMethods || [], lastSyncedAt: meta?.lastSyncedAt || null, errorMessageBn: extra.errorMessageBn || null, checkoutMode: pvCheckoutMode(meta), webhookConfigured: Boolean(meta?.webhookConfigured), webhookUrl: extra.webhookUrl || meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null };
 }
-async function pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force) {
+
+function pvWebhookUrl(request, targetEnv) { try { const u = new URL(request.url); return u.origin + (targetEnv === 'production' ? '/production' : '') + '/api/public/payverify/webhook'; } catch { return ''; } }
+async function pvHmacHex(secret, raw) { const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw)); return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join(''); }
+function pvTimingSafeEqual(a, b) { const x = String(a || ''); const y = String(b || ''); if (x.length !== y.length) return false; let diff = 0; for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i); return diff === 0; }
+async function pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force, request) { const webhookUrl = request ? pvWebhookUrl(request, targetEnv) : '';
   const loaded = await pvLoad(env, kvPrefix);
   if (!loaded) {
     // One source of truth: Integrations summary reads payverify_meta, so if
@@ -1015,18 +1019,18 @@ async function pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force) {
     // failed (KV eventual consistency). Report Connected + stale instead.
     let meta = null;
     try { meta = env?.INTEGRATIONS_KV ? await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_meta', { type: 'json' }).catch(() => null) : null; } catch {}
-    if (meta?.configured) return pvSyncPayload(targetEnv, meta, { stale: true, errorMessageBn: 'PayVerify connected আছে — সর্বশেষ সিঙ্ক করা তথ্য দেখানো হচ্ছে।' });
-    return { ok: true, connected: false, stale: false, environment: targetEnv, storeName: '', accountUrl: '', methods: {}, emptyMethods: [], lastSyncedAt: null, errorMessageBn: null, checkoutMode: pvCheckoutMode(meta) };
+    if (meta?.configured) return pvSyncPayload(targetEnv, meta, { webhookUrl, stale: true, errorMessageBn: 'PayVerify connected আছে — সর্বশেষ সিঙ্ক করা তথ্য দেখানো হচ্ছে।' });
+    return { ok: true, connected: false, stale: false, environment: targetEnv, storeName: '', accountUrl: '', methods: {}, emptyMethods: [], lastSyncedAt: null, errorMessageBn: null, checkoutMode: pvCheckoutMode(meta), webhookConfigured: Boolean(meta?.webhookConfigured), webhookUrl, lastWebhookAt: meta?.lastWebhookAt || null };
   }
   const meta = loaded.meta;
   const age = meta.lastSyncedAt ? Date.now() - new Date(meta.lastSyncedAt).getTime() : Infinity;
-  if (!force && age < 60000) return pvSyncPayload(targetEnv, meta);
+  if (!force && age < 60000) return pvSyncPayload(targetEnv, meta, { webhookUrl });
   const probe = await pvProbe(loaded.workerUrl, loaded.storeKey, fetchImpl);
-  if (!probe.ok) return pvSyncPayload(targetEnv, meta, { stale: true, errorMessageBn: probe.errorBn === 'Store Key সঠিক নয়' ? 'PayVerify Store Key মিলছে না — Integrations থেকে আবার connect করুন।' : 'PayVerify সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না — সর্বশেষ সিঙ্ক করা নম্বর দেখানো হচ্ছে।' });
+  if (!probe.ok) return pvSyncPayload(targetEnv, meta, { webhookUrl, stale: true, errorMessageBn: probe.errorBn === 'Store Key সঠিক নয়' ? 'PayVerify Store Key মিলছে না — Integrations থেকে আবার connect করুন।' : 'PayVerify সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না — সর্বশেষ সিঙ্ক করা নম্বর দেখানো হচ্ছে।' });
   const now = new Date().toISOString();
   const next = { ...meta, storeName: probe.storeName || meta.storeName || '', methods: Object.keys(probe.methods).length ? probe.methods : (meta.methods || {}), emptyMethods: probe.numbersEndpoint ? probe.emptyMethods : (meta.emptyMethods || []), lastSyncedAt: probe.numbersEndpoint ? now : (meta.lastSyncedAt || null), updatedAt: now };
   await pvSaveMeta(env, kvPrefix, next);
-  return pvSyncPayload(targetEnv, next, probe.numbersEndpoint ? {} : { stale: !Object.keys(next.methods).length, errorMessageBn: Object.keys(next.methods).length ? null : 'PayVerify connected, কিন্তু নম্বর sync endpoint এখনো নেই — checkout session থেকে নম্বর আসবে, নম্বর না থাকলে default নম্বর দেখাবে।' });
+  return pvSyncPayload(targetEnv, next, probe.numbersEndpoint ? { webhookUrl } : { webhookUrl, stale: !Object.keys(next.methods).length, errorMessageBn: Object.keys(next.methods).length ? null : 'PayVerify connected, কিন্তু নম্বর sync endpoint এখনো নেই — checkout session থেকে নম্বর আসবে, নম্বর না থাকলে default নম্বর দেখাবে।' });
 }
 export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch) {
   const url = new URL(request.url);
@@ -1071,15 +1075,15 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
 
   // --- PayVerify routes ---
   if (pathname === '/api/public/payverify-numbers' && request.method === 'GET') {
-    return jsonResponse(await pvSyncState(env, kvPrefix, targetEnv, fetchImpl, false), 200, request);
+    return jsonResponse(await pvSyncState(env, kvPrefix, targetEnv, fetchImpl, false, request), 200, request);
   }
   if ((pathname === '/api/admin/payverify/sync-state' && request.method === 'GET') || (pathname === '/api/admin/payverify/sync' && request.method === 'POST')) {
     const authResult = await authorizeAdminRequest(request, env, fetchImpl);
     if (!authResult.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: authResult.reason }, 401, request);
     const force = pathname.endsWith('/sync') || url.searchParams.get('cached') !== '1';
-    return jsonResponse(await pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force), 200, request);
+    return jsonResponse(await pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force, request), 200, request);
   }
-  if (pathname === '/api/admin/payverify/checkout-mode' && request.method === 'POST') { const authResult = await authorizeAdminRequest(request, env, fetchImpl); if (!authResult.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: authResult.reason || 'unauthorized' }, 401, request); const parsed = await safeReadJson(request); const mode = String(parsed.data?.checkoutMode || '').trim().toLowerCase(); if (mode !== 'onsite' && mode !== 'hosted') return jsonResponse({ ok: false, error: 'invalid_checkout_mode' }, 400, request); if (!env?.INTEGRATIONS_KV) return jsonResponse({ ok: false, error: 'kv_unavailable' }, 503, request); let meta = null; try { meta = await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_meta', { type: 'json' }).catch(() => null); } catch {} const next = { ...(meta || {}), checkoutMode: mode, updatedAt: new Date().toISOString() }; await pvSaveMeta(env, kvPrefix, next); return jsonResponse(pvSyncPayload(targetEnv, next), 200, request); } if ((pathname === '/api/admin/integrations/payverify/connect' || pathname === '/api/admin/integrations/payverify/replace-key' || pathname === '/api/admin/integrations/payverify/test' || pathname === '/api/admin/integrations/payverify/reconnect') && request.method === 'POST') {
+  if (pathname === '/api/admin/payverify/checkout-mode' && request.method === 'POST') { const authResult = await authorizeAdminRequest(request, env, fetchImpl); if (!authResult.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: authResult.reason || 'unauthorized' }, 401, request); const parsed = await safeReadJson(request); const mode = String(parsed.data?.checkoutMode || '').trim().toLowerCase(); if (mode !== 'onsite' && mode !== 'hosted') return jsonResponse({ ok: false, error: 'invalid_checkout_mode' }, 400, request); if (!env?.INTEGRATIONS_KV) return jsonResponse({ ok: false, error: 'kv_unavailable' }, 503, request); let meta = null; try { meta = await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_meta', { type: 'json' }).catch(() => null); } catch {} const next = { ...(meta || {}), checkoutMode: mode, updatedAt: new Date().toISOString() }; await pvSaveMeta(env, kvPrefix, next); return jsonResponse(pvSyncPayload(targetEnv, next, { webhookUrl: pvWebhookUrl(request, targetEnv) }), 200, request); } if ((pathname === '/api/admin/integrations/payverify/connect' || pathname === '/api/admin/integrations/payverify/replace-key' || pathname === '/api/admin/integrations/payverify/test' || pathname === '/api/admin/integrations/payverify/reconnect') && request.method === 'POST') {
     const authResult = await authorizeAdminRequest(request, env, fetchImpl);
     if (!authResult.ok) return jsonResponse({ ok: false, tested: false, error: 'unauthorized', reason: authResult.reason }, 401, request);
     const parsed = await safeReadJson(request); const body = parsed.ok ? parsed.data || {} : {};
@@ -1097,8 +1101,8 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     if (!probe.ok) return jsonResponse({ ok: false, tested: true, error: probe.errorBn, result: { ok: false, status: 'error', messageBn: probe.errorBn } }, 400, request);
     const now = new Date().toISOString();
     const prev = await pvLoad(env, kvPrefix).catch(() => null);
-    const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, workerUrl, storeName: probe.storeName || prev?.meta?.storeName || '', methods: Object.keys(probe.methods).length ? probe.methods : (prev?.meta?.methods || {}), emptyMethods: probe.numbersEndpoint ? probe.emptyMethods : (prev?.meta?.emptyMethods || []), lastSyncedAt: probe.numbersEndpoint ? now : (prev?.meta?.lastSyncedAt || null), last4: maskLast4(storeKey), connectedAt: prev?.meta?.connectedAt || now, updatedAt: now };
-    await env.INTEGRATIONS_KV.put(kvPrefix + 'payverify_secret', await encryptSecret(JSON.stringify({ workerUrl, storeKey }), env.INTEGRATIONS_ENCRYPTION_KEY));
+    const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, workerUrl, storeName: probe.storeName || prev?.meta?.storeName || '', methods: Object.keys(probe.methods).length ? probe.methods : (prev?.meta?.methods || {}), emptyMethods: probe.numbersEndpoint ? probe.emptyMethods : (prev?.meta?.emptyMethods || []), lastSyncedAt: probe.numbersEndpoint ? now : (prev?.meta?.lastSyncedAt || null), last4: maskLast4(storeKey), connectedAt: prev?.meta?.connectedAt || now, updatedAt: now, checkoutMode: pvCheckoutMode(prev?.meta), webhookConfigured: Boolean(prev?.webhookSecret), webhookUrl: pvWebhookUrl(request, targetEnv), lastWebhookAt: prev?.meta?.lastWebhookAt || null };
+    await env.INTEGRATIONS_KV.put(kvPrefix + 'payverify_secret', await encryptSecret(JSON.stringify({ workerUrl, storeKey, webhookSecret: prev?.webhookSecret || '' }), env.INTEGRATIONS_ENCRYPTION_KEY));
     await pvSaveMeta(env, kvPrefix, meta);
     const count = Object.keys(meta.methods).length;
     return jsonResponse({ ok: true, tested: true, configured: true, status: 'connected', last4: meta.last4, result: { ok: true, status: 'connected', messageBn: count ? `PayVerify যাচাই সফল হয়েছে (${count}টি নম্বর পাওয়া গেছে)।` : 'PayVerify connected হয়েছে। PayVerify store-এ পেমেন্ট নম্বর সেট থাকলে checkout-এ PayVerify session থেকে নম্বর আসবে; না থাকলে default নম্বর দেখাবে।', extraMetrics: { methods: meta.methods, configured: true, last4: meta.last4 } } }, 200, request);
@@ -1108,6 +1112,44 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     if (!authResult.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: authResult.reason }, 401, request);
     if (env?.INTEGRATIONS_KV) { await env.INTEGRATIONS_KV.delete(kvPrefix + 'payverify_secret'); await env.INTEGRATIONS_KV.delete(kvPrefix + 'payverify_meta'); }
     return jsonResponse({ ok: true, status: 'disconnected', result: { ok: true, status: 'disconnected', messageBn: 'PayVerify সংযোগ বিচ্ছিন্ন হয়েছে — default পেমেন্ট নম্বর দেখাবে।' } }, 200, request);
+  }
+
+  if (pathname === '/api/admin/payverify/webhook-secret' && request.method === 'POST') {
+    const authResult = await authorizeAdminRequest(request, env, fetchImpl);
+    if (!authResult.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: authResult.reason }, 401, request);
+    const parsed = await safeReadJson(request); const secret = String(parsed.data?.webhookSecret || '').trim();
+    if (secret.length < 16 || /\s/.test(secret)) return jsonResponse({ ok: false, error: 'Webhook secret কমপক্ষে 16 অক্ষর, space ছাড়া দিন।' }, 400, request);
+    const loaded = await pvLoad(env, kvPrefix);
+    if (!loaded) return jsonResponse({ ok: false, error: 'আগে PayVerify connect করুন।' }, 400, request);
+    if (!env?.INTEGRATIONS_KV || !env?.INTEGRATIONS_ENCRYPTION_KEY) return jsonResponse({ ok: false, error: 'integrations_storage_not_configured' }, 503, request);
+    await env.INTEGRATIONS_KV.put(kvPrefix + 'payverify_secret', await encryptSecret(JSON.stringify({ workerUrl: loaded.workerUrl, storeKey: loaded.storeKey, webhookSecret: secret }), env.INTEGRATIONS_ENCRYPTION_KEY));
+    const meta = { ...loaded.meta, webhookConfigured: true, webhookUrl: pvWebhookUrl(request, targetEnv), updatedAt: new Date().toISOString() };
+    await pvSaveMeta(env, kvPrefix, meta);
+    return jsonResponse(pvSyncPayload(targetEnv, meta, { webhookUrl: meta.webhookUrl }), 200, request);
+  }
+  if (pathname === '/api/public/payverify/webhook' && request.method === 'POST') {
+    const raw = await request.text().catch(() => '');
+    let body = {}; try { body = JSON.parse(raw || '{}'); } catch { return jsonResponse({ ok: false, error: 'invalid_json' }, 400, request); }
+    const loaded = await pvLoad(env, kvPrefix);
+    if (!loaded?.webhookSecret) return jsonResponse({ ok: false, error: 'webhook_not_configured' }, 503, request);
+    const given = String(request.headers.get('x-payverify-signature') || '').trim().replace(/^sha256=/i, '').toLowerCase();
+    const expected = await pvHmacHex(loaded.webhookSecret, raw);
+    if (!given || !pvTimingSafeEqual(given, expected)) return jsonResponse({ ok: false, error: 'invalid_signature' }, 401, request);
+    const event = String(body.event || body.type || '');
+    const sessionId = String(body.sessionId || body.session_id || body.data?.sessionId || body.data?.session_id || '');
+    const status = String(body.status || body.data?.status || (event === 'payment.confirmed' ? 'paid' : ''));
+    const eventKey = kvPrefix + 'payverify_webhook:' + (sessionId || 'test') + ':' + (event || status || 'event');
+    const already = env?.INTEGRATIONS_KV ? await env.INTEGRATIONS_KV.get(eventKey).catch(() => null) : null;
+    const now = new Date().toISOString();
+    if (!already && env?.INTEGRATIONS_KV) {
+      await env.INTEGRATIONS_KV.put(eventKey, JSON.stringify({ event, sessionId, status, orderId: String(body.orderId || body.data?.orderId || ''), amountPaisa: body.amountPaisa ?? body.data?.amountPaisa ?? null, trxId: String(body.trxId || body.data?.trxId || ''), receivedAt: now }), { expirationTtl: 2592000 }).catch(() => {});
+      if (sessionId && (event === 'payment.confirmed' || status === 'paid')) {
+        const entry = await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_session:' + sessionId, { type: 'json' }).catch(() => null);
+        if (entry) await env.INTEGRATIONS_KV.put(kvPrefix + 'payverify_session:' + sessionId, JSON.stringify({ ...entry, webhookStatus: 'paid', webhookAt: now, trxId: String(body.trxId || body.data?.trxId || entry.trxId || '') }), { expirationTtl: 86400 }).catch(() => {});
+      }
+      await pvSaveMeta(env, kvPrefix, { ...loaded.meta, webhookConfigured: true, webhookUrl: pvWebhookUrl(request, targetEnv), lastWebhookAt: now, updatedAt: now }).catch(() => {});
+    }
+    return jsonResponse({ ok: true, received: true, duplicate: Boolean(already), test: Boolean(body.test) || event.includes('test') }, 200, request);
   }
   if (pathname === '/api/public/payverify/create-payment' && request.method === 'POST') {
     const parsed = await safeReadJson(request); const body = parsed.ok ? parsed.data || {} : {};
@@ -1125,7 +1167,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     catch { return jsonResponse({ ok: false, unreachable: true, error: 'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।' }, 503, request); }
     const data = await resp.json().catch(() => null);
     if (!resp.ok || !data?.sessionId || (checkoutMode === 'onsite' && !data?.number)) return jsonResponse({ ok: false, error: data?.error === 'method_not_configured' ? 'PayVerify-তে এই মেথডের কোনো নম্বর সেট করা হয়নি।' : 'PayVerify পেমেন্ট সেশন তৈরি করা যায়নি।' }, resp.status >= 500 ? 503 : 400, request);
-    const paymentUrl = pvCleanPaymentUrl(data.paymentUrl || data.checkoutUrl || data.url, data.sessionId); const responseMethod = String(data.method || '').trim().toLowerCase(); const entryMethod = PV_METHOD_KEYS.includes(responseMethod) ? responseMethod : method; const entry = { sessionId: String(data.sessionId), environment: targetEnv, method: entryMethod, methodName: String(data.methodName || body.methodName || entryMethod), receivingNumber: String(data.number || ''), accountType: String(body.accountType || 'Personal'), txType: String(body.txType || 'Send Money'), amount, payablePaisa: data.payablePaisa ?? Math.round(amount * 100), storeName: loaded.meta.storeName || '', lastSyncedAt: loaded.meta.lastSyncedAt || null, createdAt: new Date().toISOString(), expiresAt: data.expiresAt || null, checkoutMode, paymentUrl };
+    const paymentUrl = pvCleanPaymentUrl(data.paymentUrl || data.checkoutUrl || data.url, data.sessionId); const responseMethod = String(data.method || '').trim().toLowerCase(); const entryMethod = PV_METHOD_KEYS.includes(responseMethod) ? responseMethod : method; const entry = { sessionId: String(data.sessionId), orderId: String(body.orderId || ''), environment: targetEnv, method: entryMethod, methodName: String(data.methodName || body.methodName || entryMethod), receivingNumber: String(data.number || ''), accountType: String(body.accountType || 'Personal'), txType: String(body.txType || 'Send Money'), amount, payablePaisa: data.payablePaisa ?? Math.round(amount * 100), storeName: loaded.meta.storeName || '', lastSyncedAt: loaded.meta.lastSyncedAt || null, createdAt: new Date().toISOString(), expiresAt: data.expiresAt || null, checkoutMode, paymentUrl };
     if (env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'payverify_session:' + entry.sessionId, JSON.stringify(entry), { expirationTtl: 86400 }).catch(() => {});
     if (entry.receivingNumber) { const meta = { ...loaded.meta, methods: { ...(loaded.meta.methods || {}), [entryMethod]: entry.receivingNumber }, emptyMethods: (loaded.meta.emptyMethods || []).filter((k) => k !== entryMethod), lastSyncedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }; await pvSaveMeta(env, kvPrefix, meta).catch(() => {}); }
     return jsonResponse({ ok: true, ...entry }, 200, request);
@@ -1134,7 +1176,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     const sid = decodeURIComponent(pathname.slice('/api/public/payverify/session/'.length));
     const entry = env?.INTEGRATIONS_KV ? await env.INTEGRATIONS_KV.get(kvPrefix + 'payverify_session:' + sid, { type: 'json' }).catch(() => null) : null;
     if (!entry) return jsonResponse({ ok: false, error: 'পেমেন্ট সেশন পাওয়া যায়নি।' }, 404, request);
-    let status = 'waiting'; let trxId = null; let sender = null; let statusMethod = ''; let statusNumber = ''; const loaded = await pvLoad(env, kvPrefix); if (loaded) { try { const resp = await fetchImpl(loaded.workerUrl + '/session/' + encodeURIComponent(sid) + '/status', { headers: { Accept: 'application/json', 'x-store-key': loaded.storeKey } }); const data = await resp.json().catch(() => null); if (data?.status) status = String(data.status); trxId = data?.trxId || data?.transactionId || null; sender = data?.sender || data?.senderMobile || null; const sm = String(data?.method || '').trim().toLowerCase(); if (PV_METHOD_KEYS.includes(sm)) statusMethod = sm; statusNumber = String(data?.number || data?.receivingNumber || '').trim(); } catch {} } return jsonResponse({ ok: true, ...entry, paymentUrl: pvCleanPaymentUrl(entry.paymentUrl, sid), ...(statusMethod ? { method: statusMethod, methodName: statusMethod } : {}), ...(statusNumber ? { receivingNumber: statusNumber } : {}), status, verified: status === 'paid', trxId, sender }, 200, request);
+    let status = entry.webhookStatus === 'paid' ? 'paid' : 'waiting'; let trxId = null; let sender = null; let statusMethod = ''; let statusNumber = ''; const loaded = await pvLoad(env, kvPrefix); if (loaded) { try { const resp = await fetchImpl(loaded.workerUrl + '/session/' + encodeURIComponent(sid) + '/status', { headers: { Accept: 'application/json', 'x-store-key': loaded.storeKey } }); const data = await resp.json().catch(() => null); if (data?.status && status !== 'paid') status = String(data.status); trxId = data?.trxId || data?.transactionId || null; sender = data?.sender || data?.senderMobile || null; const sm = String(data?.method || '').trim().toLowerCase(); if (PV_METHOD_KEYS.includes(sm)) statusMethod = sm; statusNumber = String(data?.number || data?.receivingNumber || '').trim(); } catch {} } return jsonResponse({ ok: true, ...entry, paymentUrl: pvCleanPaymentUrl(entry.paymentUrl, sid), ...(statusMethod ? { method: statusMethod, methodName: statusMethod } : {}), ...(statusNumber ? { receivingNumber: statusNumber } : {}), status, verified: status === 'paid', trxId, sender }, 200, request);
   }
   if (pathname === '/api/public/payverify/verify-payment' && request.method === 'POST') {
     const parsed = await safeReadJson(request); const body = parsed.ok ? parsed.data || {} : {};

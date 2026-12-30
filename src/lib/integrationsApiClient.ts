@@ -1191,6 +1191,16 @@ export async function setAdminPayVerifyCheckoutMode(checkoutMode: PayVerifyCheck
   return res;
 }
 
+export async function saveAdminPayVerifyWebhookSecret(webhookSecret: string): Promise<PayVerifyPublicSyncState> {
+  const res = await apiRequest<PayVerifyPublicSyncState>('/api/admin/payverify/webhook-secret', {
+    method: 'POST',
+    body: JSON.stringify({ webhookSecret }),
+  });
+  cachedPublicPayverify = { state: res, fetchedAt: Date.now() };
+  dispatchIntegrationsUpdated();
+  return res;
+}
+
 export async function fetchPublicPayVerifyNumbers(
   forceRefresh = false
 ): Promise<PayVerifyPublicSyncState | null> {
@@ -1228,6 +1238,9 @@ export async function fetchPublicPayVerifyNumbers(
         lastSyncedAt: json.lastSyncedAt || null,
         errorMessageBn: json.errorMessageBn || null,
         checkoutMode: json.checkoutMode === 'hosted' ? 'hosted' : 'onsite',
+        webhookConfigured: Boolean(json.webhookConfigured),
+        webhookUrl: String(json.webhookUrl || ''),
+        lastWebhookAt: json.lastWebhookAt || null,
       };
       cachedPublicPayverify = { state: normalized, fetchedAt: Date.now() };
       return normalized;

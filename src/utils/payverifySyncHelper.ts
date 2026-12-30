@@ -20,6 +20,9 @@ export interface PayVerifyPublicSyncState {
   errorMessageBn?: string | null;
   syncDisabledByPermission?: boolean;
   checkoutMode?: PayVerifyCheckoutMode;
+  webhookConfigured?: boolean;
+  webhookUrl?: string;
+  lastWebhookAt?: string | null;
 }
 
 export interface EffectivePaymentGatewayConfig extends PaymentGatewayConfig {

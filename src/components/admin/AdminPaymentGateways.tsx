@@ -37,6 +37,7 @@ import {
   fetchIntegrationsSummary,
   fetchPublicPayVerifyNumbers,
   setAdminPayVerifyCheckoutMode,
+  saveAdminPayVerifyWebhookSecret,
   INTEGRATIONS_UPDATED_EVENT,
   syncAdminPayVerifyNow,
 } from '../../lib/integrationsApiClient';
@@ -265,6 +266,8 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
   const [isSyncingPayverify, setIsSyncingPayverify] = useState(false);
   const [payverifySyncFeedback, setPayverifySyncFeedback] = useState<string | null>(null);
   const [isSavingPayverifyMode, setIsSavingPayverifyMode] = useState(false);
+  const [payverifyWebhookSecret, setPayverifyWebhookSecret] = useState('');
+  const [isSavingPayverifyWebhook, setIsSavingPayverifyWebhook] = useState(false);
 
   React.useEffect(() => {
     let active = true;
@@ -374,6 +377,19 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     } catch {
       setPayverifySyncFeedback(t('Mode সেভ করা যায়নি — আবার চেষ্টা করুন।', 'Could not save mode — try again.'));
     } finally { setIsSavingPayverifyMode(false); }
+  };
+
+  const handleSavePayverifyWebhook = async () => {
+    if (isSavingPayverifyWebhook || payverifyWebhookSecret.trim().length < 16) return;
+    setIsSavingPayverifyWebhook(true);
+    try {
+      const pv = await saveAdminPayVerifyWebhookSecret(payverifyWebhookSecret.trim());
+      setPayverifyState((prev) => ({ ...(prev || pv), ...pv, connected: Boolean(prev?.connected || pv.connected), methods: Object.keys(pv.methods || {}).length ? pv.methods : prev?.methods || {}, webhookConfigured: true }));
+      setPayverifyWebhookSecret('');
+      setPayverifySyncFeedback(t('Webhook secret সেভ হয়েছে — PayVerify store-এ একই secret আর এই URL বসান।', 'Webhook secret saved — set the same secret and this URL in the PayVerify store.'));
+    } catch {
+      setPayverifySyncFeedback(t('Webhook secret সেভ করা যায়নি — আবার চেষ্টা করুন।', 'Could not save webhook secret — try again.'));
+    } finally { setIsSavingPayverifyWebhook(false); }
   };
 
   // Add / Edit Modal states
@@ -1274,6 +1290,22 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
             })}
           </div>
           {!payverifyConnected && <p className="text-[11px] text-slate-500">{t('PayVerify connected না থাকলে default bKash/Nagad নম্বরই দেখাবে; mode connected হলেই কার্যকর হবে।', 'While PayVerify is disconnected the default bKash/Nagad numbers show; this mode applies once connected.')}</p>}
+        </div>
+
+
+        <div className="space-y-2 border-t border-slate-100 dark:border-slate-800 pt-3">
+          <p className="text-xs font-bold text-slate-800 dark:text-slate-100">{t('Webhook (পেমেন্টের খবর)', 'Webhook (payment notification)')} {payverifyState?.webhookConfigured ? <span className="text-emerald-600">· {t('সেট করা আছে', 'Configured')}</span> : <span className="text-amber-600">· {t('সেট করা হয়নি', 'Not set')}</span>}</p>
+          {payverifyState?.webhookUrl && (
+            <div className="flex gap-2">
+              <input readOnly value={payverifyState.webhookUrl} className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-700 dark:text-slate-300" />
+              <button type="button" onClick={() => { navigator.clipboard?.writeText(payverifyState.webhookUrl || ''); setPayverifySyncFeedback(t('Webhook URL কপি হয়েছে।', 'Webhook URL copied.')); }} className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer">{t('কপি', 'Copy')}</button>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <input type="password" autoComplete="new-password" value={payverifyWebhookSecret} onChange={(e) => setPayverifyWebhookSecret(e.target.value)} placeholder={t('PayVerify store-এর Webhook Secret বসান', 'Paste the PayVerify store Webhook Secret')} className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100" />
+            <button type="button" disabled={isSavingPayverifyWebhook || payverifyWebhookSecret.trim().length < 16} onClick={handleSavePayverifyWebhook} className="px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] text-white text-xs font-bold cursor-pointer disabled:opacity-50">{t('সেভ', 'Save')}</button>
+          </div>
+          <p className="text-[11px] text-slate-500">{t('PayVerify store-এ এই URL আর একই secret বসালে পেমেন্টের খবর সরাসরি এখানে আসবে।', 'Set this URL and the same secret in the PayVerify store so payment notifications arrive here directly.')}</p>
         </div>
 
         {payverifyConnected && payverifyState?.stale && (
