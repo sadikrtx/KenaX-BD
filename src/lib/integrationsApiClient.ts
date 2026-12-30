@@ -1212,7 +1212,7 @@ export async function fetchPublicPayVerifyNumbers(
         connected: Boolean(json.connected),
         stale: Boolean(json.stale),
         storeName: String(json.storeName || ''),
-        accountUrl: '',
+        accountUrl: String(json.accountUrl || ''),
         methods: json.methods && typeof json.methods === 'object' ? json.methods : {},
         emptyMethods: Array.isArray(json.emptyMethods) ? json.emptyMethods : [],
         lastSyncedAt: json.lastSyncedAt || null,

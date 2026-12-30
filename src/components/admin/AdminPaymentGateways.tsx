@@ -35,6 +35,7 @@ import { triggerWhatsAppEvent } from '../../lib/whatsappService';
 import {
   fetchAdminPayVerifySyncState,
   fetchIntegrationsSummary,
+  fetchPublicPayVerifyNumbers,
   INTEGRATIONS_UPDATED_EVENT,
   syncAdminPayVerifyNow,
 } from '../../lib/integrationsApiClient';
@@ -293,10 +294,26 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
       }
 
       try {
-        const pv = await fetchAdminPayVerifySyncState(false);
-        if (active) {
+        // Admin sync-state needs a staff bearer token; when that token is
+        // missing/expired the call 401s even though PayVerify is connected
+        // (Integrations then still shows Connected from its snapshot, so
+        // this card contradicted it). The public numbers endpoint reads
+        // the SAME Worker meta without auth — use it as the fallback
+        // source so the badge can never disagree with Integrations.
+        let pv: PayVerifyPublicSyncState | null = null;
+        try {
+          pv = await fetchAdminPayVerifySyncState(true);
+        } catch {
+          pv = null;
+        }
+        if (!pv?.connected) {
+          const pub = await fetchPublicPayVerifyNumbers(true).catch(() => null);
+          if (pub?.connected) pv = pub;
+        }
+        if (active && pv) {
+          const next = pv;
           setPayverifyState((prev) =>
-            prev?.connected && !pv.connected ? { ...prev, stale: true } : pv
+            prev?.connected && !next.connected ? { ...prev, stale: true } : next
           );
         }
       } catch {
@@ -747,9 +764,10 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     [payverifyState?.lastSyncedAt, isBn]
   );
 
-  // ONE source of truth for the PayVerify badge: the sync-state endpoint and
-  // the Integrations summary both read the same Worker meta. If either says
-  // Connected, this card says Connected — never contradict Integrations.
+  // ONE source of truth for the PayVerify badge: admin sync-state, the
+  // public numbers endpoint and the Integrations summary all read the same
+  // Worker meta. If any says Connected, this card says Connected — never
+  // contradict Integrations.
   const payverifySummaryRow = onlineHubGateways.find((g) => g.id === 'payverify');
   const payverifyConnected = Boolean(
     payverifyState?.connected ||
