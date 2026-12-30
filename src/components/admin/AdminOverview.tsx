@@ -488,6 +488,14 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               (item.sku && p.sku && p.sku.toLowerCase() === item.sku.toLowerCase()) ||
               (item.productName && p.name && p.name.trim().toLowerCase() === item.productName.trim().toLowerCase())
           );
+          // TEST products (e.g. TEST-PROOF) never belong in Top 5 / category sales.
+          const isTestItem =
+            /test/i.test(String(item.productName || '')) ||
+            /test/i.test(String(item.sku || '')) ||
+            /test/i.test(String(prod?.name || '')) ||
+            /test/i.test(String(prod?.sku || ''));
+          if (isTestItem) return;
+
           const qty = item.quantity || 1;
           const catName =
             prod?.category ||
