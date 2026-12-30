@@ -48,7 +48,7 @@ import {
   runClientIntegrationTest,
   type IntegrationTestOutcome,
 } from '../../lib/integrationHealthTester.ts';
-import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
+import { getCachedIntegrationsSnapshot, resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
 import {
   AI_BRAINS_UPDATED_EVENT,
   fetchAiAssistantKeyStatus,
@@ -181,7 +181,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const isSuperAdmin =
     !currentUserRole || currentUserRole === 'super_admin' || currentRoleIsOwner(currentUserRole);
 
-  const [integrations, setIntegrations] = useState<IntegrationPublicState[]>([]);
+  const [integrations, setIntegrations] = useState<IntegrationPublicState[]>(() => getCachedIntegrationsSnapshot());
   const [manualCouriers, setManualCouriers] = useState<ManualCourierEntry[]>([]);
   const [museWorkerSnippet, setMuseWorkerSnippet] = useState<string>('');
   const [xadikWidgetState, setXadikWidgetState] = useState<{
@@ -254,8 +254,16 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     last4: string;
     status: string;
     updatedAt?: string;
-  }>({ checked: false, configured: false, last4: '', status: 'not_connected' });
-  const [loading, setLoading] = useState<boolean>(false);
+  }>(() => {
+    const cached = getCachedMetaCapiBadge();
+    return cached?.configured
+      ? { checked: false, configured: true, last4: cached.last4, status: cached.status, updatedAt: cached.updatedAt }
+      : { checked: false, configured: false, last4: '', status: 'not_connected' };
+  });
+  // First paint is a checking state, not "Not connected": skeleton until the
+  // first authoritative hub result; later refreshes keep last-known cards.
+  const [loading, setLoading] = useState<boolean>(() => getCachedIntegrationsSnapshot().length === 0);
+  const [hubLoaded, setHubLoaded] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [activeSectionTab, setActiveSectionTab] = useState<'hub' | 'ai-assistant' | 'telegram-alerts'>('hub');
@@ -382,7 +390,18 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
             .catch(() => {});
         }
       }
-      setIntegrations(Array.isArray(data.integrations) ? data.integrations : []);
+      setIntegrations((prev) => {
+        const next = Array.isArray(data.integrations) ? data.integrations : [];
+        const prevById = new Map(prev.map((i) => [i.id, i]));
+        // Transient reads never downgrade known-connected; explicit disconnect only.
+        return next.map((n) => {
+          const old = prevById.get(n.id);
+          if (old?.status === 'connected' && !old.disconnected && n.status !== 'connected' && !n.disconnected && n.status !== 'disconnected') {
+            return { ...n, status: 'connected' as const, disconnected: false, secretMeta: { ...(n.secretMeta || {}), ...Object.fromEntries(Object.entries(old.secretMeta || {}).filter(([, v]: any) => v?.configured)) } };
+          }
+          return n;
+        });
+      });
       setManualCouriers(Array.isArray(data.manualCouriers) ? data.manualCouriers : []);
       setMuseWorkerSnippet(data.museWorkerSnippet || '');
       const cached = getCachedMetaCapiBadge();
@@ -432,6 +451,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       setLoadError(err?.message || t('ইন্টিগ্রেশন তালিকা লোড করা যায়নি।', 'Failed to load integrations.'));
     } finally {
       setLoading(false);
+      setHubLoaded(true);
     }
   }, [t]);
 
@@ -525,7 +545,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     const metaPixelId = String(metaCfg?.pixelId || metaExisting?.publicConfig?.pixelId || '').trim();
     const hasAnyMetaCapi = workerMetaStatus.configured === true;
     const metaCapiLast4 = workerMetaStatus.last4 || '';
-    if (metaExisting && !hasAnyMetaCapi && metaExisting.status === 'connected') {
+    if (metaExisting && workerMetaStatus.checked && !hasAnyMetaCapi && metaExisting.status === 'connected') {
       byId.set('meta_ads', {
         ...metaExisting,
         status: metaPixelId ? 'partial' : 'not_connected',
@@ -992,6 +1012,12 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   };
 
   const getStatusPresentation = (item: IntegrationPublicState) => {
+    if (!hubLoaded && item.status !== 'connected' && !item.disconnected && item.status !== 'disconnected') {
+      return {
+        label: t('যাচাই চলছে…', 'Checking…'),
+        cls: 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400',
+      };
+    }
     if (item.disconnected || item.status === 'disconnected') {
       return {
         label: t('বিচ্ছিন্ন', 'Disconnected'),

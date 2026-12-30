@@ -55,10 +55,8 @@ import {
 import { getActivityLogsFromDB } from '../../lib/firebase.ts';
 import { buildBackendApiUrl } from '../../lib/appEnv.ts';
 import { useLanguage } from '../../context/LanguageContext.tsx';
-import {
-  fetchIntegrationsSummary,
-  INTEGRATIONS_UPDATED_EVENT,
-} from '../../lib/integrationsApiClient.ts';
+import { INTEGRATIONS_UPDATED_EVENT } from '../../lib/integrationsApiClient.ts';
+import { resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
 
 interface AdminGoogleAdsProps {
   siteSettings: SiteSettings;
@@ -424,11 +422,15 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
     let active = true;
     const loadHub = async () => {
       try {
-        const res = await fetchIntegrationsSummary();
+        const res = await resolveCanonicalIntegrationsHub();
         if (!active || !Array.isArray(res?.integrations)) return;
         const item = res.integrations.find((x) => x.id === 'google_ads');
         if (item) {
-          setHubGoogleMeta({ status: item.status, disconnected: item.disconnected });
+          setHubGoogleMeta((prev) => {
+            // Transient not_connected must not downgrade known-connected.
+            if (prev?.status === 'connected' && !prev.disconnected && item.status !== 'connected' && !item.disconnected && item.status !== 'disconnected') return prev;
+            return { status: item.status, disconnected: item.disconnected };
+          });
         }
       } catch {
         // Silent for non-super-admin or offline sessions
@@ -533,6 +535,22 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
     (savedHasAdsId && !savedPurchaseLabel);
 
   // G1 Double-Tag Warning: pixelTracker.ts loads BOTH gtm.js AND gtag/js simultaneously when both are saved
+  // Hub strip must agree with this page: saved GA4 + Ads conversion = Connected
+  // even if a summary read has not caught up; checking until hub result lands.
+  const localGoogleStatus = !savedHasAnyId
+    ? 'not_connected'
+    : savedEnabled && savedHasGa4 && savedHasFullAdsConversion
+      ? 'connected'
+      : 'partial';
+  const effectiveHubStatus = hubGoogleMeta?.disconnected || hubGoogleMeta?.status === 'disconnected'
+    ? 'disconnected'
+    : localGoogleStatus === 'connected' || hubGoogleMeta?.status === 'connected'
+      ? 'connected'
+      : !hubGoogleMeta && localGoogleStatus === 'not_connected'
+        ? 'checking'
+        : localGoogleStatus === 'partial' || hubGoogleMeta?.status === 'partial'
+          ? 'partial'
+          : 'not_connected';
   const hasDoubleTagRisk = savedHasGtm && (savedHasGa4 || savedHasAdsId);
   const draftDoubleTagRisk =
     Boolean((draft.gtmContainerId || '').trim()) &&
@@ -1485,22 +1503,24 @@ export const AdminGoogleAds: React.FC<AdminGoogleAdsProps> = ({
               </span>
               <span
                 className={`inline-flex items-center rounded-md px-2 py-0.5 font-bold ${
-                  hubGoogleMeta?.disconnected
+                  effectiveHubStatus === 'disconnected'
                     ? 'bg-slate-100 text-slate-700'
-                    : hubGoogleMeta?.status === 'connected'
+                    : effectiveHubStatus === 'connected'
                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : hubGoogleMeta?.status === 'partial'
+                      : effectiveHubStatus === 'partial'
                         ? 'bg-amber-50 text-amber-800 border border-amber-200'
                         : 'bg-slate-100 text-slate-600'
                 }`}
               >
-                {hubGoogleMeta?.disconnected
+                {effectiveHubStatus === 'disconnected'
                   ? isBn ? 'সংযোগ বিচ্ছিন্ন' : 'Disconnected'
-                  : hubGoogleMeta?.status === 'connected'
+                  : effectiveHubStatus === 'connected'
                     ? isBn ? 'সংযুক্ত' : 'Connected'
-                    : hubGoogleMeta?.status === 'partial'
+                    : effectiveHubStatus === 'partial'
                       ? isBn ? 'আংশিক সেটআপ' : 'Partial'
-                      : isBn ? 'সংযুক্ত নয়' : 'Not connected'}
+                      : effectiveHubStatus === 'checking'
+                        ? isBn ? 'যাচাই চলছে…' : 'Checking…'
+                        : isBn ? 'সংযুক্ত নয়' : 'Not connected'}
               </span>
             </div>
             {onNavigateToIntegration && (

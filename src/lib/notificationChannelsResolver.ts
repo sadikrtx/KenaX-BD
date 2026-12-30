@@ -146,6 +146,13 @@ function applyStickyConnected(prevList: IntegrationPublicState[] | undefined, ne
   return nextList.map((n) => stickyConnectedMerge(prevById.get(n.id), n));
 }
 
+// Synchronous last-known snapshot for first paint: known-connected cards must
+// render Connected immediately, never flash Not connected while checks run.
+export function getCachedIntegrationsSnapshot(): IntegrationPublicState[] {
+  const list = readLocalSnapshot()?.integrations;
+  return Array.isArray(list) ? list.filter((i) => i?.id) : [];
+}
+
 export async function readPublicSnapshotFromStore(): Promise<IntegrationsPublicSnapshotDoc | null> {
   const cached = readLocalSnapshot();
   try {
