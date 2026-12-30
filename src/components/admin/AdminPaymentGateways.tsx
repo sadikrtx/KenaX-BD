@@ -258,6 +258,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     Array<{ id: string; name: string; status: string; disconnected: boolean; environment: string }>
   >([]);
   const [payverifyState, setPayverifyState] = useState<PayVerifyPublicSyncState | null>(null);
+  const [payverifyStatusLoading, setPayverifyStatusLoading] = useState(true);
   const [isSyncingPayverify, setIsSyncingPayverify] = useState(false);
   const [payverifySyncFeedback, setPayverifySyncFeedback] = useState<string | null>(null);
 
@@ -277,7 +278,15 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
               disconnected: item.disconnected,
               environment: String(item.publicConfig?.environment || 'sandbox'),
             }));
-          setOnlineHubGateways(rows);
+          setOnlineHubGateways((prev) =>
+            rows.map((row) => {
+              const before = prev.find((r) => r.id === row.id);
+              // Sticky-connected: a transient summary read must not downgrade
+              // a gateway already known Connected (matches Integrations).
+              if (before && before.status === 'connected' && !before.disconnected && row.status !== 'connected') return before;
+              return row;
+            })
+          );
         }
       } catch {
         // Silent if non-super-admin or offline
@@ -285,9 +294,16 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
 
       try {
         const pv = await fetchAdminPayVerifySyncState(false);
-        if (active) setPayverifyState(pv);
+        if (active) {
+          setPayverifyState((prev) =>
+            prev?.connected && !pv.connected ? { ...prev, stale: true } : pv
+          );
+        }
       } catch {
-        // Silent fallback
+        // Silent fallback — keep any known-connected state, never flash
+        // Not Connected on a transient fetch failure.
+      } finally {
+        if (active) setPayverifyStatusLoading(false);
       }
     };
     load();
@@ -731,6 +747,16 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
     [payverifyState?.lastSyncedAt, isBn]
   );
 
+  // ONE source of truth for the PayVerify badge: the sync-state endpoint and
+  // the Integrations summary both read the same Worker meta. If either says
+  // Connected, this card says Connected — never contradict Integrations.
+  const payverifySummaryRow = onlineHubGateways.find((g) => g.id === 'payverify');
+  const payverifyConnected = Boolean(
+    payverifyState?.connected ||
+      (payverifySummaryRow && payverifySummaryRow.status === 'connected' && !payverifySummaryRow.disconnected)
+  );
+  const payverifyChecking = payverifyStatusLoading && !payverifyConnected && !payverifyState;
+
   // Donut SVG geometry (C2)
   const donutSize = 152;
   const strokeWidth = 20;
@@ -1128,23 +1154,25 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                 <span
                   data-testid="payverify-connection-badge"
                   className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                    payverifyState?.connected
+                    payverifyConnected
                       ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
                   }`}
                 >
-                  {payverifyState?.connected
+                  {payverifyConnected
                     ? t('সংযুক্ত', 'Connected')
-                    : t('বিচ্ছিন্ন', 'Not Connected')}
+                    : payverifyChecking
+                      ? t('যাচাই হচ্ছে...', 'Checking...')
+                      : t('বিচ্ছিন্ন', 'Not Connected')}
                 </span>
-                {payverifyState?.connected && payverifyState.storeName && (
+                {payverifyConnected && payverifyState?.storeName && (
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">
                     · {payverifyState.storeName}
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                {payverifyState?.connected
+                {payverifyConnected
                   ? `${t('সর্বশেষ সিঙ্ক:', 'Last synced:')} ${formattedPvSyncedAt}`
                   : t(
                       'PayVerify সংযুক্ত করলে রিসিভিং নম্বর স্বয়ংক্রিয়ভাবে সিঙ্ক হবে।',
@@ -1155,7 +1183,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {payverifyState?.connected && (
+            {payverifyConnected && (
               <button
                 type="button"
                 onClick={handleManualPayverifySync}
@@ -1167,7 +1195,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
               </button>
             )}
 
-            {payverifyState?.connected && payverifyState.accountUrl && (
+            {payverifyConnected && payverifyState?.accountUrl && (
               <a
                 href={payverifyState.accountUrl}
                 target="_blank"
@@ -1191,7 +1219,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           </div>
         </div>
 
-        {payverifyState?.connected && payverifyState.stale && (
+        {payverifyConnected && payverifyState?.stale && (
           <div className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
@@ -1235,7 +1263,9 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
           {onlineHubGateways.length > 0 && (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               {onlineHubGateways.map((gw) => {
-                const isConnected = gw.status === 'connected' && !gw.disconnected;
+                const isConnected =
+                  (gw.status === 'connected' && !gw.disconnected) ||
+                  (gw.id === 'payverify' && payverifyConnected);
                 const isPartial = gw.status === 'partial' && !gw.disconnected;
                 return (
                   <div
@@ -1248,7 +1278,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                     <div className="flex flex-wrap items-center gap-1">
                       <span
                         className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                          gw.disconnected
+                          gw.disconnected && !isConnected
                             ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'
                             : isConnected
                               ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -1257,7 +1287,7 @@ export const AdminPaymentGateways: React.FC<AdminPaymentGatewaysProps> = ({
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
                         }`}
                       >
-                        {gw.disconnected
+                        {gw.disconnected && !isConnected
                           ? t('বিচ্ছিন্ন', 'Disconnected')
                           : isConnected
                             ? t('সংযুক্ত', 'Connected')
