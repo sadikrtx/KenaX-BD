@@ -162,6 +162,11 @@ export async function readPublicSnapshotFromStore(): Promise<IntegrationsPublicS
       const merged: IntegrationsPublicSnapshotDoc = {
         ...cached,
         ...remote,
+        // Remote snapshot must never downgrade a locally known-connected
+        // integration (that downgrade was re-saved and flashed on next load).
+        integrations: Array.isArray(remote.integrations)
+          ? applyStickyConnected(cached?.integrations, remote.integrations)
+          : cached?.integrations,
       };
       writeLocalSnapshot(merged);
       return merged;
@@ -179,7 +184,12 @@ export async function savePublicSnapshotToFirestore(
   const sanitized: IntegrationsPublicSnapshotDoc = {
     ...existing,
     ...(partial.integrations
-      ? { integrations: partial.integrations.map(sanitizeIntegrationPublicState) }
+      ? {
+          integrations: applyStickyConnected(
+            existing.integrations,
+            partial.integrations.map(sanitizeIntegrationPublicState)
+          ),
+        }
       : {}),
     ...(partial.channels
       ? { channels: partial.channels.map(sanitizeChannelPublicState) }
@@ -963,4 +973,20 @@ export async function updateChannelConfigInSnapshot(
   }
   await savePublicSnapshotToFirestore({ channels: list });
   dispatchIntegrationsUpdated();
+}
+
+// Local-only cache of reconciled card states so the next first paint seeds
+// Connected immediately. Sticky: a transient downgrade never overwrites a
+// known-connected entry; explicit disconnect still wins.
+export function cacheIntegrationsSnapshot(integrations: IntegrationPublicState[]): void {
+  if (!Array.isArray(integrations) || integrations.length === 0) return;
+  const existing = readLocalSnapshot() || {};
+  writeLocalSnapshot({
+    ...existing,
+    integrations: applyStickyConnected(
+      existing.integrations,
+      integrations.map(sanitizeIntegrationPublicState)
+    ),
+    updatedAt: new Date().toISOString(),
+  });
 }

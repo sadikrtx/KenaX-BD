@@ -48,7 +48,7 @@ import {
   runClientIntegrationTest,
   type IntegrationTestOutcome,
 } from '../../lib/integrationHealthTester.ts';
-import { getCachedIntegrationsSnapshot, resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
+import { cacheIntegrationsSnapshot, getCachedIntegrationsSnapshot, resolveCanonicalIntegrationsHub } from '../../lib/notificationChannelsResolver.ts';
 import {
   AI_BRAINS_UPDATED_EVENT,
   fetchAiAssistantKeyStatus,
@@ -543,7 +543,12 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
     const metaCfg = settings?.advertiserSettings?.meta;
     const metaExisting = byId.get('meta_ads');
     const metaPixelId = String(metaCfg?.pixelId || metaExisting?.publicConfig?.pixelId || '').trim();
-    const hasAnyMetaCapi = workerMetaStatus.configured === true;
+    const hasAnyMetaCapi =
+      workerMetaStatus.configured === true ||
+      Boolean((metaCfg as any)?.hasCapiToken) ||
+      metaCfg?.status === 'connected' ||
+      Boolean(metaExisting?.secretMeta?.capiToken?.configured) ||
+      (!workerMetaStatus.checked && metaExisting?.status === 'connected');
     const metaCapiLast4 = workerMetaStatus.last4 || '';
     if (metaExisting && workerMetaStatus.checked && !hasAnyMetaCapi && metaExisting.status === 'connected') {
       byId.set('meta_ads', {
@@ -613,6 +618,61 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           gatedSidebarTab: metaCat.gatedSidebarTab,
         });
       }
+    }
+
+    // Google/TikTok hub cards derive synchronously from saved advertiser
+    // settings (same truth as their own pages) so first paint never flashes
+    // Not connected while the hub summary (API-fields based) catches up.
+    const ttCfg = settings?.advertiserSettings?.tiktok;
+    const ttExisting = byId.get('tiktok_ads');
+    const ttPixelId = String(ttCfg?.pixelId || ttExisting?.publicConfig?.pixelId || '').trim();
+    const ttHasToken = Boolean(
+      ttExisting?.secretMeta?.eventsApiToken?.configured ||
+        (ttCfg as any)?.hasEventsApiToken ||
+        ttCfg?.status === 'connected' ||
+        ttExisting?.status === 'connected'
+    );
+    if (ttPixelId && ttCfg?.enabled !== false && !ttExisting?.disconnected) {
+      const desired = ttHasToken ? 'connected' : 'partial';
+      byId.set('tiktok_ads', {
+        ...(ttExisting || {
+          id: 'tiktok_ads', name: CATALOGUE_BY_ID['tiktok_ads']?.name || 'TikTok Ads',
+          kind: CATALOGUE_BY_ID['tiktok_ads']?.kind || 'ads',
+          kindLabelBn: CATALOGUE_BY_ID['tiktok_ads']?.kindLabelBn || '',
+          lastTestedAt: null, lastTestOk: null, lastTestMessageBn: null,
+          lastActivityAt: null, lastActivitySummary: null, secretMeta: {},
+          permissionsSectionKey: CATALOGUE_BY_ID['tiktok_ads']?.permissionsSectionKey,
+          gatedSidebarTab: CATALOGUE_BY_ID['tiktok_ads']?.gatedSidebarTab,
+        }),
+        status: desired as IntegrationPublicState['status'],
+        disconnected: false,
+        publicConfig: { ...(ttExisting?.publicConfig || {}), pixelId: ttPixelId },
+      } as IntegrationPublicState);
+    }
+    const gCfg = settings?.advertiserSettings?.google;
+    const gExisting = byId.get('google_ads');
+    const gConvId = String(gCfg?.googleAdsConversionId || gExisting?.publicConfig?.googleAdsConversionId || '').trim();
+    const gLabel = String(gCfg?.googleAdsPurchaseLabel || gExisting?.publicConfig?.googleAdsPurchaseLabel || '').trim();
+    const gGa4 = String(gCfg?.ga4MeasurementId || gExisting?.publicConfig?.ga4MeasurementId || '').trim();
+    if ((gConvId || gGa4) && gCfg?.enabled !== false && !gExisting?.disconnected) {
+      const desired = gConvId && gLabel ? 'connected' : 'partial';
+      byId.set('google_ads', {
+        ...(gExisting || {
+          id: 'google_ads', name: CATALOGUE_BY_ID['google_ads']?.name || 'Google Ads',
+          kind: CATALOGUE_BY_ID['google_ads']?.kind || 'ads',
+          kindLabelBn: CATALOGUE_BY_ID['google_ads']?.kindLabelBn || '',
+          lastTestedAt: null, lastTestOk: null, lastTestMessageBn: null,
+          lastActivityAt: null, lastActivitySummary: null, secretMeta: {},
+          permissionsSectionKey: CATALOGUE_BY_ID['google_ads']?.permissionsSectionKey,
+          gatedSidebarTab: CATALOGUE_BY_ID['google_ads']?.gatedSidebarTab,
+        }),
+        status: desired as IntegrationPublicState['status'],
+        disconnected: false,
+        publicConfig: {
+          ...(gExisting?.publicConfig || {}),
+          ga4MeasurementId: gGa4, googleAdsConversionId: gConvId, googleAdsPurchaseLabel: gLabel,
+        },
+      } as IntegrationPublicState);
     }
 
     // Muse AI Chatbot Hub status must reflect real saved API key (never permissions doc alone).
@@ -845,6 +905,12 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
 
     return Array.from(byId.values());
   }, [integrations, settings, orders, workerMetaStatus, xadikWidgetState, aiKeyStatuses, aiKeysLoaded]);
+
+  useEffect(() => {
+    if (hubLoaded && reconciledIntegrations.length > 0) {
+      cacheIntegrationsSnapshot(reconciledIntegrations);
+    }
+  }, [hubLoaded, reconciledIntegrations]);
 
   const integrationById = useMemo(() => {
     const map: Record<string, IntegrationPublicState> = {};
