@@ -1,0 +1,777 @@
+Prompt file: 89-bot-orders-subtab-complete-rebuild-detailed-prompt (this line is only a label for the owner — AI Studio must ignore this line completely.)
+
+TASK: COMPLETE REBUILD OF THE "বটের অর্ডার" (BOT ORDERS) SUBTAB UI — KENAX BD ADMIN, TEST ONLY
+
+You are rebuilding ONE subtab only: Admin → চ্যাটবট (/admin/chat-bot) → subtab "বটের অর্ডার".
+This is a UI rebuild of that subtab. It is NOT a data rebuild, NOT a logic rebuild,
+and NOT a rebuild of any other tab, subtab, page, or panel.
+
+Read this entire prompt before writing any code. Every rule below is mandatory.
+Where this prompt gives an exact value (colour, size, label, order of sections),
+use that exact value. Do not improvise a different design.
+
+====================================================================
+1. SCOPE — WHAT TO TOUCH AND WHAT NEVER TO TOUCH
+====================================================================
+
+1.1 Touch ONLY the rendering/layout of the "বটের অর্ডার" subtab inside
+    /admin/chat-bot on the TEST site.
+
+1.2 Do NOT touch, restyle, rename, reorder, or "improve" any other subtab of
+    চ্যাটবট (ইনবক্স, বট সেটিংস, জ্ঞানভাণ্ডার, or any other existing subtab),
+    any other admin page, the storefront, checkout, or the customer-facing chat.
+
+1.3 Do NOT change any data source, query, hook, API call, sync logic, order
+    creation logic, status-change logic, or counting logic. Reuse the exact
+    same data, the exact same functions, and the exact same handlers that the
+    current subtab already uses. Only the presentation changes.
+
+1.4 Preserve 100% of existing behaviour:
+    - Every bot order that shows today must still show, with the same values.
+    - Every existing count must stay the same number (only its numeral style
+      and placement change — see section 5).
+    - Every existing action on an order (open/view details, change status,
+      call, WhatsApp, copy, print, or whatever actions exist today) must
+      still exist and still work exactly as before.
+    - Search must still search the same fields it searches today.
+    - Every existing filter (status filter, source/engine filter, or any
+      other filter present today) must still exist and filter the same way.
+    - The date-range control must still exist and filter the same way.
+    - Pagination / load-more / scrolling behaviour, if it exists today,
+      must be preserved.
+    - The existing fallback behaviour must be preserved: if the bot-order
+      source is unavailable, empty, or fails, the subtab must fall back
+      exactly as it does today (same fallback data path, same error
+      handling). Do not remove a fallback because the new design looks
+      cleaner without it.
+    - Loading state, error state, and empty state must all still exist
+      (restyled compactly as specified in section 11).
+
+1.5 WORKER IS COMPLETELY OUT OF SCOPE. Do not write, edit, suggest, or
+    mention any Cloudflare Worker code. AI Studio has no relation to
+    Cloudflare. If you believe a Worker change is needed, do nothing about
+    it and simply finish the UI task with the data that already exists.
+
+1.6 Production is untouched. This change goes to TEST only, through the
+    normal push → TEST deploy route. Do not add any production deploy step,
+    workflow, or config.
+
+1.7 Break nothing. If a choice in this prompt ever conflicts with keeping
+    existing data/functions working, keeping them working wins, and you
+    apply the design rule as closely as possible around them.
+
+====================================================================
+2. WHY THIS REBUILD EXISTS — THE EXACT PROBLEMS TO ELIMINATE
+====================================================================
+
+The owner has inspected the current subtab and rejected it. Fix ALL of
+these verified problems; do not reintroduce any of them in new form:
+
+2.1 "Hijibi" / cluttered look: too many boxes inside boxes, borders inside
+    borders, cards inside cards, everything competing for attention.
+    The new design must be flat, calm, and scannable in 3 seconds.
+
+2.2 Excess text: long explanatory paragraphs, helper sentences under every
+    control, repeated descriptions. Remove them. Label + control only
+    (section 6).
+
+2.3 Excess badges: badges/chips/pills on everything. A badge is allowed
+    ONLY for order status (one per order) and the single connection dot
+    (section 7.3). Nothing else gets a badge.
+
+2.4 Beige colour everywhere: beige/tan/sand backgrounds and borders make
+    the page look dirty and old. Remove ALL beige. Use only the palette
+    in section 4.
+
+2.5 Mixed language: Bangla labels mixed with English words, English
+    headings, and English month names. The whole subtab UI must be Bangla
+    (section 5), with the only exceptions listed there.
+
+2.6 Mixed numerals: Bangla numerals in one place, English numerals in
+    another, for the same kind of value. One numeral rule for the whole
+    subtab (section 5.3).
+
+2.7 Everything open at once: every section expanded, so the page is one
+    long wall. Secondary sections must start collapsed (section 10).
+
+2.8 Oversized empty boxes: when there are no orders, huge empty cards and
+    giant analytics boxes still fill the screen. Empty state must be
+    compact (section 11.1).
+
+2.9 Repeated XADIK status box: the XADIK connection status appears as a
+    big box, and repeated. It must appear exactly ONCE, as one compact
+    line (section 7.3). Nowhere else on this subtab.
+
+2.10 Analytics cards dominate while the order list is empty: big stat
+    cards take the first screen even when there are zero orders. The
+    order list is the main content and must own the first screen;
+    analytics become one compact strip (section 8).
+
+2.11 US date format: dates like 12/30/2026 or "Dec 30, 2026". All dates
+    must use the Bangla format in section 5.4.
+
+2.12 Undefined conversion metric: a conversion percentage is shown with
+    no definition and no visible basis. Either define it honestly from
+    real data or remove it (section 8.4). Never show a number whose
+    meaning and source are unclear.
+
+====================================================================
+3. OVERALL DESIGN CHARACTER
+====================================================================
+
+3.1 The result must look like a real, experienced developer built it for a
+    real shop admin — clean, professional, quiet. No "AI look": no
+    gradients on cards, no glow, no glassmorphism, no floating blobs,
+    no oversized rounded corners, no emoji as icons, no decorative
+    illustrations, no template stat-card grid.
+
+3.2 Flat surfaces, hairline borders, small consistent spacing, one accent
+    colour used sparingly. White space does the separating work, not
+    boxes inside boxes.
+
+3.3 Mobile-first, and equally correct on desktop. The owner checks on
+    both. Neither may look like an afterthought (section 13).
+
+3.4 Every screen element must earn its place. If an element does not help
+    the owner find an order, understand an order, or act on an order,
+    remove it.
+
+====================================================================
+4. EXACT COLOUR PALETTE — NO OTHER COLOURS, NO BEIGE
+====================================================================
+
+Use ONLY these colours on this subtab (plus pure white and the neutral
+greys listed). Do not introduce any other hue.
+
+4.1 Page background:        ivory        #FFF9EC
+4.2 Card / panel surface:   white        #FFFFFF
+4.3 Primary (teal):         #0F766E  — primary buttons, active tab/filter
+                            state, links, focus ring, the connection dot
+                            when connected, key numbers in the analytics
+                            strip.
+4.4 Accent (marigold):      #F2A007  — used VERY sparingly: the small
+                            accent bar/underline of the active subtab if
+                            already present, a pending/waiting indicator,
+                            and nothing decorative. Marigold is never a
+                            card background and never a large fill.
+4.5 Main text:              #1F2937
+4.6 Secondary text:         #6B7280
+4.7 Hairline border:        #E5E7EB
+4.8 Row hover / subtle fill:#F9FAFB
+4.9 Danger (only for a real error state or a destructive action):
+                            #B91C1C text on #FEF2F2, used nowhere else.
+4.10 Status colours (order status badge only, soft tint background +
+     dark text, never saturated fills):
+     - অপেক্ষমাণ (pending):  background #FEF3C7, text #92400E
+     - নিশ্চিত (confirmed):  background #CCFBF1, text #0F766E
+     - পাঠানো হয়েছে / ডেলিভারি হয়েছে (shipped/delivered, whichever
+       statuses exist today): background #DCFCE7, text #166534
+     - বাতিল (cancelled):    background #FEE2E2, text #991B1B
+     - Any other existing status: background #F3F4F6, text #374151
+     Map each EXISTING status value to one of these; do not invent new
+     statuses and do not rename existing status values in the data —
+     only the displayed label follows section 5.2.
+
+4.11 FORBIDDEN colours: beige, tan, sand, cream-brown, khaki, and any
+     brownish/greyish-yellow tint (for example #F5EFE0, #EDE6D6,
+     #E7E0D0, #D9CDB4 or similar) anywhere — background, border, badge,
+     hover, or empty-state fill. Ivory #FFF9EC is the page background
+     only; it is not to be used as a card fill on top of itself, and
+     borders are #E5E7EB, never a beige-brown line.
+
+4.12 No gradients anywhere on this subtab. No shadows except, at most,
+     one very subtle shadow on a dropdown/menu/popover if one already
+     exists. Cards sit flat with a 1px #E5E7EB border.
+
+4.13 Corner radius: cards/panels 10px, inputs/buttons 8px, status badge
+     fully rounded (pill). Nothing larger. No 20px+ "bubble" corners.
+
+====================================================================
+5. LANGUAGE, NUMERALS, DATES, AND MONEY — ONE RULE EACH
+====================================================================
+
+5.1 Font: "Noto Sans Bengali" for the entire subtab, with the existing
+    fallback stack after it. Do NOT use "Hind Siliguri" anywhere on this
+    subtab; if it is currently applied here, replace it with
+    Noto Sans Bengali. Do not load a new font family for this subtab if
+    Noto Sans Bengali is already available in the project; reuse it.
+
+5.2 Language: every visible UI string on this subtab is Bangla:
+    headings, labels, buttons, placeholders, filter options, table
+    headers, empty-state text, loading text, error text, tooltips, and
+    aria-labels. Use these exact labels where the element exists:
+    - Subtab title:            বটের অর্ডার
+    - Search placeholder:      নাম, মোবাইল বা অর্ডার নম্বর খুঁজুন
+    - Status filter label:     অবস্থা
+    - All-statuses option:     সব অবস্থা
+    - Date range label:        তারিখ
+    - All-time option:         সব সময়
+    - Today option:            আজ
+    - Last 7 days option:      গত ৭ দিন
+    - Last 30 days option:     গত ৩০ দিন
+    - This month option:       এই মাস
+    - Custom range option:     নির্দিষ্ট তারিখ
+    - Clear/reset action:      মুছুন  (only if a reset exists today;
+                               keep its current behaviour)
+    - Table/list columns:      অর্ডার | ক্রেতা | পণ্য | টাকা | অবস্থা | সময়
+    - Empty state heading:     এখনো কোনো বট অর্ডার নেই
+    - Loading text:            লোড হচ্ছে…
+    - Error heading:           অর্ডার লোড করা যায়নি
+    - Retry button:            আবার চেষ্টা করুন
+    - Connected status:        XADIK সংযুক্ত
+    - Not-connected status:    XADIK সংযুক্ত নয়
+    - Details action:          বিস্তারিত
+    - Call action:             কল করুন
+    - Analytics labels:        মোট অর্ডার | অপেক্ষমাণ | নিশ্চিত | মোট টাকা
+    - Conversion label (only if kept per 8.4): রূপান্তর হার
+    - Collapsed section title: বিস্তারিত হিসাব
+    If an existing control has no exact label above, translate its label
+    into natural, short Bangla. Do not leave any English UI word behind.
+
+    ONLY exceptions (keep as-is, do not translate):
+    - The brand name "XADIK" (and "KenaX BD" if it appears).
+    - Customer names, product names, addresses, and any other
+      user-entered data — display exactly as stored.
+    - Order IDs / order numbers, phone numbers, tracking/consignment
+      codes, and transaction IDs — display exactly as stored.
+    - The word "WhatsApp" if an existing action uses it (it is a product
+      name); its button may read "WhatsApp" with the existing icon.
+
+5.3 Numerals: ALL numbers that the UI itself presents — counts, amounts,
+    dates, times, percentages, quantities, page numbers — use Bangla
+    numerals (০১২৩৪৫৬৭৮৯). Convert at display time only; never change
+    stored data. Exceptions, which stay in Latin digits exactly as
+    stored because they are identifiers, not quantities: order IDs,
+    phone numbers, tracking codes, transaction IDs. Example: an order
+    row shows the order ID as stored (e.g. KB-404414), the amount as
+    ৳৭২০, the quantity as ২টি, and the date in Bangla numerals.
+    There must be no screen where a count is in Bangla numerals and the
+    amount beside it is in English numerals.
+
+5.4 Date and time format (Bangla, day-first, never US format):
+    - Date: ৩০ ডিসেম্বর ২০২৬  (day in Bangla numerals, Bangla month name,
+      year in Bangla numerals). Month names: জানুয়ারি, ফেব্রুয়ারি,
+      মার্চ, এপ্রিল, মে, জুন, জুলাই, আগস্ট, সেপ্টেম্বর, অক্টোবর,
+      নভেম্বর, ডিসেম্বর.
+    - Short date (inside list rows, where space is tight):
+      ৩০ ডিসে ২০২৬ is NOT allowed as an abbreviation style; use
+      ৩০/১২/২০২৬ (day/month/year, Bangla numerals, slash separated)
+      OR the full form if it fits. Pick ONE of these two forms for list
+      rows and use it consistently everywhere in the list.
+    - Time: ১২-ঘণ্টা ফরম্যাট with সকাল / দুপুর / বিকাল / সন্ধ্যা / রাত
+      as appropriate, e.g. বিকাল ৫:৩৯. Never "5:39 PM", never 24-hour
+      "17:39" in the UI.
+    - Relative time is allowed ONLY where it already exists today
+      (e.g. ৫ মিনিট আগে, ২ ঘণ্টা আগে, গতকাল), in Bangla with Bangla
+      numerals; the exact date/time must still be available in the
+      order details view.
+    - Date-range inputs: keep the existing control and behaviour; its
+      displayed value/labels follow the Bangla rules above as far as
+      the native control allows. Do not replace a working date control
+      with a custom one just for styling.
+
+5.5 Money: ৳ symbol immediately before the amount, Bangla numerals,
+    thousands separated with commas in the same grouping the app already
+    uses, e.g. ৳১,৪৯৯. No "Tk", no "BDT", no decimal ".00" unless the
+    stored amount truly has paisa. COD amounts, delivery charge, and
+    totals keep their existing values and existing labels translated
+    to Bangla (e.g. ডেলিভারি চার্জ, সর্বমোট) where they appear.
+
+====================================================================
+6. TEXT DISCIPLINE — LABEL + CONTROL ONLY
+====================================================================
+
+6.1 No helper text. No explanatory sentence under any input, filter,
+    card, or section. A label and its control are enough.
+
+6.2 No intro paragraph at the top of the subtab. No "এখানে আপনি দেখতে
+    পারবেন…" text anywhere.
+
+6.3 No repeated descriptions: if the title says বটের অর্ডার, nothing
+    under it explains what bot orders are.
+
+6.4 The only sentences allowed on this subtab are:
+    - the one-line empty-state sentence (11.1),
+    - the one-line error sentence (11.3),
+    - a confirmation dialog's question, if such a dialog already exists
+      (keep its existing wording translated to Bangla, one short line).
+    Everything else is a label, a value, or a button.
+
+6.5 Tooltips: only where an icon-only button needs one, and the tooltip
+    is the button's Bangla label, nothing more.
+
+====================================================================
+7. PAGE STRUCTURE — EXACT ORDER, TOP TO BOTTOM
+====================================================================
+
+The subtab contains exactly these blocks, in exactly this order.
+Nothing above, between, or below them except the collapsed section
+in block E. No extra banner, no extra card, no extra notice.
+
+--------------------------------------------------------------------
+BLOCK A — Header row (one row, compact)
+--------------------------------------------------------------------
+7.1 Left: subtab title "বটের অর্ডার" — 18px, weight 600, colour #1F2937.
+    No subtitle, no description under it.
+7.2 Right (same row on desktop; same row, smaller, on mobile — it must
+    never wrap into its own big box): the connection status, ONE line.
+7.3 Connection status, exactly once on the whole subtab:
+    - A 8px round dot + one short label, nothing else.
+    - Connected: teal dot #0F766E + "XADIK সংযুক্ত" (13px, #374151).
+    - Not connected: marigold dot #F2A007 + "XADIK সংযুক্ত নয়".
+    - Checking/unknown (only if that state exists today): grey dot
+      #9CA3AF + "XADIK যাচাই চলছে".
+    - It is plain inline text with a dot. NOT a card, NOT a banner,
+      NOT a bordered box, no background fill, no icon in a circle,
+      no second line, no "সেটিংসে যান" button unless that exact action
+      exists today — and if it exists, it is a small text link
+      "সেটিংস" (13px, teal) right after the status, still one line.
+    - This status must NOT reappear in the analytics strip, the empty
+      state, the collapsed section, or anywhere else. One place only.
+    - The status value must come from the same real connection state
+      the app already tracks. Never hard-code "সংযুক্ত".
+
+--------------------------------------------------------------------
+BLOCK B — Compact analytics strip (one row, small)
+--------------------------------------------------------------------
+See section 8 for full rules. One slim strip, never big cards.
+
+--------------------------------------------------------------------
+BLOCK C — Toolbar (search + filters + date range, one compact area)
+--------------------------------------------------------------------
+See section 9 for full rules.
+
+--------------------------------------------------------------------
+BLOCK D — Orders list (the main content, owns the first screen)
+--------------------------------------------------------------------
+See section 10... (list rules are in section 10; collapsed sections
+are section 10.6 — read carefully). The list starts immediately under
+the toolbar with no heading above it, or with only the small count
+line defined in 10.1.
+
+--------------------------------------------------------------------
+BLOCK E — Collapsed secondary section (closed by default)
+--------------------------------------------------------------------
+See section 10.6. One collapsed section maximum, at the very bottom.
+
+7.4 Vertical rhythm: 16px gap between blocks on desktop, 12px on
+    mobile. Page padding: 20px desktop, 12px mobile. No block may
+    have internal padding larger than 16px. No empty vertical space
+    taller than 24px anywhere.
+
+====================================================================
+8. ANALYTICS — ONE COMPACT STRIP, HONEST NUMBERS ONLY
+====================================================================
+
+8.1 Replace ALL existing analytics/stat cards with ONE compact strip:
+    - A single white row (border 1px #E5E7EB, radius 10px) containing
+      up to 4 metrics side by side, separated by hairline dividers.
+    - Total strip height: 56–64px on desktop, auto but equally compact
+      on mobile (2×2 grid inside the same single strip container if
+      4-across does not fit — still one container, not 4 cards).
+    - Each metric: value on one line (16px, weight 600, #1F2937;
+      the মোট টাকা value may be teal #0F766E), label under it
+      (12px, #6B7280). No icon, no icon-in-a-circle, no badge, no
+      trend arrow, no percentage-change chip, no mini chart, no
+      gradient, no coloured background per metric.
+    - The strip must never be taller than the toolbar + first list row
+      combined, and must never push the order list below the first
+      screen on a normal phone or desktop window.
+
+8.2 Metrics shown (only from data that already exists; do not invent
+    a new metric to fill space):
+    1. মোট অর্ডার — total bot orders in the currently selected
+       date range / filter context, using the existing count logic.
+    2. অপেক্ষমাণ — bot orders currently in pending status.
+    3. নিশ্চিত — bot orders currently in confirmed status.
+    4. মোট টাকা — sum of bot-order amounts, using the existing sum
+       logic; if the existing logic sums only confirmed/delivered
+       orders, keep that exact logic and label it মোট টাকা (do not
+       silently change what is summed).
+    If one of these values does not exist in current data, drop that
+    metric from the strip rather than showing ০ as a fake placeholder —
+    EXCEPT a genuine zero: if the real count is zero, show ০ honestly.
+    A real zero is fine; an invented zero for a metric we do not have
+    is not.
+
+8.3 The strip respects context honestly: if the existing analytics
+    already follow the selected date range, keep that; if they are
+    all-time totals, keep that. Do not change the meaning of a number
+    while restyling it. The label stays short either way (no helper
+    text explaining the range — the date control already shows it).
+
+8.4 Conversion metric (রূপান্তর হার) — define it honestly or remove it:
+    - Preferred: REMOVE it from the strip unless BOTH inputs below are
+      already available as real data for the same period.
+    - It may be kept ONLY if the app already has, for the same selected
+      date range: (a) the real number of bot orders, and (b) the real
+      number of bot conversations (or chat sessions) that could have
+      produced an order. Then, and only then:
+      রূপান্তর হার = (বট অর্ডার সংখ্যা ÷ বট কথোপকথন সংখ্যা) × ১০০,
+      shown as a Bangla-numeral percentage with at most one decimal,
+      e.g. ১২.৫%.
+    - If the conversation count is unavailable, is from a different
+      period, or is zero, do NOT show ০% and do NOT estimate. Remove
+      the metric from the strip entirely.
+    - Never hard-code, sample, or "approximately" compute this number.
+      No fake numbers anywhere on this subtab: every number displayed
+      must be traceable to existing real data.
+    - If kept, it replaces nothing and is added only if the strip still
+      fits the height limit in 8.1; otherwise it goes into the
+      collapsed বিস্তারিত হিসাব section (10.6) with its definition
+      written as its label context there. In the collapsed section,
+      its definition line is allowed as the single exception to the
+      no-helper-text rule, exactly: "রূপান্তর হার = বট অর্ডার ÷ বট
+      কথোপকথন × ১০০" in 12px #6B7280.
+    - The old undefined conversion card/number must not survive in any
+      form. If in doubt, remove it. A missing metric is acceptable;
+      an unexplained metric is not.
+
+8.5 No charts on this subtab's main view. If a chart exists today, move
+    it into the collapsed বিস্তারিত হিসাব section (10.6), restyled to
+    the section 4 palette, or remove it if it only restated the strip
+    numbers. It must not sit open above the order list.
+
+8.6 When there are zero orders, the strip still shows (with honest
+    zeros) but stays the same compact height. It must NOT grow, and
+    no additional "no data" analytics box may appear.
+
+====================================================================
+9. TOOLBAR — SEARCH, FILTERS, DATE RANGE (ALL PRESERVED)
+====================================================================
+
+9.1 One compact toolbar directly above the list:
+    - Desktop: one row — search input (flexible width, min 220px),
+      then অবস্থা filter, then তারিখ date-range control, then any
+      other existing filter, then reset (মুছুন) if it exists today.
+    - Mobile: search full width on its own row; filters in a second
+      row, two per row, each at least 44px tall touch target. No
+      horizontal scrolling of the toolbar, no clipped controls.
+    - The toolbar is NOT inside a big card. Either plain on the page
+      background, or one white container with 12px padding. No title
+      above it, no label row above the controls (labels, where needed,
+      are inside/placeholder of the control or a small 12px label
+      directly attached to it — pick one style and be consistent).
+
+9.2 Search: keep the existing search behaviour and fields exactly.
+    Placeholder exactly: নাম, মোবাইল বা অর্ডার নম্বর খুঁজুন
+    (adjust only if today's search truly searches different fields —
+    then the placeholder names those fields, in Bangla, same style).
+    Search icon inside the input (existing icon set), 16px, #6B7280.
+    A clear (×) button appears only when there is text, if that
+    behaviour exists today or is trivially part of the existing input.
+
+9.3 Status filter: keep every existing status option and its value;
+    labels in Bangla (সব অবস্থা first). Same filtering behaviour.
+
+9.4 Date range: keep the existing control, options, and behaviour
+    (সব সময় / আজ / গত ৭ দিন / গত ৩০ দিন / এই মাস / নির্দিষ্ট তারিখ,
+    or exactly the options that exist today, translated). Changing
+    the range must update list and strip exactly as it does today.
+
+9.5 Any other existing filter/control in this subtab's toolbar (engine/
+    source selector, sort control, refresh button, export button —
+    whatever truly exists today) is preserved in this toolbar, in
+    Bangla, compact. Do not drop a working control for looks, and do
+    not add a new control that did not exist.
+
+9.6 Control styling: height 40px desktop / 44px mobile, white
+    background, 1px #E5E7EB border, radius 8px, text 14px #1F2937,
+    focus border teal #0F766E with a subtle teal focus ring. No beige
+    input backgrounds. Selected/active filter state: teal text or
+    teal border — not a filled marigold pill.
+
+9.7 Filter/search state must survive exactly as it does today (same
+    state handling, same defaults on load). Default view on load is
+    the same default as today (same default date range, same default
+    status filter) — this rebuild does not change defaults.
+
+====================================================================
+10. ORDERS LIST — FIRST, COMPACT, COMPLETE
+====================================================================
+
+10.1 Count line: directly above the list, one small line only if a
+     count is shown today or is needed for clarity:
+     "মোট ১২টি অর্ডার" (13px, #6B7280), reflecting the current
+     search/filter/date context. If search/filter is active and the
+     count differs from the strip total, this line shows the filtered
+     count. No heading, no description beside it.
+
+10.2 Desktop layout (≥1024px): a clean table inside one white container
+     (border 1px #E5E7EB, radius 10px, overflow hidden):
+     - Columns, in this order: অর্ডার | ক্রেতা | পণ্য | টাকা | অবস্থা | সময়
+       plus a final narrow action column with no header text (only if
+       row actions exist today).
+     - Header row: 12px, weight 600, #6B7280, background #F9FAFB,
+       height 40px, hairline bottom border. No uppercase English,
+       no letter-spacing tricks on Bangla text.
+     - Body rows: height 52–56px, 14px text, hairline row dividers
+       #E5E7EB, hover background #F9FAFB. No zebra striping in beige
+       or any colour; either plain white rows or the hover only.
+     - অর্ডার cell: order ID as stored (Latin digits, 13px, weight
+       500) — one line. No badge around it.
+     - ক্রেতা cell: customer name (14px, #1F2937) on line one; phone
+       number as stored (12px, #6B7280) on line two. Two lines max,
+       truncated with ellipsis if long.
+     - পণ্য cell: product name(s) as stored, one line truncated;
+       if multiple items, show first item + "+২টি" style count in
+       Bangla numerals (e.g. "কুর্তি +২টি"). Quantity, if shown today,
+       in Bangla numerals.
+     - টাকা cell: amount per 5.5, right-aligned, weight 600.
+       COD/due indication only if it exists today, as small 12px
+       #6B7280 text under the amount (e.g. ক্যাশ অন ডেলিভারি) —
+       not a badge.
+     - অবস্থা cell: the ONE allowed badge per order (4.10): pill,
+       12px, padding 2px 10px, Bangla status label.
+     - সময় cell: date per 5.4 (13px, #374151), time under it
+       (12px, #6B7280) if time is shown today.
+     - Action cell: existing actions only, as small icon buttons
+       (32px) with Bangla tooltips, or one "বিস্তারিত" text button
+       (13px, teal) if that is today's pattern. Keep today's actions
+       and handlers identical.
+
+10.3 Mobile layout (<1024px, and it must be perfect at 360–390px):
+     - The table becomes a list of compact rows/cards: ONE white
+       container, rows separated by hairlines (preferred), or
+       individual white cards with 8px gap — pick one, consistently.
+       No card taller than ~92px for a normal order.
+     - Each row shows, without opening anything: customer name +
+       status badge on the first line (name left, badge right);
+       product summary on the second line (13px, #6B7280, truncated);
+       amount (weight 600) + date/time (12px, #6B7280) on the third
+       line (amount left, time right). Order ID shown small (12px,
+       #6B7280) with the customer line or the product line.
+     - Tapping a row does whatever tapping/clicking a row does today
+       (opens details, if that is today's behaviour). Existing action
+       buttons remain reachable; do not hide a working action behind
+       a gesture that did not exist before.
+     - No horizontal scrolling. No clipped badge, amount, or button.
+       Long names/products truncate with ellipsis, never wrap the row
+       into a tall block.
+
+10.4 Order details: keep the existing details view (drawer, modal, or
+     expanded row — whatever exists today) and ALL fields/actions in
+     it. Restyle it only to match sections 4–6: white surface, Bangla
+     labels, Bangla numerals/dates/money, label + value rows, no
+     helper paragraphs, no extra badges, status shown once. Do not
+     remove any field (address, phone, items, charges, notes, source,
+     timestamps — everything that shows today still shows).
+
+10.5 Sorting/pagination: keep today's sort order and pagination/
+     load-more exactly. Pagination controls, if present, sit under
+     the list, compact, Bangla numerals, teal active page.
+
+10.6 Collapsed secondary section (Block E):
+     - Exactly ONE collapsed section at the bottom, titled
+       "বিস্তারিত হিসাব", closed by default on every load.
+     - Header row: title 14px weight 600 #1F2937 + chevron icon;
+       height 44px; white container, hairline border, radius 10px.
+       No description text in the header.
+     - Inside it goes ONLY secondary material that exists today and
+       does not belong in the main view: detailed breakdowns (by
+       status, by source/engine, by day), the chart if one exists
+       (8.5), and the conversion definition if conversion is kept
+       there (8.4). Restyle contents to sections 4–6.
+     - If NO such secondary material exists today, do not invent this
+       section. No empty collapsible, no placeholder content.
+     - Nothing else on the subtab is collapsible, and nothing else
+       starts open that should be closed. The list, strip, and
+       toolbar are always visible; everything secondary is behind
+       this one closed section or inside order details.
+
+10.7 No duplicate information: a value shown in the strip is not
+     repeated as a card in the list area; the connection status is
+     not repeated (7.3); the subtab title is not repeated as a list
+     heading. Each fact appears once, in its one place.
+
+====================================================================
+11. EMPTY, LOADING, AND ERROR STATES — COMPACT, HONEST
+====================================================================
+
+11.1 Empty state (no bot orders at all, or none matching the current
+     search/filter/date):
+     - ONE compact block inside the list container: total height
+       120–160px maximum. Never a full-screen empty box, never
+       multiple stacked empty cards.
+     - Content: one small icon (existing icon set, 28px, #9CA3AF —
+       no illustration, no emoji), heading "এখনো কোনো বট অর্ডার নেই"
+       (15px, weight 600, #374151), and ONE short sentence under it
+       (13px, #6B7280), e.g. "বট থেকে অর্ডার এলে এখানে দেখা যাবে।"
+     - If the emptiness is caused by search/filter/date (orders exist
+       but none match), heading is "কোনো অর্ডার পাওয়া যায়নি" and the
+       sentence is "খোঁজ বা ফিল্টার বদলে আবার দেখুন।" — and if a reset
+       action exists, a small teal text button "মুছুন" under it.
+     - The analytics strip above stays compact with honest zeros
+       (8.6). The toolbar stays usable. The connection status stays
+       in its one header line and is NOT repeated in the empty state.
+     - No "connect XADIK" promotional box, no setup guide, no feature
+       list in the empty state. If a genuine setup action exists today
+       for the not-connected case, it remains only as the small
+       "সেটিংস" link in 7.3.
+
+11.2 Loading state: keep today's loading mechanism; display is one
+     compact line/block in the list area: small teal spinner +
+     "লোড হচ্ছে…" (13px, #6B7280), height ≤120px. No skeleton stat
+     cards, no shimmering beige blocks. The strip may show "—" for
+     values while loading; it must not flash fake zeros then jump,
+     if today's behaviour avoids that — preserve today's behaviour.
+
+11.3 Error state: one compact block in the list area (height ≤160px):
+     heading "অর্ডার লোড করা যায়নি" (15px, weight 600, #991B1B),
+     one short sentence in Bangla (13px, #6B7280) without technical
+     jargon or raw error codes, and the existing retry action as a
+     small teal button "আবার চেষ্টা করুন" — only if retry exists
+     today; otherwise keep today's recovery path. Preserve today's
+     fallback data behaviour behind this state (1.4).
+
+====================================================================
+12. TYPOGRAPHY AND SPACING SCALE (EXACT)
+====================================================================
+
+12.1 Font family: Noto Sans Bengali (5.1) everywhere on this subtab.
+12.2 Sizes: title 18px/600; section title 14px/600; body/list 14px/400;
+     secondary 13px; labels/captions 12px; strip value 16px/600;
+     badge 12px/500. Nothing on this subtab is larger than 18px.
+     No 24px+ stat numbers, no display headings.
+12.3 Line height: 1.5 for Bangla text (Bangla glyphs need the room);
+     single-line cells may use 1.4.
+12.4 Spacing: 4px base unit. Gaps between blocks 16px desktop /
+     12px mobile. Container padding 12–16px. Row padding 12px
+     horizontal. No margin larger than 24px anywhere on the subtab.
+12.5 Icons: existing project icon set only, 16px in controls,
+     18px maximum anywhere, stroke style consistent with the rest of
+     admin, colour #6B7280 (teal only for the active/primary action).
+     No emoji icons. No icon inside a coloured circle/square tile.
+
+====================================================================
+13. RESPONSIVE RULES — MOBILE AND DESKTOP BOTH PERFECT
+====================================================================
+
+13.1 Breakpoints: use the project's existing breakpoints; the list
+     switches table → compact rows below 1024px, and the toolbar
+     stacks below 768px (or the project's equivalent — behaviour
+     matters, not the exact pixel).
+13.2 At 360px and 390px width: no horizontal scroll, no overlap, no
+     clipped text except intentional ellipsis truncation, status
+     badge fully visible, amount fully visible, all controls
+     reachable with a 44px minimum touch height.
+13.3 At desktop widths (1280px and wider): content uses the same
+     max-width behaviour as the rest of admin; the table columns
+     distribute sensibly (ক্রেতা and পণ্য flexible, টাকা/অবস্থা/সময়
+     compact); the strip's 4 metrics spread across the full width
+     inside their one container. No narrow column stranded on the
+     left with empty space on the right.
+13.4 The header row (title + one-line status) fits on one line at
+     360px. If it truly cannot, the status moves to a second line
+     directly under the title, still plain inline text, still no box.
+13.5 Test the result at 360px, 390px, 768px, 1024px, and 1440px.
+     Every width must look intentional. No width may show the old
+     beige, old cards, or a half-applied design.
+
+====================================================================
+14. IMPLEMENTATION RULES
+====================================================================
+
+14.1 Reuse existing components, hooks, and data flow. This is a
+     restyle/rearrange of one subtab's JSX/markup and styles — not a
+     rewrite of its logic. Keep component props and handler signatures
+     working as they do today.
+
+14.2 Scope styles to this subtab. Do not change global admin styles,
+     global fonts, or shared components in a way that alters any other
+     page. If a shared component must be touched, the change must be
+     additive/opt-in so every other screen renders exactly as before.
+
+14.3 Remove dead UI code from this subtab (old stat cards, old status
+     box, old helper texts, unused badge components) instead of
+     hiding it with CSS. Do not leave the old design in the DOM.
+
+14.4 No new libraries, no new font loads, no new API calls, no new
+     data fetching for this redesign. If a displayed value is not
+     already available, the element is dropped (8.2, 8.4) — never
+     fetched or fabricated.
+
+14.5 Accessibility: real <button>/<input>/<select> semantics preserved;
+     every icon-only button has a Bangla aria-label; focus states
+     visible (teal ring); status is conveyed by text, not colour
+     alone; the collapsed section header is a button with
+     aria-expanded.
+
+14.6 Performance: no added render loops, no layout shift when data
+     loads (strip and toolbar keep their height), no heavy animation.
+     At most a 150ms ease on hover/collapse. No entrance animations.
+
+14.7 Do not rename routes, subtab keys, or stored values. The subtab
+     still opens from the same place, with the same URL/state, and
+     deep-linking/refresh behaviour is unchanged.
+
+====================================================================
+15. WHAT "DONE" LOOKS LIKE — ACCEPTANCE CHECKLIST
+====================================================================
+
+Before finishing, verify EVERY item. If any item fails, fix it.
+
+[ ] Only the বটের অর্ডার subtab changed; every other tab/subtab/page
+    renders and behaves exactly as before.
+[ ] No Cloudflare Worker code written, edited, or mentioned.
+[ ] TEST only; no production deploy step added.
+[ ] First screen (mobile and desktop) is owned by the toolbar + order
+    list, not by analytics. Analytics = one compact strip (≤64px
+    tall on desktop), no stat cards anywhere.
+[ ] XADIK status appears exactly once: one line, dot + short label,
+    in the header row. No status box anywhere. Value is the real
+    connection state, not hard-coded.
+[ ] Zero beige/tan/sand colour anywhere on the subtab. Palette is
+    exactly section 4: ivory #FFF9EC page, white surfaces, teal
+    #0F766E, marigold #F2A007 sparingly, neutral greys.
+[ ] Font is Noto Sans Bengali everywhere on the subtab; Hind Siliguri
+    appears nowhere in this subtab's rendering.
+[ ] Every UI string is Bangla (exceptions only per 5.2). No English
+    heading, label, placeholder, or button remains.
+[ ] All presented numbers are Bangla numerals; identifiers (order ID,
+    phone, tracking) unchanged as stored. No mixed-numeral screen.
+[ ] All dates are Bangla day-first format (5.4); no US format, no
+    English month name, no "PM/AM" anywhere.
+[ ] Money shows ৳ + Bangla numerals (5.5); values unchanged.
+[ ] No helper text, no intro paragraph, no explanatory sentences
+    except the allowed empty/error lines (6.4) and the conversion
+    definition inside the collapsed section if applicable (8.4).
+[ ] Badges exist only as: one status badge per order. Nothing else
+    is badged/chipped/pilled.
+[ ] Conversion metric is either removed, or computed exactly as
+    বট অর্ডার ÷ বট কথোপকথন × ১০০ from real same-period data with
+    its definition shown in the collapsed section. No undefined or
+    invented percentage anywhere. No fake number anywhere.
+[ ] Search works on the same fields as before; placeholder is the
+    Bangla text in 9.2.
+[ ] Every existing filter and the date-range control still exist,
+    still work, and keep today's defaults and behaviour.
+[ ] Every order that showed before still shows with the same values;
+    every count is the same number as before (numeral style aside).
+[ ] Every existing order action still exists and works; order details
+    still show every field they showed before.
+[ ] Fallback behaviour preserved: unavailable/empty/failed bot-order
+    source behaves exactly as before, behind the compact states.
+[ ] Empty state is one compact block (≤160px), correct Bangla text,
+    different text for "no orders" vs "no match" (11.1). No giant
+    empty boxes even with zero orders.
+[ ] Loading and error states are compact, Bangla, and honest (11.2,
+    11.3); retry preserved if it existed.
+[ ] Secondary material (breakdowns/chart) is inside ONE collapsed
+    বিস্তারিত হিসাব section, closed by default — or absent entirely
+    if none existed. Nothing secondary starts open.
+[ ] Desktop table matches 10.2 (columns, order, heights, alignment);
+    mobile rows match 10.3 and are perfect at 360px and 390px with
+    no horizontal scroll or overlap.
+[ ] Header fits one line (title left, status right) at desktop and
+    mobile widths (13.4).
+[ ] Typography/spacing match section 12; nothing larger than 18px;
+    no gradients, no glass, no emoji icons, no AI-template look.
+[ ] Old design code removed, not CSS-hidden (14.3). No new library,
+    font, API call, or data fetch added (14.4).
+[ ] Nothing existing is broken: subtab opens from the same place,
+    refresh/deep-link works, other chat-bot subtabs untouched.
+
+When all boxes pass, stop. Do not add extra features, extra sections,
+or "improvements" beyond this prompt. Report briefly what was changed
+in this subtab only.

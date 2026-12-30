@@ -1,0 +1,547 @@
+Prompt file: 88-unanswered-subtab-complete-rebuild-detailed-prompt (this line is only a label for the owner — AI Studio must ignore this line completely.)
+
+TASK: COMPLETE REBUILD OF THE "উত্তর হয়নি" (UNANSWERED) SUBTAB INSIDE /admin/chat-bot — KenaX BD TEST ONLY
+
+You are working on the KenaX BD admin panel, TEST environment only.
+Target screen: /admin/chat-bot → subtab "উত্তর হয়নি" (Unanswered questions).
+This is a complete visual and interaction rebuild of that ONE subtab only.
+Read this whole prompt first, then implement exactly as specified. Do not improvise a different layout, do not invent extra sections, and do not "improve" anything outside the scope below.
+
+====================================================================
+1. SCOPE — WHAT TO CHANGE AND WHAT NEVER TO TOUCH
+====================================================================
+
+CHANGE ONLY:
+- The visual layout, spacing, typography, colours, and interaction behaviour of the "উত্তর হয়নি" subtab inside /admin/chat-bot.
+- The list presentation of unanswered questions (collapsed rows, one expanded at a time).
+- Search, filter, sort, bulk selection, bulk teach, bulk dismiss inside this subtab.
+- The teach-to-knowledge interaction presentation inside this subtab (the underlying teach function itself must keep working exactly as it does now — see Section 12).
+- Empty, loading, and error states of this subtab.
+
+NEVER TOUCH:
+- Production. This change is TEST only. Do not change any production configuration, production data, production keys, or production deploy settings.
+- Cloudflare Worker code. The Worker is completely out of scope. Do not write, edit, suggest, or deploy any Worker code. Do not change any Worker route, secret, or environment variable. If something in this task seems to need a Worker change, stop and leave that part alone — the owner handles Workers separately.
+- Any other subtab of /admin/chat-bot (Bot Profile / Bot Settings, Knowledge / জ্ঞানভাণ্ডার, Inbox / ইনবক্স, engine/provider selector, connection settings). Their layout, data, and behaviour must remain exactly as they are.
+- The storefront, checkout, orders, products, customers, payments, courier, analytics, or any other admin screen.
+- The chatbot engine logic: how answers are generated, which engine is selected (XADIK AI / own Gemini / OpenAI / OFF), per-store identity, per-store knowledge sets, per-store conversations, per-store orders.
+- The XADIK connection state, the auto-connection snapshot, and the manual Edit-connection form. Do not save anything over the auto-connection. Do not reset, disconnect, or re-connect anything.
+- Existing unanswered-question records. No record may be lost, duplicated, re-created, or silently modified by this rebuild. Counts must stay truthful.
+- The fallback behaviour: if the unanswered data cannot load, the existing fallback/error handling must still work (see Section 15). Do not remove any existing fallback.
+
+BREAK NOTHING RULE:
+- Every button, action, and data flow that works today in this subtab must still work after the rebuild: viewing an unanswered question, teaching an answer into knowledge, dismissing/removing an item, seeing the correct total count, and seeing new unanswered questions appear.
+- If you are unsure whether a piece of existing behaviour is intentional, preserve it. Preservation always wins over redesign.
+
+====================================================================
+2. WHY THIS REBUILD — THE OWNER'S VERIFIED COMPLAINTS (FIX ALL OF THEM)
+====================================================================
+
+The owner inspected the current "উত্তর হয়নি" subtab on TEST and rejected it. The verified defects are:
+
+1. Hijibi (messy/cluttered): too much text, too many badges, too many boxes inside boxes. The screen looks crowded and amateur, not like a real developer built it.
+2. Beige/cream-brown background blocks everywhere. The owner does not want beige. Remove every beige, sand, tan, and muddy cream surface from this subtab.
+3. Mixed language: Bangla and English labels mixed randomly on the same screen, and mixed Bangla numerals (১২৩) and English numerals (123) in the same view. This must become one consistent system (Section 5).
+4. Everything is open at once: currently 5 expanded textareas are open simultaneously, each with its own big box. The owner cannot scan the list. This is the single worst defect.
+5. Oversized boxes: each unanswered item takes a huge vertical block even before the owner decides to act on it.
+6. Repeated XADIK status box: a large status/connection box is repeated inside this subtab even though connection status already lives elsewhere. It wastes the top of the screen.
+7. No bulk actions: the owner must handle items one by one. There is no way to select several and teach/dismiss together.
+8. No search: with many unanswered questions, the owner cannot find a specific one.
+9. Delete is too prominent: the delete/remove action is visually louder than the main teach action, inviting accidental destructive taps.
+10. Helper/explanation text everywhere: paragraphs explaining obvious things. The owner wants label + control only.
+
+Every one of these 10 defects must be visibly fixed. If any one of them is still present after your build, the task has failed.
+
+====================================================================
+3. DESIGN SYSTEM — EXACT COLOURS, FONT, AND SURFACES
+====================================================================
+
+COLOURS (use exactly these; do not substitute near-matches):
+- Primary teal: #0F766E — primary buttons (শেখান / Teach), active states, selected row accent, focus rings, links.
+- Teal dark (hover/pressed only): #0B5E57.
+- Teal tint (selected row background, soft highlight only): #E6F4F1.
+- Marigold accent: #F2A007 — used sparingly: the count pill in the subtab header, the small "নতুন" dot on unread/new items, and the bulk-action bar accent line. Marigold is an accent, never a large background.
+- Ivory page background: #FFF9EC — the subtab background only.
+- Card/row surface: #FFFFFF (pure white). Rows sit on white over the ivory background so each row reads as one clean unit.
+- Border: #E7E0CF (soft warm hairline) for row borders and dividers. Hairlines only — no thick borders, no double borders.
+- Primary text: #1F2937.
+- Secondary/muted text: #6B7280.
+- Danger (delete only, de-emphasised): text #B42318, used only as small text/icon, never as a filled red button in the row.
+- Success confirmation (after teach): teal #0F766E text with a small check icon; no green banner blocks.
+
+ABSOLUTELY NO BEIGE:
+- No beige, sand, tan, khaki, or muddy cream fills anywhere in this subtab: not on cards, not on the status area, not on textarea backgrounds, not on badge backgrounds, not on hover states.
+- The only warm tone allowed is the ivory page background #FFF9EC and the marigold accent #F2A007 in the small places listed above.
+- Textarea/input background: #FFFFFF with the hairline border. Never beige, never grey-beige.
+
+FONT:
+- Font family for the whole subtab: "Noto Sans Bengali", with system sans fallback.
+- Do NOT use Hind Siliguri anywhere in this subtab. If Hind Siliguri is loaded globally, this subtab must explicitly override to Noto Sans Bengali.
+- Weights: 400 regular, 500 medium, 600 semibold, 700 bold. No other weights.
+- Sizes (desktop and mobile the same unless noted):
+  - Subtab title: 18px, weight 700.
+  - Row question text: 15px, weight 600, line-height 1.45.
+  - Row meta text (time, store, source): 12.5px, weight 400, muted colour.
+  - Labels above inputs: 13px, weight 600.
+  - Input/textarea text: 14.5px, weight 400, line-height 1.55.
+  - Buttons: 14px, weight 600.
+  - Count pill: 12.5px, weight 700.
+  - Status line: 12.5px, weight 500, muted.
+- No letter-spacing tricks on Bangla text. Bangla must render with normal shaping; never apply uppercase transforms to Bangla.
+
+SHAPE AND SPACING:
+- Row corner radius: 12px. Button radius: 10px. Input radius: 10px. Pill radius: 999px.
+- Shadows: none, or at most one very soft shadow (0 1px 2px rgba(31,41,55,0.04)) on white rows. No heavy drop shadows, no glows, no gradients on surfaces. The only gradient allowed anywhere is none — keep this subtab flat and clean.
+- Spacing scale: 4 / 8 / 12 / 16 / 24px only. Page padding: 16px mobile, 24px desktop.
+- Row padding: 12px 14px. Gap between rows: 8px.
+- No box-inside-box-inside-box. Maximum nesting: ivory page → white row → (when expanded) one input area. Nothing deeper.
+
+NO AI FEEL:
+- The result must look like a careful human developer built it for a real shop admin: restrained, consistent, quiet.
+- No decorative emoji in the UI. No sparkle icons, no robot illustrations, no "AI-powered" badges, no gradient text, no glassmorphism, no oversized rounded blobs.
+- Icons: simple line icons only (search, chevron, check, x, trash, book/knowledge, clock), consistent 18px size, 1.75px stroke, muted colour unless active.
+
+====================================================================
+4. OVERALL LAYOUT — TOP TO BOTTOM, EXACT ORDER
+====================================================================
+
+The subtab contains exactly these blocks, in exactly this order, and nothing else:
+
+1. Header row: title "উত্তর হয়নি" + count pill + (right side) refresh icon button.
+2. One-line status line (compact, single line — Section 6).
+3. Search + filter + sort toolbar (Section 7).
+4. Bulk action bar — visible ONLY when at least one row is selected (Section 9). When nothing is selected, this bar does not exist in the layout (no empty placeholder space).
+5. The list of collapsed rows (Section 8), with at most ONE row expanded at a time (Section 10).
+6. Pagination or "আরও দেখান" (show more) control at the bottom, only if the list is longer than one page (Section 8.6).
+7. Empty / loading / error state replaces blocks 5–6 when applicable (Section 15).
+
+Nothing else may be added: no intro paragraph, no "how it works" card, no tips box, no repeated connection panel, no statistics cards, no chart, no footer note inside the subtab.
+
+DESKTOP LAYOUT (viewport ≥ 1024px):
+- Content max-width: 920px, left-aligned within the admin content area (do not centre it in a narrow column with huge side gaps; follow the existing admin content width if it is smaller).
+- Header row: title left, refresh right, same baseline.
+- Toolbar: one horizontal row — search field grows to fill, filter select fixed ~180px, sort select fixed ~180px.
+- Rows full width of the content column.
+
+MOBILE LAYOUT (viewport < 768px):
+- Page padding 16px. Title 17px.
+- Toolbar stacks: search field full width on its own line; filter and sort side by side (50/50) on the next line.
+- Row question text may wrap to 2 lines maximum in collapsed state (then ellipsis).
+- Expanded panel buttons: primary teach button full width; dismiss and delete as a quiet secondary row beneath it (Section 10.4).
+- Bulk action bar sticks to the bottom of the viewport on mobile so the owner can act without scrolling back up (Section 9.4).
+- No horizontal scrolling anywhere. No element may overflow the viewport width at 360px, 375px, or 390px.
+
+TABLET (768px–1023px): follow desktop layout with 20px padding; toolbar stays one row if it fits without squeezing the search field below 220px, otherwise stack like mobile.
+
+====================================================================
+5. LANGUAGE AND NUMERALS — ONE CONSISTENT SYSTEM
+====================================================================
+
+- ALL visible labels in this subtab are Bangla. No English labels, no English button text, no English placeholder text, no English empty-state text.
+- The only exceptions: proper names that are already brand names (XADIK, KenaX BD) and the store's own name if it is written in English by the owner. Everything else is Bangla.
+- Numerals: counts, times and dates inside Bangla text use Bangla numerals (০১২৩৪৫৬৭৮৯) consistently, matching the other chat subtabs. Latin digits only inside technical identifiers, phone numbers and IDs exactly as stored. Never mix both systems for the same kind of value.
+- Dates/times: short relative time in Bangla words with Bangla numerals. Examples: "এইমাত্র", "৫ মিনিট আগে", "২ ঘণ্টা আগে", "গতকাল", "৩ দিন আগে", or a short Bangla date if older than ৭ days.
+- The customer's original question text is shown exactly as the customer wrote it — never translate, never rewrite, never "clean up" the customer's words.
+- No helper text. Labels only. If a control needs a label, the label is the whole explanation. Do not add sentences under inputs, under buttons, or under the title.
+  - Wrong: a paragraph under the textarea explaining that teaching saves the answer.
+  - Right: label "উত্তর লিখুন" above the textarea, button "শেখান" below it. Nothing more.
+
+EXACT BANGLA LABELS TO USE (copy character for character):
+- Subtab title: উত্তর হয়নি
+- Status line labels: সংযুক্ত / সংযোগ নেই / যাচাই চলছে (see Section 6)
+- Search placeholder: প্রশ্ন খুঁজুন
+- Filter label: অবস্থা
+- Filter options: সব / নতুন / দেখা হয়েছে
+- Sort label: সাজান
+- Sort options: নতুন আগে / পুরনো আগে
+- Select-all checkbox label: সব নির্বাচন
+- Bulk bar text: "{n}টি নির্বাচিত" (English numeral for n)
+- Bulk teach button: একসাথে শেখান
+- Bulk dismiss button: বাদ দিন
+- Bulk clear selection: নির্বাচন মুছুন
+- Row meta: store name as-is; time as relative time above
+- New indicator: a small marigold dot only — no "নতুন" badge text on every row (the filter uses the word নতুন; rows use only the dot)
+- Expanded panel label: উত্তর লিখুন
+- Expanded textarea placeholder: এই প্রশ্নের উত্তর লিখুন…
+- Teach button: শেখান
+- Teach-and-next button (optional, Section 10.5): শিখিয়ে পরেরটি
+- Dismiss button: বাদ দিন
+- Delete action: মুছে ফেলুন
+- Delete confirm title: মুছে ফেলবেন?
+- Delete confirm body: এই প্রশ্নটি তালিকা থেকে মুছে যাবে।
+- Delete confirm buttons: মুছে ফেলুন / থাক
+- Bulk dismiss confirm title: বাদ দেবেন?
+- Bulk dismiss confirm body: "{n}টি প্রশ্ন বাদ যাবে। এগুলো জ্ঞানভাণ্ডারে যাবে না।"
+- Bulk dismiss confirm buttons: বাদ দিন / থাক
+- Success toast after single teach: শেখানো হয়েছে
+- Success toast after bulk teach: "{n}টি শেখানো হয়েছে"
+- Success toast after dismiss: বাদ দেওয়া হয়েছে
+- Error toast: হয়নি, আবার চেষ্টা করুন
+- Empty state title: কোনো উত্তর-বাকি প্রশ্ন নেই
+- Empty state line: সব প্রশ্নের উত্তর দেওয়া হয়েছে।
+- Search-no-result title: কিছু পাওয়া যায়নি
+- Search-no-result line: অন্য শব্দ দিয়ে খুঁজুন।
+- Loading text: লোড হচ্ছে…
+- Error state title: লোড হয়নি
+- Error state button: আবার চেষ্টা করুন
+- Show more button: আরও দেখান
+- Knowledge hint inside expanded panel (one short line maximum, muted, only this): শেখালে এই উত্তর জ্ঞানভাণ্ডারে থাকবে।
+
+Do not invent additional visible strings beyond this list except the customer's own question text, the store name, and relative times.
+
+====================================================================
+6. COMPACT ONE-LINE STATUS (REPLACES THE REPEATED XADIK STATUS BOX)
+====================================================================
+
+- Delete the large repeated XADIK status/connection box from this subtab completely. It must not appear here in any form: no card, no banner, no bordered panel, no logo block.
+- Replace it with ONE single line of small muted text directly under the header row, height exactly one line, no background fill, no border, no padding box.
+- The line shows, separated by a middle dot "·":
+  - A small status dot (8px circle): teal #0F766E when connected, marigold #F2A007 when checking, muted grey #9CA3AF when not connected.
+  - Status word: সংযুক্ত / যাচাই চলছে / সংযোগ নেই — reflecting the real existing connection state (read it from the same source the old box used; do not fake it, do not hardcode "সংযুক্ত").
+  - Engine name as currently selected (e.g. XADIK AI, or the owner's own engine name exactly as stored).
+  - Store name (the currently selected store).
+  - Example rendered line: "● সংযুক্ত · XADIK AI · KenaX BD"
+- This line is read-only information. It is not a button, not a link, and tapping it does nothing. Connection management stays where it already lives (Bot Settings / connection area) — do not duplicate those controls here.
+- If the connection state is genuinely unknown while loading, show "যাচাই চলছে" — never show a wrong confident state.
+- The status line must never wrap to two lines on mobile: if space is tight, truncate the store name with ellipsis, keep the dot + status word always visible.
+
+====================================================================
+7. SEARCH, FILTER, SORT TOOLBAR
+====================================================================
+
+7.1 SEARCH
+- One search input with a magnifier icon inside the left, placeholder "প্রশ্ন খুঁজুন".
+- Search filters the list live as the owner types (debounce ~250ms is fine). Match against the customer's question text (case-insensitive for Latin letters; Bangla substring match). Also match against any already-drafted answer text if drafts exist.
+- When the search field has text, show a small × clear button inside the right of the field. Tapping it clears the search and restores the full list.
+- Search must work over the full unanswered set, not only over the currently displayed page. If data is paginated from the server, send the search term to the existing data source; if all records are already loaded client-side, filter client-side. Either way, results must be complete and counts truthful.
+- While a search is active, the count pill in the header still shows the TOTAL unanswered count (not the filtered count). The filtered result count is shown as small muted text at the right end of the toolbar: "{n}টি পাওয়া গেছে" — only while searching/filtering; hidden otherwise.
+
+7.2 FILTER (অবস্থা)
+- A select with exactly three options: সব / নতুন / দেখা হয়েছে.
+- "নতুন" = items not yet opened/expanded by the owner. "দেখা হয়েছে" = items the owner has expanded at least once but not yet taught or dismissed.
+- If the existing data model has no seen/unseen flag, derive it safely: mark an item as seen in local UI state when expanded, and persist it only if an existing field/mechanism already supports it. Do NOT invent a new backend schema and do NOT require a Worker change for this. If persistence is not possible without backend changes, session-level seen state is acceptable — but the filter must still work within the session and must never break the list.
+- Default filter: সব.
+
+7.3 SORT (সাজান)
+- A select with exactly two options: নতুন আগে (newest first) / পুরনো আগে (oldest first).
+- Default: নতুন আগে.
+- Sorting is by the question's received time. Ties keep a stable order (do not reshuffle equal-time items on every render).
+
+7.4 TOOLBAR BEHAVIOUR
+- Changing search/filter/sort never loses typed draft answers in expanded or previously expanded rows (drafts are preserved per item — Section 10.6).
+- Changing search/filter/sort collapses any expanded row (so the owner is never looking at an expanded item that no longer matches), but keeps its draft.
+- Selection (checkboxes) is cleared when search/filter changes, to prevent acting on invisible items. Sort change keeps selection.
+
+====================================================================
+8. THE LIST — COLLAPSED ROWS (THE DEFAULT STATE OF EVERYTHING)
+====================================================================
+
+8.1 CORE RULE
+- Every unanswered question starts COLLAPSED. On first load, ZERO textareas are open. Zero. Not five, not one — zero, until the owner taps a row.
+- At most ONE row may be expanded at any moment (Section 10). Expanding a second row automatically collapses the first (its draft is kept).
+
+8.2 COLLAPSED ROW CONTENT (exactly this, nothing more)
+Each collapsed row is one white rounded rectangle (12px radius, hairline border) containing a single horizontal line of content:
+- Left: a checkbox (for bulk selection), 18px, teal when checked.
+- Next: a small marigold dot (8px) ONLY if the item is new/unseen. Seen items have no dot and no placeholder gap shift — keep text alignment identical whether the dot exists or not (reserve the dot's space or overlay it; text must not jump).
+- Middle (grows): the customer's question text, ONE line on desktop, up to TWO lines on mobile, then ellipsis. Weight 600, 15px. No quotation marks added around it, no "প্রশ্ন:" prefix label.
+- Under the question (same middle column, second line, muted 12.5px): relative time · store name. Example: "2 ঘণ্টা আগে · KenaX BD". Nothing else in the meta line — no badges, no source chips, no engine tags, no ID numbers.
+- Right: a chevron-down icon (muted) indicating the row can expand. When expanded, the chevron rotates to chevron-up.
+- NO buttons inside the collapsed row. No teach button, no delete button, no dismiss button visible while collapsed. Actions live only inside the expanded panel (and in the bulk bar). This is what makes the list scannable.
+- NO badges of any kind on rows: no "Unanswered" badge, no "Pending" badge, no category badge, no priority badge. The whole subtab is unanswered questions; repeating that on every row is the hijibi the owner rejected.
+
+8.3 ROW HEIGHT AND DENSITY
+- Collapsed row height: approximately 56–64px including meta line. A screenful must show many questions at once (at least 8–10 rows visible on a typical phone screen, more on desktop). If only 3–4 items fit on screen, the rows are still too big — shrink padding/text until they fit.
+- Gap between rows: 8px. No divider lines between rows (the white cards on ivory already separate them).
+
+8.4 ROW INTERACTION
+- Tapping/clicking anywhere on the row (except the checkbox) expands it. Tapping again collapses it.
+- Tapping the checkbox only toggles selection; it must NOT expand/collapse the row.
+- Hover (desktop): very subtle background shift to #FFFCF4 or border darkening — no beige hover, no lift/shadow animation.
+- Keyboard: rows are focusable; Enter/Space toggles expansion; checkbox reachable by Tab; visible teal focus ring.
+- Selected rows (checkbox checked): teal-tint background #E6F4F1 and teal border. Unselected rows stay white.
+
+8.5 SELECT-ALL
+- Directly above the list, one quiet line: checkbox + label "সব নির্বাচন" on the left; on the right, muted result count text only when searching/filtering (Section 7.1).
+- Select-all selects all items matching the current search/filter (not hidden items outside the filter). If some but not all are selected, the select-all checkbox shows the indeterminate state.
+- Tapping select-all again deselects all.
+
+8.6 PAGINATION / SHOW MORE
+- Show up to 30 rows initially. If more match, a centred quiet button "আরও দেখান" at the bottom loads the next 30 (appended, keeping scroll position, keeping selection and drafts).
+- No numbered page links, no "Page 1 of 5" text. One button only.
+- The button disappears when everything matching is shown.
+
+====================================================================
+9. BULK ACTIONS — SELECT, TEACH TOGETHER, DISMISS TOGETHER
+====================================================================
+
+9.1 WHEN THE BULK BAR APPEARS
+- The bulk bar appears only when ≥1 row is selected, and disappears completely when selection becomes empty. It must not occupy space while hidden.
+- Desktop: the bar sits directly under the toolbar (above select-all line) as a slim white bar with a 3px marigold top accent line, hairline border, 12px radius, padding 10px 14px.
+- Mobile: the bar is fixed to the bottom of the viewport (above any existing admin bottom navigation — never covering it), full width minus 16px margins, same styling, with safe-area padding. Add bottom padding to the list so the last row is never hidden behind the bar.
+
+9.2 BULK BAR CONTENT (exactly this)
+- Left: "{n}টি নির্বাচিত" (14px, weight 600).
+- Right (desktop) / second line or right (mobile, must fit without wrapping buttons into two rows if possible):
+  - Primary teal button: "একসাথে শেখান"
+  - Quiet outline button: "বাদ দিন"
+  - Text button (muted): "নির্বাচন মুছুন"
+- No other controls in the bar. No delete-all button in the bulk bar — bulk delete is deliberately NOT offered; bulk removal goes through "বাদ দিন" with confirmation. (Single-item delete exists only inside the expanded panel, de-emphasised — Section 11.)
+
+9.3 BULK TEACH FLOW ("একসাথে শেখান")
+- Bulk teach is for teaching answers to several selected questions in one sitting, WITHOUT ever auto-saving anything the owner did not write and confirm.
+- Tapping "একসাথে শেখান" opens a focused panel (modal on desktop, full-height sheet on mobile) listing ONLY the selected questions, each as: question text (full, wrapped, weight 600) + label "উত্তর লিখুন" + textarea (placeholder "এই প্রশ্নের উত্তর লিখুন…"), prefilled with any existing draft for that item.
+- The panel header shows "{n}টি প্রশ্ন" and a close (×) button. Closing the panel saves drafts (so nothing typed is lost) but teaches NOTHING.
+- At the bottom of the panel: one primary teal button "শেখান" and one quiet button "থাক" (close without teaching).
+- Validation: items with an empty/whitespace-only answer are NOT taught. If some selected items have answers and some do not, teach only the answered ones, and after success show the toast "{n}টি শেখানো হয়েছে" with the true number taught; unanswered-in-panel items remain in the list, still selected, drafts kept. If ALL answers are empty, the "শেখান" button is disabled (visibly muted) — the owner cannot tap a no-op.
+- Each taught item goes through the exact same teach-to-knowledge path as single teach (Section 12): owner's written answer becomes knowledge, item leaves the unanswered list, count decreases truthfully.
+- During bulk teach submission: disable the button, show a small spinner inside it, prevent double submission. If one item fails mid-batch, the successfully taught items stay taught (do not roll back knowledge), failed items stay in the list with drafts intact, and show the error toast "হয়নি, আবার চেষ্টা করুন". Never claim success for an item that did not actually save.
+- After a fully successful bulk teach: close the panel, clear selection, refresh the list and count from the real data source.
+
+9.4 BULK DISMISS FLOW ("বাদ দিন")
+- Tapping bulk "বাদ দিন" opens a confirmation dialog (Section 11.3 style): title "বাদ দেবেন?", body "{n}টি প্রশ্ন বাদ যাবে। এগুলো জ্ঞানভাণ্ডারে যাবে না।", buttons "বাদ দিন" (teal) and "থাক" (quiet).
+- Only after the owner taps "বাদ দিন" in the confirm dialog are the items dismissed through the existing dismiss/remove path. Dismissed items leave the list, count updates, toast "বাদ দেওয়া হয়েছে".
+- Dismiss never teaches anything. A dismissed question's draft answer is discarded with it and must never enter knowledge.
+
+9.5 SELECTION RULES
+- Selection survives expanding/collapsing rows and sort changes.
+- Selection is cleared on search/filter change (Section 7.4) and after successful bulk teach/dismiss.
+- An item that leaves the list (taught/dismissed/deleted) is automatically removed from selection.
+
+====================================================================
+10. EXPANDED ROW — ONE AT A TIME, COMPACT, LABEL + CONTROL ONLY
+====================================================================
+
+10.1 OPENING AND CLOSING
+- Exactly one row expanded at a time. Expanding another row collapses the current one instantly (a short 150–200ms height transition is allowed; no bouncy or slow animations).
+- The expanded row keeps its white surface; add a 3px teal left accent bar inside the row edge so the owner sees which item is open. Selected+expanded rows keep the teal tint.
+- Scroll behaviour: when a row expands, ensure the full expanded panel is visible — if it would extend below the viewport, smooth-scroll just enough to reveal the teach button. Do not jump the page to the top.
+
+10.2 EXPANDED CONTENT (exactly this order, nothing more)
+1. Full question text (no truncation), weight 600, 15px, line-height 1.5. The customer's exact words.
+2. Meta line (muted 12.5px): relative time · store name. (Same as collapsed; do not add new meta fields here — no IDs, no session info, no source badges.)
+3. Label: "উত্তর লিখুন" (13px, weight 600).
+4. Textarea: white background, hairline border, 10px radius, min-height 88px, max-height ~200px with internal scroll beyond that, placeholder "এই প্রশ্নের উত্তর লিখুন…", padding 12px. Auto-grow with content up to the max-height. Focus ring teal.
+5. One short muted hint line (12.5px): "শেখালে এই উত্তর জ্ঞানভাণ্ডারে থাকবে।" — this is the ONLY helper line allowed in the entire subtab, because it states the consequence of the main action. No other helper text anywhere.
+6. Action row (Section 10.4).
+
+- NO second textarea. NO "question title" input. NO category selector. NO tags input. NO priority selector. NO extra fields of any kind. The owner writes one answer and taps শেখান — that is the whole interaction.
+- If the existing teach flow technically requires additional data (for example a knowledge title), derive it automatically from the question text behind the scenes exactly as the current implementation does. Never expose extra fields to the owner to satisfy internal data needs.
+
+10.3 DRAFT PREFILL
+- If the owner previously typed a draft for this item (in this session, or persisted by existing mechanisms), the textarea is prefilled with that draft when expanded.
+- If an AI-suggested answer already exists in the current implementation, it may prefill the textarea ONLY if that is today's behaviour, and it must remain fully editable, and it must NEVER be saved to knowledge without the owner tapping শেখান. If no such suggestion exists today, do not invent one.
+
+10.4 ACTION ROW
+Desktop: one horizontal row, left to right:
+- Primary teal filled button: "শেখান" (min-width 120px, height 42px).
+- Quiet outline button: "বাদ দিন" (height 42px).
+- Far right, separated: small muted text button with trash icon: "মুছে ফেলুন" (Section 11 — de-emphasised).
+Mobile: 
+- "শেখান" full width, height 46px.
+- Below it, one row: "বাদ দিন" outline button (flex-grow) and "মুছে ফেলুন" small muted text button at the right.
+- Buttons must never overlap, wrap awkwardly, or shrink below readable size at 360px width.
+
+10.5 TEACH-AND-NEXT (OPTIONAL, ONLY IF SIMPLE)
+- If it can be done without complicating the code, after a successful single teach, automatically expand the next unanswered item in the current list order so the owner can work through the queue quickly, and show the toast "শেখানো হয়েছে".
+- If this risks bugs, skip it — a clean list refresh with nothing expanded is acceptable. Correctness beats cleverness.
+- Either way, focus should land sensibly (the next textarea if auto-expanded; otherwise the list), and the page must not jump to the top.
+
+10.6 DRAFT PRESERVATION
+- Typed answers are drafts until শেখান is tapped. Drafts survive: collapsing the row, expanding another row, searching, filtering, sorting, opening/closing the bulk teach panel, and switching to another subtab and back within the session.
+- A draft is cleared only when its item is successfully taught, dismissed, or deleted.
+- Drafts are NEVER auto-saved to knowledge. Typing, collapsing, navigating away, refreshing selection, or closing a panel must never create a knowledge entry. Only the owner's explicit tap on "শেখান" (single or bulk) teaches. (Section 12.)
+
+10.7 VALIDATION
+- "শেখান" is disabled while the textarea is empty or whitespace-only. Disabled state: muted background, no pointer events, clearly distinguishable.
+- Trim leading/trailing whitespace from the answer before teaching; preserve the owner's internal line breaks and wording exactly otherwise. Never rewrite, translate, or "polish" the owner's answer.
+- Reasonable maximum length: if the existing knowledge system has a limit, enforce the same limit with the error toast; do not invent a new stricter limit that blocks answers which work today.
+
+====================================================================
+11. DELETE — DE-EMPHASISED, ALWAYS CONFIRMED
+====================================================================
+
+11.1 PLACEMENT AND STYLE
+- Delete ("মুছে ফেলুন") appears ONLY inside the expanded panel. Never on collapsed rows, never in the bulk bar, never as a floating red button.
+- Style: small (13.5px) muted-danger text (#B42318 at reduced emphasis — use #9A3412 or muted red text, not a filled background) with a small trash icon. No red fill, no red border box, no bold. It must be visually quieter than both "শেখান" and "বাদ দিন".
+- The visual hierarchy in the expanded panel must be unmistakable: শেখান (loudest) > বাদ দিন (medium) > মুছে ফেলুন (quietest).
+
+11.2 DELETE VS DISMISS — KEEP EXISTING MEANINGS
+- Preserve whatever distinction the current implementation has between dismiss ("বাদ দিন") and delete ("মুছে ফেলুন") in terms of data effect. Do not merge them, do not swap their behaviour, do not change which records they affect.
+- If today both actions exist, both remain, with the hierarchy above. If today only one removal action exists in the data layer, keep that one action and label/place it as the quiet "মুছে ফেলুন" with confirmation, and make "বাদ দিন" use the same existing removal path only if that matches today's behaviour — when in doubt, preserve today's exact behaviour and only change presentation. Under no circumstances invent a new destructive data operation.
+
+11.3 CONFIRMATION DIALOG (DELETE AND BULK DISMISS)
+- Every delete requires confirmation. No exceptions, no "don't ask again" checkbox.
+- Dialog: centred modal (desktop) / bottom sheet or centred modal (mobile), white surface, 16px radius, padding 20px, max-width 400px.
+- Delete dialog: title "মুছে ফেলবেন?" (16px, weight 700), body "এই প্রশ্নটি তালিকা থেকে মুছে যাবে।" (14px, muted), buttons: "মুছে ফেলুন" (danger outline or muted-red filled — still not screaming; small) and "থাক" (quiet outline). Default focus on "থাক" so an accidental Enter does not delete.
+- Backdrop tap or Esc closes the dialog without deleting.
+- During deletion: disable both buttons, small spinner on the confirm button, prevent double taps.
+- After successful delete: item leaves the list, count updates, selection cleaned, toast "বাদ দেওয়া হয়েছে" (or the existing success feedback if it is already truthful — do not show two toasts).
+- Single "বাদ দিন" (dismiss) inside the expanded panel: if today's behaviour dismisses immediately, keep it immediate but still show the toast; if today it asks confirmation, keep the confirmation. Do not add friction that does not exist today, and do not remove protection that exists today. Bulk dismiss always confirms (Section 9.4) because it affects many items.
+
+====================================================================
+12. TEACH-TO-KNOWLEDGE — THE FLOW THAT MUST STAY EXACTLY TRUE
+====================================================================
+
+This is the heart of the subtab and the owner's non-negotiable rules. The rebuild changes presentation only; these behaviours must remain true:
+
+1. Owner answers once → it becomes knowledge. When the owner writes an answer and taps "শেখান", that answer is saved into the knowledge base (জ্ঞানভাণ্ডার) through the existing teach path, associated with that question, so the bot can answer the same/similar question next time. The item then leaves the unanswered list.
+2. Never auto-save without the owner's tap. No knowledge entry is ever created by: typing a draft, collapsing a row, searching/filtering, selecting rows, opening/closing panels, switching subtabs, page refresh, or any timer/background sync. The ONLY trigger is the owner tapping "শেখান" (single) or confirming "শেখান" in the bulk panel.
+3. Test messages are never learned. Questions that came from test/simulator traffic (the admin simulator, test storefront checks, or any existing test flag/source) must never be taught into knowledge and must never appear as teachable unanswered items. Preserve the existing test-message exclusion exactly as it works today; if test items currently appear in this list, filter them out of this subtab's list and count (presentation-level filtering using the existing test marker — do not delete the underlying records, and do not change how test messages are stored). If there is no existing test marker, do not invent backend changes — instead leave data behaviour untouched and note it in your completion summary.
+4. Per-store separation stays. Teaching while store A is selected adds knowledge to store A's knowledge set only. It must never leak into another store's knowledge. The store shown in the status line and row meta is the store whose unanswered list is displayed; preserve the existing store-switching behaviour of the chat-bot admin.
+5. Engine separation stays. If XADIK AI is the selected engine, taught knowledge syncs to the XADIK merchant knowledge exactly as today (merchant remains source of truth). If the owner's own engine (e.g. own Gemini) is selected, knowledge stays in KenaX exactly as today. This rebuild must not change where knowledge is stored or synced.
+6. Truthful success. Show "শেখানো হয়েছে" only after the save actually succeeds. If the save fails, keep the item in the list, keep the draft, show "হয়নি, আবার চেষ্টা করুন", and allow retry. Never remove the item optimistically before confirmation unless today's implementation already does so WITH reliable rollback on failure — if in doubt, wait for success, then remove.
+7. No duplicates from double taps. Disable the teach button during submission; one tap = at most one knowledge entry. Rapid double-tapping, Enter-spamming, or slow network must not create duplicate knowledge entries for the same item.
+8. The taught answer is the owner's exact words (trimmed only at the edges). Do not summarise, translate, expand, or reformat it.
+9. After teaching, the knowledge must be visible where knowledge is normally viewed (the Knowledge subtab / XADIK merchant knowledge, per current behaviour). This rebuild must not break that visibility.
+
+====================================================================
+13. HEADER AND COUNT — TRUTHFUL AT ALL TIMES
+====================================================================
+
+- Header: title "উত্তর হয়নি" (18px, weight 700) followed by a marigold count pill showing the total unanswered count for the selected store (Bangla numerals, e.g. "১৫"). Pill: marigold #F2A007 background, white or dark text whichever is readable (use #1F2937 text on marigold for contrast), padding 2px 10px, radius 999px.
+- The count must always equal the real number of unanswered items for the selected store (excluding test items per Section 12.3). It updates immediately after teach/dismiss/delete/bulk actions and after refresh.
+- If the count is 0, still show the pill with "0" — do not hide it (hiding/showing causes layout shift and doubt).
+- Refresh icon button at the header right: re-fetches the list and count from the real data source, with a brief spinning state on the icon. Refresh never loses drafts or selection for items that still exist.
+- If the subtab badge/count exists elsewhere (e.g. on the subtab tab itself), it must show the same truthful number and update together. No place may show a stale different count.
+
+====================================================================
+14. TOASTS AND FEEDBACK
+====================================================================
+
+- Use the existing admin toast system if one exists; style it consistently (white or dark surface, 12px radius, small check/x icon). Do not build a second competing toast system.
+- Success toasts: teal check icon + Bangla text from Section 5 list. Error toasts: muted red x icon + "হয়নি, আবার চেষ্টা করুন".
+- One toast at a time; a new toast replaces the old. Auto-dismiss after ~3 seconds. Toasts never block the list or cover the bulk bar's buttons on mobile (position above the bulk bar when it is visible).
+- No success banners, no inline green boxes inserted into the list, no confetti, no celebration animation. Quiet confirmation only.
+
+====================================================================
+15. EMPTY, LOADING, AND ERROR STATES — AND THE FALLBACK
+====================================================================
+
+15.1 LOADING
+- On first load and on store switch: show skeleton rows (white rounded rectangles with soft pulsing grey bars) matching the collapsed row height, 5 skeletons, plus the header/status/toolbar rendered immediately (toolbar disabled until data arrives). No full-page spinner, no beige skeleton.
+- Loading text "লোড হচ্ছে…" may appear small and muted under the skeletons; skeletons alone are also acceptable. Never show a blank ivory page.
+
+15.2 EMPTY (NO UNANSWERED QUESTIONS)
+- Centred in the list area: a simple line icon (check-circle, muted teal, 40px), title "কোনো উত্তর-বাকি প্রশ্ন নেই" (16px, weight 600), one muted line "সব প্রশ্নের উত্তর দেওয়া হয়েছে।"
+- No illustration, no emoji, no button (nothing to do here), no beige card behind it. Generous vertical padding (48px top/bottom) so it feels calm, not broken.
+- Search/filter/sort toolbar remains visible but search returns the search-no-result state below when used. Select-all line hides when the list is empty.
+
+15.3 SEARCH / FILTER NO RESULT
+- Same calm centred layout: magnifier icon (muted), title "কিছু পাওয়া যায়নি", line "অন্য শব্দ দিয়ে খুঁজুন।", and a quiet text button "নির্বাচন মুছুন"-style reset? No — use a quiet outline button labelled "সব দেখান" that clears search and filter back to সব. (Add "সব দেখান" to the allowed strings for this one button.)
+- The header count pill still shows the true total.
+
+15.4 ERROR / FALLBACK
+- If loading the unanswered data fails: show centred error state — muted alert icon, title "লোড হয়নি", button "আবার চেষ্টা করুন" (teal outline) that retries the load.
+- Preserve the existing fallback behaviour: whatever fallback the current implementation has (cached data, retry logic, graceful degradation when the engine/connection is offline) must keep working. In particular:
+  - If the connection is offline/not connected, the list must still render whatever unanswered data is available through existing means, with the status line honestly showing "সংযোগ নেই". Do not blank the whole subtab because the connection dropped.
+  - Teach/dismiss/delete failures show the error toast and keep the item + draft (Sections 9.3, 12.6). Never silently swallow a failure and never fake success.
+  - A failure in this subtab must never crash the whole /admin/chat-bot page or other subtabs. Isolate errors to this subtab's area.
+
+====================================================================
+16. RESPONSIVE AND POLISH REQUIREMENTS
+====================================================================
+
+- Test widths: 360px, 375px, 390px (phones), 768px (tablet), 1024px, 1280px, 1440px (desktop). No overlap, no clipped text, no horizontal scroll, no crushed buttons at any of these widths.
+- Desktop must look deliberately designed, not a stretched mobile view: toolbar in one row, comfortable row padding, content column max-width respected.
+- Mobile must look deliberately designed, not a shrunk desktop view: stacked toolbar, full-width teach button, bottom bulk bar.
+- Long Bangla questions and long English/mixed questions must wrap cleanly without breaking layout. Very long unbroken strings (URLs, long words) must break/wrap instead of overflowing.
+- Counts, times, and the count pill use Bangla numerals (Section 5); Latin digits only in identifiers/phone numbers — double-check the pill, meta lines, bulk bar, toasts, and confirm dialogs.
+- Focus states visible on every interactive element (teal ring). Touch targets at least 40px tall on mobile (checkbox tap area at least 40×40px even though the box itself is 18px).
+- Reduced motion: respect prefers-reduced-motion by disabling the expand transition and skeleton pulse.
+- Dark mode: if the admin has a dark mode, this subtab must remain readable in it using the admin's existing dark surfaces, while keeping teal/marigold accents and the no-beige rule. If the admin has no dark mode, do not invent one for this subtab.
+
+====================================================================
+17. DATA AND IMPLEMENTATION RULES
+====================================================================
+
+- Reuse the existing data source, existing teach function, existing dismiss/delete functions, existing count source, and existing connection-state source. This is a rebuild of presentation and interaction, not a data-layer rewrite.
+- Do not rename, migrate, or restructure stored records. Do not change field names. Do not create new collections/tables for this task.
+- Do not change authentication, permissions, or who can access /admin/chat-bot.
+- Do not add analytics, tracking, or third-party scripts.
+- Do not hardcode sample/fake unanswered questions into the real list. If the list is empty, show the empty state — never demo data in the owner's real admin.
+- Performance: the list must render fast with at least 200 unanswered items (initial 30 shown, rest via "আরও দেখান"). Typing in search must not lag. Expanding a row must feel instant.
+- Keep the code clean and componentised the way the rest of the admin is built. No leftover dead code from the old subtab layout (old status box component, old always-open textarea list) — remove what this rebuild replaces, but only within this subtab's code.
+- TEST only: ensure no production data, production keys, or production endpoints are touched by this change. The existing TEST/production separation of the project must remain exactly as it is.
+
+====================================================================
+18. WHAT "DONE" LOOKS LIKE — VISUAL SUMMARY FOR SELF-CHECK
+====================================================================
+
+Imagine the finished screen and verify yours matches:
+- Ivory background. Title "উত্তর হয়নি" with a small marigold pill "15". Refresh icon at right.
+- One quiet muted line: "● সংযুক্ত · XADIK AI · KenaX BD". No box around it.
+- A clean toolbar: search field "প্রশ্ন খুঁজুন", অবস্থা select, সাজান select.
+- A quiet "সব নির্বাচন" line.
+- A neat stack of white rows, each one line of question + small muted time/store, checkbox left, chevron right, marigold dot on new ones. Many rows visible at once. Nothing open.
+- Owner taps one row → it opens in place: full question, "উত্তর লিখুন" label, one white textarea, one short hint line, teal "শেখান" button, quiet "বাদ দিন", tiny muted "মুছে ফেলুন" at the far side. All other rows stay closed.
+- Owner checks three rows → slim bulk bar appears: "3টি নির্বাচিত", "একসাথে শেখান", "বাদ দিন", "নির্বাচন মুছুন".
+- No beige anywhere. No English labels. No Bangla numerals. No badges. No paragraphs. Calm, scannable, professional.
+
+If your screen has any beige block, any always-open textarea, any big status box, any English label, or any badge on a row — it is not done.
+
+====================================================================
+19. ACCEPTANCE CHECKLIST — VERIFY EVERY ITEM BEFORE DECLARING DONE
+====================================================================
+
+Layout and design:
+[ ] Subtab background is ivory #FFF9EC; rows are white; zero beige/sand/tan surfaces anywhere in the subtab.
+[ ] Primary teal #0F766E and marigold #F2A007 used exactly as specified; marigold only as small accent.
+[ ] Font is Noto Sans Bengali throughout the subtab; Hind Siliguri does not appear here.
+[ ] No helper paragraphs; label + control only; the single allowed hint line is inside the expanded panel.
+[ ] No badges on rows; no statistics cards; no intro/tips boxes.
+[ ] The large repeated XADIK status box is gone; replaced by the one-line status (dot + status word + engine + store), read-only, never wrapping to two lines.
+
+List behaviour:
+[ ] On load, all rows are collapsed; zero textareas open.
+[ ] At most one row expanded at a time; expanding another collapses the previous and keeps its draft.
+[ ] Collapsed rows show only: checkbox, new-dot (if new), question (1 line desktop / ≤2 lines mobile, ellipsis), muted time · store, chevron. No buttons on collapsed rows.
+[ ] At least 8–10 collapsed rows visible on a phone screen; rows are compact (~56–64px).
+[ ] Select-all works with indeterminate state; selection styling is teal tint + teal border.
+[ ] "আরও দেখান" loads more in batches of 30 when applicable; no numbered pagination.
+
+Search / filter / sort:
+[ ] Search filters live by question text over the full set; clear (×) button works; filtered count text appears only while searching/filtering.
+[ ] Filter সব / নতুন / দেখা হয়েছে works; sort নতুন আগে / পুরনো আগে works; defaults are সব and নতুন আগে.
+[ ] Search/filter change clears selection and collapses expansion but preserves drafts.
+
+Bulk actions:
+[ ] Bulk bar appears only with ≥1 selected; desktop under toolbar, mobile fixed bottom above admin nav, last row never hidden behind it.
+[ ] Bulk teach panel lists only selected items with prefilled drafts; empty answers are not taught; all-empty disables শেখান; partial success reports the true taught count; failures keep items + drafts and show error toast.
+[ ] Bulk dismiss always confirms with the exact Bangla dialog; dismissed items never enter knowledge.
+[ ] No bulk delete button exists.
+
+Expanded panel and teach flow:
+[ ] Expanded panel contains exactly: full question, meta line, "উত্তর লিখুন" label, one textarea, one hint line, action row. No extra fields.
+[ ] শেখান disabled when answer empty/whitespace; enabled with real text; disabled during submission; double-tap cannot create duplicates.
+[ ] Teaching saves the owner's exact answer (edge-trimmed) to knowledge via the existing path, removes the item, updates count, shows "শেখানো হয়েছে" only after real success.
+[ ] Typing/collapsing/navigating never auto-saves to knowledge. Only the owner's শেখান tap teaches.
+[ ] Test/simulator messages never appear as teachable items and are never learned (existing exclusion preserved).
+[ ] Per-store and per-engine knowledge separation unchanged; XADIK sync behaviour unchanged.
+[ ] Drafts survive collapse, search, filter, sort, bulk panel open/close, and subtab switch within the session.
+
+Delete and dismiss:
+[ ] "মুছে ফেলুন" only inside expanded panel, small muted-danger text + icon, quietest element in the action row.
+[ ] Delete always confirms with the exact Bangla dialog; default focus on "থাক"; Esc/backdrop cancels safely.
+[ ] Existing dismiss/delete data meanings preserved; no new destructive operation invented.
+
+Language, counts, states:
+[ ] All visible labels Bangla from the exact string list; no English labels (brand names excepted); customer's question text untouched.
+[ ] Bangla numerals for counts/times/dates; Latin digits only in identifiers/phone numbers.
+[ ] Header count pill always truthful (total for selected store, test items excluded), updates after every action and refresh; subtab badge elsewhere matches.
+[ ] Loading skeletons, empty state, search-no-result state, and error state all render as specified with exact Bangla strings.
+[ ] Offline/not-connected still renders available data with honest "সংযোগ নেই" status; failures never fake success; subtab errors never crash the whole chat-bot page.
+
+Responsive and safety:
+[ ] Verified at 360 / 375 / 390 / 768 / 1024 / 1280 / 1440px: no overlap, no horizontal scroll, no clipped or crushed controls.
+[ ] Keyboard focus visible; rows toggle with Enter/Space; touch targets ≥40px on mobile.
+[ ] Other subtabs, storefront, orders, products, connection settings, and engine selection untouched and still working.
+[ ] No Worker code written/changed; no production anything touched; TEST only.
+[ ] No fake/demo questions in the list; no existing record lost, duplicated, or silently modified.
+
+====================================================================
+20. FINAL INSTRUCTIONS
+====================================================================
+
+- Implement the complete rebuild in one pass, following this specification exactly. Do not deliver a half-rebuilt subtab (for example new colours but still five open textareas).
+- When finished, summarise briefly: what changed in the "উত্তর হয়নি" subtab, confirmation that teach-to-knowledge behaviour (owner-tap-only, test messages never learned, per-store/per-engine separation) is preserved, and confirmation that no Worker code and no production configuration were touched.
+- If any part of this specification conflicts with how the existing data layer actually works, preserve the existing data behaviour, implement the presentation as specified, and state the conflict plainly in your summary instead of silently changing data behaviour.

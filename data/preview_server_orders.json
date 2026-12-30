@@ -19,11 +19,12 @@
     "cancelledBy": "",
     "courierCheckSummary": null,
     "createdAt": "2026-11-21T13:46:34.782Z",
-    "updatedAt": "2026-11-23T18:13:31.667Z",
+    "updatedAt": "2026-12-30T11:19:59.852Z",
     "deliveredAt": "",
     "tags": [],
     "customerIp": "103.145.118.24",
-    "ipStatus": "Active"
+    "ipStatus": "Active",
+    "customerId": "cust-phone-01711223344"
   },
   {
     "id": "KB-404402",
@@ -45,11 +46,12 @@
     "cancelledBy": "",
     "courierCheckSummary": null,
     "createdAt": "2026-11-21T13:47:31.136Z",
-    "updatedAt": "2026-11-21T13:47:31.136Z",
+    "updatedAt": "2026-12-30T11:19:59.853Z",
     "deliveredAt": "",
     "tags": [],
     "customerIp": "103.145.118.24",
-    "ipStatus": "Active"
+    "ipStatus": "Active",
+    "customerId": "cust-phone-01722334455"
   },
   {
     "id": "KB-404403",
@@ -79,11 +81,12 @@
       "riskLevel": "unknown"
     },
     "createdAt": "2026-11-21T16:34:34.354Z",
-    "updatedAt": "2026-11-23T12:58:28.434Z",
+    "updatedAt": "2026-12-30T11:19:59.853Z",
     "deliveredAt": "",
     "tags": [],
     "customerIp": "103.145.118.24",
-    "ipStatus": "Active"
+    "ipStatus": "Active",
+    "customerId": "cust-phone-01700000000"
   },
   {
     "id": "KB-404404",
@@ -113,11 +116,12 @@
       "riskLevel": "high_risk"
     },
     "createdAt": "2026-11-22T11:18:09.296Z",
-    "updatedAt": "2026-11-28T11:51:11.924Z",
+    "updatedAt": "2026-12-30T11:19:59.853Z",
     "deliveredAt": "",
     "tags": [],
     "customerIp": "103.145.118.24",
-    "ipStatus": "Active"
+    "ipStatus": "Active",
+    "customerId": "cust-phone-01887713212"
   },
   {
     "id": "KB-404405",
@@ -139,11 +143,12 @@
     "cancelledBy": "",
     "courierCheckSummary": null,
     "createdAt": "2026-11-24T10:58:43.032Z",
-    "updatedAt": "2026-11-24T10:58:43.032Z",
+    "updatedAt": "2026-12-30T11:19:59.857Z",
     "deliveredAt": "",
     "tags": [],
     "customerIp": "103.145.118.24",
-    "ipStatus": "Active"
+    "ipStatus": "Active",
+    "customerId": "cust-phone-01887713212"
   },
   {
     "id": "KB-404406",
@@ -165,11 +170,12 @@
     "cancelledBy": "",
     "courierCheckSummary": null,
     "createdAt": "2026-11-24T17:25:25.412Z",
-    "updatedAt": "2026-11-24T17:25:25.412Z",
+    "updatedAt": "2026-12-30T11:19:59.857Z",
     "deliveredAt": "",
     "tags": [],
     "customerIp": "103.145.118.24",
-    "ipStatus": "Active"
+    "ipStatus": "Active",
+    "customerId": "cust-phone-01887713212"
   },
   {
     "id": "KB-404407",
@@ -191,15 +197,16 @@
     "cancelledBy": "",
     "courierCheckSummary": null,
     "createdAt": "2026-11-27T20:42:21.158Z",
-    "updatedAt": "2026-11-27T20:52:43.704Z",
+    "updatedAt": "2026-12-30T11:19:59.857Z",
     "deliveredAt": "",
     "tags": [],
     "customerIp": "103.145.118.24",
-    "ipStatus": "Active"
+    "ipStatus": "Active",
+    "customerId": "cust-phone-01719143897"
   },
   {
     "id": "KB-632462",
-    "customerId": "staff-cust-staff-super-2",
+    "customerId": "cust-phone-01887713212",
     "customerName": "Super Admin",
     "customerEmail": "super@kenaxbd.com",
     "customerMobile": "+880 1887713212",
@@ -258,7 +265,7 @@
       }
     ],
     "createdAt": "2026-09-24T04:50:25.666Z",
-    "updatedAt": "2026-09-24T04:50:25.666Z",
+    "updatedAt": "2026-12-30T11:19:59.858Z",
     "isV2Order": true,
     "source": "Website Store",
     "orderSource": "manual",
@@ -268,7 +275,7 @@
   },
   {
     "id": "KB-701364",
-    "customerId": "staff-cust-staff-super-2",
+    "customerId": "cust-phone-01887713212",
     "customerName": "Super Admin",
     "customerEmail": "super@kenaxbd.com",
     "customerMobile": "+880 1887713212",
@@ -327,7 +334,7 @@
       }
     ],
     "createdAt": "2026-09-24T04:42:42.049Z",
-    "updatedAt": "2026-09-24T04:42:42.049Z",
+    "updatedAt": "2026-12-30T11:19:59.858Z",
     "isV2Order": true,
     "source": "Website Store",
     "orderSource": "manual",

@@ -19,9 +19,10 @@
     "createdByStaffName": "Ordered by KenaX Bot",
     "status": "Pending",
     "isV2Order": true,
-    "updatedAt": "2026-11-20T12:50:39.545Z",
+    "updatedAt": "2026-12-30T11:19:59.792Z",
     "isFakeOrder": false,
-    "timeline": []
+    "timeline": [],
+    "customerId": "cust-phone-01722222222"
   },
   {
     "id": "KNX-TEST-MANUAL-1790259904400",
@@ -42,7 +43,8 @@
     "sourceChannel": "Website Store",
     "status": "Pending",
     "isV2Order": true,
-    "updatedAt": "2026-09-24T14:25:23.727Z"
+    "updatedAt": "2026-12-30T11:19:59.801Z",
+    "customerId": "cust-phone-01711111111"
   },
   {
     "id": "KB-ORD-MUF85HO7",
@@ -62,7 +64,7 @@
     "createdAt": "2026-09-24T07:42:45.944Z",
     "orderStatus": "Pending",
     "division": "Dhaka",
-    "customerId": "guest-1790235765944",
+    "customerId": "cust-1789467303422",
     "productName": "Baby Borka 2-8 Years (x1)",
     "source": "Ordered by KenaX Bot",
     "deliveryCharge": 120,
@@ -89,7 +91,7 @@
     "paymentMethod": "cod",
     "total": 1320,
     "fullAddress": "Shofipur, Gazipur Sadar, গাজীপুর, ঢাকা",
-    "updatedAt": "2026-09-24T14:25:23.713Z"
+    "updatedAt": "2026-12-30T11:19:59.809Z"
   },
   {
     "id": "KB-870781",
@@ -211,7 +213,7 @@
         "timestamp": "2026-09-17T09:40:30.233Z"
       }
     ],
-    "customerId": "cust-1789614992646",
+    "customerId": "cust-phone-01719143899",
     "estimatedDelivery": "3-5 Days (Outside Dhaka)",
     "discount": 0,
     "postalCode": "",
@@ -250,7 +252,7 @@
     "trackingNumber": "TRK-KB-502259",
     "isV2Order": true,
     "upazila": "Dhamoirhat",
-    "updatedAt": "2026-09-24T14:25:23.669Z",
+    "updatedAt": "2026-12-30T11:19:59.818Z",
     "subtotal": 1200,
     "orderStatus": "Delivered",
     "trackingUrl": "https://kenaxbd.com/track?id=KB-502259"
@@ -333,9 +335,9 @@
     "customerMobile": "01719143899",
     "postalCode": "",
     "totalAmount": 860,
-    "customerId": "cust-1789614992646",
+    "customerId": "cust-phone-01719143899",
     "handledByStaffId": "staff-super-2",
-    "updatedAt": "2026-09-24T14:25:23.662Z",
+    "updatedAt": "2026-12-30T11:19:59.825Z",
     "isV2Order": true,
     "courierName": "Pathao Courier",
     "mobile": "01719143899"
@@ -348,7 +350,7 @@
     "isV2Order": true,
     "deliveryInstructions": "",
     "estimatedDelivery": "24-48 Hours (Inside Dhaka)",
-    "updatedAt": "2026-09-24T14:25:23.654Z",
+    "updatedAt": "2026-12-30T11:19:59.847Z",
     "trackingNumber": "TRK-KB-366588",
     "deliveryName": "Super Admin",
     "paymentOptionType": "cod",
@@ -388,7 +390,7 @@
         "price": 1200
       }
     ],
-    "customerId": "staff-cust-staff-super-2",
+    "customerId": "cust-phone-01700123456",
     "fullAddress": "Mymensingh, Fullbaria",
     "area": "Dhanmondi",
     "postalCode": "",

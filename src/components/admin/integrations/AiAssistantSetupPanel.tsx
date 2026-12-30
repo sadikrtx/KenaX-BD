@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
-  Palette,
+  Cpu,
+  FileText,
   Headphones,
   Save,
   KeyRound,
@@ -17,8 +18,9 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
-  FlaskConical,
-  PlugZap,
+  ChevronDown,
+  PowerOff,
+  Trash2,
 } from 'lucide-react';
 import type {
   AiAssistantProviderKey,
@@ -42,14 +44,24 @@ import {
   type AiProviderKeyStatus,
 } from '../../../lib/chatBotApiClient.ts';
 import type { IntegrationPublicState } from '../../../lib/integrationCatalogue.ts';
-import { connectIntegration, fetchStorefrontXadikWidgetConfig } from '../../../lib/integrationsApiClient.ts';
+import {
+  connectIntegration,
+  fetchStorefrontXadikWidgetConfig,
+  INTEGRATIONS_UPDATED_EVENT,
+} from '../../../lib/integrationsApiClient.ts';
 import { runClientIntegrationTest } from '../../../lib/integrationHealthTester.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 import { getEngineMeta } from '../../../lib/aiEngineRegistry.ts';
-import { INTEGRATIONS_UPDATED_EVENT } from '../../../lib/integrationsApiClient.ts';
 
 type AiProviderKey = AiAssistantProviderKey;
 type BubbleIconKey = ChatWidgetAppearanceConfig['bubbleIcon'];
+type AccordionSectionId =
+  | 'engine'
+  | 'identity'
+  | 'instructions'
+  | 'widget'
+  | 'handoff'
+  | 'test';
 
 const DEFAULT_SYSTEM_PROMPT = `আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।
 - কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।
@@ -148,6 +160,17 @@ const PROVIDER_META_MAP: Record<string, ProviderOptionMeta> = AI_PROVIDER_OPTION
   {} as Record<string, ProviderOptionMeta>
 );
 
+const ENGINE_DISPLAY_NAME: Record<AiProviderKey, string> = {
+  kenax_default: 'KenaX বিল্ট-ইন',
+  gemini: 'Gemini',
+  openai: 'OpenAI',
+  xai_grok: 'Grok',
+  anthropic: 'Claude',
+  muse_custom: 'Muse AI',
+  xadik_ai: 'XADIK AI',
+  off: 'বন্ধ',
+};
+
 const BUBBLE_ICONS: Array<{ id: BubbleIconKey; label: string; Icon: React.FC<{ className?: string }> }> = [
   { id: 'message-circle', label: 'মেসেজ বাবল', Icon: MessageCircle },
   { id: 'message-square', label: 'চ্যাট বক্স', Icon: MessageSquare },
@@ -155,6 +178,68 @@ const BUBBLE_ICONS: Array<{ id: BubbleIconKey; label: string; Icon: React.FC<{ c
   { id: 'sparkles', label: 'স্পার্ক', Icon: Sparkles },
   { id: 'headphones', label: 'সাপোর্ট', Icon: Headphones },
 ];
+
+function normalizeHexColor(raw?: string, fallback = '#B23A55'): string {
+  const cleaned = String(raw || '').trim();
+  if (/^#[0-9A-Fa-f]{6}$/.test(cleaned)) {
+    return cleaned.toUpperCase();
+  }
+  const shortMatch = cleaned.match(/^#([0-9A-Fa-f])([0-9A-Fa-f])([0-9A-Fa-f])$/);
+  if (shortMatch) {
+    return `#${shortMatch[1]}${shortMatch[1]}${shortMatch[2]}${shortMatch[2]}${shortMatch[3]}${shortMatch[3]}`.toUpperCase();
+  }
+  return fallback;
+}
+
+function normalizeTextForDedupe(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n+/g, '\n')
+    .trim();
+}
+
+function dedupeSystemPromptText(primary?: string, secondary?: string): string {
+  const candidates = [String(primary || '').trim(), String(secondary || '').trim()].filter(Boolean);
+  if (candidates.length === 0) return DEFAULT_SYSTEM_PROMPT;
+
+  const seenExact = new Set<string>();
+  const seenTagBodies = new Set<string>();
+  const resultBlocks: string[] = [];
+
+  for (const raw of candidates) {
+    const normalizedInput = raw
+      .replace(/\r\n/g, '\n')
+      // Ensure tagged template blocks separated by single newlines split cleanly
+      .replace(/\n(?=\[(?:অভ্যর্থনা|ডেলিভারি|পেমেন্ট|অর্ডার ফ্লো)\]\s*:)/g, '\n\n');
+
+    const blocks = normalizedInput
+      .split(/\n{2,}/)
+      .map((b) => b.trim())
+      .filter(Boolean);
+
+    for (const block of blocks) {
+      const exactKey = normalizeTextForDedupe(block);
+      if (!exactKey || seenExact.has(exactKey)) continue;
+
+      const tagMatch = block.match(/^\[(অভ্যর্থনা|ডেলিভারি|পেমেন্ট|অর্ডার ফ্লো)\]\s*:\s*([\s\S]*)$/);
+      if (tagMatch) {
+        const tagKey = `${tagMatch[1]}::${normalizeTextForDedupe(tagMatch[2])}`;
+        if (seenTagBodies.has(tagKey)) continue;
+        seenTagBodies.add(tagKey);
+      }
+
+      seenExact.add(exactKey);
+      resultBlocks.push(block);
+    }
+  }
+
+  return resultBlocks.join('\n\n') || DEFAULT_SYSTEM_PROMPT;
+}
+
+function toBnDigits(value: number | string): string {
+  return String(value).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)] || d);
+}
 
 export function resolveDefaultAiAssistantSettings(settings: SiteSettings): AiAssistantSetupConfig {
   const existing = settings.aiAssistantSettings;
@@ -169,7 +254,7 @@ export function resolveDefaultAiAssistantSettings(settings: SiteSettings): AiAss
       existing?.welcomeMessage ||
       settings.aiBotWelcomeMessage ||
       'আসসালামু আলাইকুম! KenaX BD-তে স্বাগতম। আজকে কীভাবে সাহায্য করতে পারি?',
-    systemPrompt: existing?.systemPrompt || settings.aiBotPrompt || DEFAULT_SYSTEM_PROMPT,
+    systemPrompt: dedupeSystemPromptText(existing?.systemPrompt, settings.aiBotPrompt),
     knowledgeBase:
       existing?.knowledgeBase ||
       'Delivery: Inside Dhaka 60 TK (24-48h), Outside Dhaka 120 TK (2-4 days). Cash on Delivery available across Bangladesh.',
@@ -195,10 +280,10 @@ export function resolveDefaultWidgetAppearance(settings: SiteSettings): ChatWidg
   const existing = settings.chatWidgetAppearance;
   return {
     position: existing?.position || 'bottom-right',
-    bubbleColor: existing?.bubbleColor || '#B23A55',
+    bubbleColor: normalizeHexColor(existing?.bubbleColor, '#B23A55'),
     bubbleIcon: existing?.bubbleIcon || 'message-circle',
     headerTitle: existing?.headerTitle || settings.siteName || 'KenaX BD',
-    headerSubtitle: existing?.headerSubtitle || 'অনলাইন • সাধারণত সাথে সাথেই উত্তর দেয়',
+    headerSubtitle: existing?.headerSubtitle || 'অনলাইন',
     showOnMobile: existing?.showOnMobile ?? true,
     unreadBadge: existing?.unreadBadge ?? true,
     autoOpenEnabled: existing?.autoOpenEnabled ?? false,
@@ -227,33 +312,155 @@ const SwitchToggle: React.FC<{
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
-  description?: string;
-}> = ({ checked, onChange, label, description }) => (
-  <div className="flex items-center justify-between gap-4 py-2">
-    <div className="min-w-0">
-      <div className="text-[13px] font-semibold text-[#1E293B] dark:text-slate-100">{label}</div>
-      {description && (
-        <div className="text-[11.5px] text-[#64748B] dark:text-slate-400 mt-0.5">{description}</div>
-      )}
-    </div>
+  disabled?: boolean;
+  id?: string;
+}> = ({ checked, onChange, label, disabled = false, id }) => (
+  <div className="flex items-center justify-between gap-4 py-3.5 min-h-[52px]">
+    <label
+      htmlFor={id}
+      className="text-[14px] font-medium text-[#1E293B] dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
+    >
+      {label}
+    </label>
     <button
+      id={id}
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#111827] ${
         checked
-          ? 'bg-[#B23A55] border-[#B23A55]'
-          : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+          ? 'bg-[#0F766E] border-[#0F766E]'
+          : 'bg-[#E2DDD2] dark:bg-slate-700 border-[#D5CEBF] dark:border-slate-600'
       }`}
     >
       <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 motion-reduce:transition-none ${
           checked ? 'translate-x-6' : 'translate-x-1'
         }`}
       />
     </button>
+  </div>
+);
+
+interface AccordionCardProps {
+  id: AccordionSectionId;
+  title: string;
+  summary: React.ReactNode;
+  icon: React.ReactNode;
+  isOpen: boolean;
+  onToggle: (id: AccordionSectionId) => void;
+  registerRef: (id: AccordionSectionId, el: HTMLElement | null) => void;
+  children: React.ReactNode;
+}
+
+const AccordionCard: React.FC<AccordionCardProps> = ({
+  id,
+  title,
+  summary,
+  icon,
+  isOpen,
+  onToggle,
+  registerRef,
+  children,
+}) => {
+  const panelId = `ai-setup-section-panel-${id}`;
+  const triggerId = `ai-setup-section-trigger-${id}`;
+
+  return (
+    <section
+      ref={(el) => registerRef(id, el)}
+      className={`rounded-2xl bg-white dark:bg-[#111827] border transition-colors ${
+        isOpen
+          ? 'border-[#0F766E]/45 dark:border-teal-500/45 shadow-[0_2px_10px_rgba(15,118,110,0.06)]'
+          : 'border-[#E7E0D0] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#D7CEBC] dark:hover:border-slate-700'
+      }`}
+    >
+      <button
+        id={triggerId}
+        type="button"
+        aria-expanded={isOpen}
+        aria-controls={panelId}
+        data-testid={`ai-accordion-trigger-${id}`}
+        onClick={() => onToggle(id)}
+        className="w-full px-4 sm:px-5 py-4 min-h-[60px] flex items-center justify-between gap-3 text-left rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <span
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+              isOpen
+                ? 'bg-[#0F766E] text-white'
+                : 'bg-[#FFF3DA] dark:bg-slate-800 text-[#0F766E] dark:text-teal-300'
+            }`}
+          >
+            {icon}
+          </span>
+          <span className="text-[15px] font-semibold text-[#0F172A] dark:text-white leading-snug truncate">
+            {title}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0 max-w-[52%] sm:max-w-[56%]">
+          <span className="text-[12.5px] sm:text-[13px] font-medium text-[#475569] dark:text-slate-300 truncate tabular-nums">
+            {summary}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 shrink-0 text-[#475569] dark:text-slate-400 transition-transform duration-200 motion-reduce:transition-none ${
+              isOpen ? 'rotate-180 text-[#0F766E] dark:text-teal-400' : ''
+            }`}
+          />
+        </div>
+      </button>
+
+      <div
+        id={panelId}
+        role="region"
+        aria-labelledby={triggerId}
+        aria-hidden={!isOpen}
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none ${
+          isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+        }`}
+      >
+        <div className="overflow-hidden">
+          <div
+            className={`border-t border-[#EFE9DC] dark:border-slate-800 ${
+              isOpen ? '' : 'invisible pointer-events-none'
+            }`}
+          >
+            {children}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+const SettingsSkeleton: React.FC = () => (
+  <div
+    className="kx-ai-setup-font rounded-2xl bg-[#FFF9EC] dark:bg-[#0B1120] p-4 sm:p-6 pb-24"
+    aria-busy="true"
+    aria-label="লোড হচ্ছে"
+  >
+    <div className="max-w-3xl mx-auto space-y-3 animate-pulse">
+      <div className="pb-3 space-y-2">
+        <div className="h-7 w-52 rounded-lg bg-[#E9E1CE] dark:bg-slate-800" />
+        <div className="h-4 w-36 rounded bg-[#E9E1CE]/80 dark:bg-slate-800/70" />
+      </div>
+      {Array.from({ length: 5 }).map((_, idx) => (
+        <div
+          key={idx}
+          className="h-[64px] rounded-2xl bg-white dark:bg-[#111827] border border-[#E7E0D0] dark:border-slate-800 px-5 flex items-center justify-between"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#F4ECE0] dark:bg-slate-800" />
+            <div className="h-4 w-28 rounded bg-[#EAE3D5] dark:bg-slate-800" />
+          </div>
+          <div className="h-3.5 w-20 rounded bg-[#EFE9DC] dark:bg-slate-800" />
+        </div>
+      ))}
+    </div>
   </div>
 );
 
@@ -270,6 +477,11 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
   onUpdateSettings,
   onFeedback,
 }) => {
+  const [initialLoading, setInitialLoading] = useState(true);
+  // ALL sections collapsed by default; only ONE open at a time
+  const [openSection, setOpenSection] = useState<AccordionSectionId | null>(null);
+  const [showAdvancedParams, setShowAdvancedParams] = useState(false);
+
   const [assistant, setAssistant] = useState<AiAssistantSetupConfig>(() =>
     resolveDefaultAiAssistantSettings(settings)
   );
@@ -284,20 +496,50 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [showApiKeyDraft, setShowApiKeyDraft] = useState(false);
 
-  const [savingAssistant, setSavingAssistant] = useState(false);
+  const [savingAll, setSavingAll] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
   const [syncingProducts, setSyncingProducts] = useState(false);
-  const [savingAppearance, setSavingAppearance] = useState(false);
-  const [savingHandoff, setSavingHandoff] = useState(false);
-  const [testBanner, setTestBanner] = useState<{ ok: boolean; text: string; latencyMs?: number } | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; latencyMs?: number } | null>(null);
 
-  // Live AI Chat Simulator state
+  // Live AI Chat Test state
   const [simInput, setSimInput] = useState('');
   const [simRunning, setSimRunning] = useState(false);
-  const [simMessages, setSimMessages] = useState<Array<{ id: string; role: 'user' | 'ai'; text: string; meta?: string }>>([]);
+  const [simMessages, setSimMessages] = useState<
+    Array<{ id: string; role: 'user' | 'ai'; text: string; meta?: string }>
+  >([]);
+  const simInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [activeEngine, setActiveEngine] = useState<ActiveEngineInfo | null>(null);
+  const [xadikConnected, setXadikConnected] = useState<boolean>(false);
+  const [xadikBotOnline, setXadikBotOnline] = useState<boolean>(false);
+  const [xadikWidgetId, setXadikWidgetId] = useState<string>('');
+
+  const hasLoadedOnceRef = useRef(false);
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  const registerSectionRef = (id: AccordionSectionId, el: HTMLElement | null) => {
+    sectionRefs.current[id] = el;
+  };
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setAssistant(resolveDefaultAiAssistantSettings(settings));
-  }, [settings.aiAssistantSettings, settings.aiBotEnabled, settings.aiBotName, settings.aiBotWelcomeMessage, settings.aiBotPrompt]);
+  }, [
+    settings.aiAssistantSettings,
+    settings.aiBotEnabled,
+    settings.aiBotName,
+    settings.aiBotWelcomeMessage,
+    settings.aiBotPrompt,
+  ]);
 
   useEffect(() => {
     setAppearance(resolveDefaultWidgetAppearance(settings));
@@ -307,34 +549,42 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
     setHandoff(resolveDefaultHandoffSettings(settings));
   }, [settings.chatHandoffSettings]);
 
-  const [activeEngine, setActiveEngine] = useState<ActiveEngineInfo | null>(null);
-  const [xadikConnected, setXadikConnected] = useState<boolean>(false);
-  const [xadikBotOnline, setXadikBotOnline] = useState<boolean>(false);
-  const [xadikWidgetId, setXadikWidgetId] = useState<string>('');
-  const [activatingEngine, setActivatingEngine] = useState<boolean>(false);
+  const refreshLiveAiState = React.useCallback(async (isInitial = false) => {
+    const tasks = await Promise.allSettled([
+      fetchAiAssistantKeyStatus(),
+      fetchActiveAiEngineApi(),
+      fetchStorefrontXadikWidgetConfig(),
+    ]);
 
-  const refreshLiveAiState = React.useCallback(() => {
-    void fetchAiAssistantKeyStatus()
-      .then((map) => setKeyStatusMap(map || {}))
-      .catch(() => {});
-    void fetchActiveAiEngineApi()
-      .then((res) => {
-        if (res?.activeEngine) setActiveEngine(res.activeEngine);
-      })
-      .catch(() => {});
-    void fetchStorefrontXadikWidgetConfig()
-      .then((res) => {
-        setXadikConnected(Boolean(res?.connected && res?.widgetId));
-        setXadikBotOnline(Boolean(res?.botOnline));
-        setXadikWidgetId(String(res?.widgetId || ''));
-        if (res?.activeEngine) setActiveEngine((prev) => prev || (res.activeEngine as ActiveEngineInfo));
-      })
-      .catch(() => {});
+    const keyRes = tasks[0];
+    if (keyRes.status === 'fulfilled' && keyRes.value) {
+      setKeyStatusMap(keyRes.value);
+    }
+
+    const activeRes = tasks[1];
+    if (activeRes.status === 'fulfilled' && activeRes.value?.activeEngine) {
+      setActiveEngine(activeRes.value.activeEngine);
+    }
+
+    const xadikRes = tasks[2];
+    if (xadikRes.status === 'fulfilled' && xadikRes.value) {
+      setXadikConnected(Boolean(xadikRes.value.connected && xadikRes.value.widgetId));
+      setXadikBotOnline(Boolean(xadikRes.value.botOnline));
+      setXadikWidgetId(String(xadikRes.value.widgetId || ''));
+      if (xadikRes.value.activeEngine) {
+        setActiveEngine((prev) => prev || (xadikRes.value.activeEngine as ActiveEngineInfo));
+      }
+    }
+
+    if (isInitial) {
+      hasLoadedOnceRef.current = true;
+      setInitialLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    refreshLiveAiState();
-    const onSync = () => refreshLiveAiState();
+    void refreshLiveAiState(!hasLoadedOnceRef.current);
+    const onSync = () => void refreshLiveAiState(false);
     window.addEventListener(AI_BRAINS_UPDATED_EVENT, onSync);
     window.addEventListener(INTEGRATIONS_UPDATED_EVENT, onSync);
     return () => {
@@ -354,77 +604,187 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
     BUBBLE_ICONS.find((i) => i.id === appearance.bubbleIcon)?.Icon || MessageCircle;
   const isCustomProvider = assistant.provider === 'muse_custom';
   const isXadikProvider = assistant.provider === 'xadik_ai';
-  const isCurrentEngineActive = activeEngine
-    ? getEngineMeta(activeEngine.activeProvider).frontendKey === assistant.provider
-    : false;
+  const isOffProvider = assistant.provider === 'off';
+  const activeEngineFrontendKey: AiProviderKey | null = activeEngine
+    ? getEngineMeta(activeEngine.activeProvider).frontendKey
+    : null;
+  const effectiveEngineKey: AiProviderKey = activeEngineFrontendKey || assistant.provider;
+  const effectiveEngineName = ENGINE_DISPLAY_NAME[effectiveEngineKey] || 'XADIK AI';
   const productCount = products.length;
 
-  const handleActivateSelectedEngine = async () => {
-    setActivatingEngine(true);
-    setTestBanner(null);
-    try {
-      const res = await activateAiEngineApi({
-        provider: assistant.provider,
-        model: assistant.model.trim() || currentProviderMeta.defaultModel,
-      });
-      setActiveEngine(res.activeEngine);
-      const nextAssistant: AiAssistantSetupConfig = {
-        ...assistant,
-        model: res.activeEngine.activeModel,
-        updatedAt: new Date().toISOString(),
-      };
-      setAssistant(nextAssistant);
-      await onUpdateSettings({
-        aiBotEnabled: res.activeEngine.activeProvider !== 'off',
-        aiBotActiveBrainId: res.activeEngine.activeBrainId,
-        aiBotName: assistant.assistantName || res.activeEngine.activeLabel,
-        aiAssistantSettings: nextAssistant,
-      });
-      setTestBanner({ ok: true, text: res.message });
-      onFeedback({ ok: true, text: res.message });
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to activate engine.';
-      setTestBanner({ ok: false, text: msg });
-      onFeedback({ ok: false, text: msg });
-    } finally {
-      setActivatingEngine(false);
-    }
+  // Saved baselines so dirty state + Cancel work accurately
+  const savedAssistantBaseline = useMemo(
+    () => resolveDefaultAiAssistantSettings(settings),
+    [settings]
+  );
+  const savedAppearanceBaseline = useMemo(
+    () => resolveDefaultWidgetAppearance(settings),
+    [settings]
+  );
+  const savedHandoffBaseline = useMemo(
+    () => resolveDefaultHandoffSettings(settings),
+    [settings]
+  );
+
+  const isAssistantDirty =
+    Boolean(apiKeyDraft.trim()) ||
+    assistant.enabled !== savedAssistantBaseline.enabled ||
+    assistant.provider !== savedAssistantBaseline.provider ||
+    assistant.model !== savedAssistantBaseline.model ||
+    (assistant.customApiEndpoint || '') !== (savedAssistantBaseline.customApiEndpoint || '') ||
+    assistant.assistantName !== savedAssistantBaseline.assistantName ||
+    assistant.welcomeMessage !== savedAssistantBaseline.welcomeMessage ||
+    assistant.systemPrompt !== savedAssistantBaseline.systemPrompt ||
+    (assistant.knowledgeBase || '') !== (savedAssistantBaseline.knowledgeBase || '') ||
+    assistant.temperature !== savedAssistantBaseline.temperature ||
+    assistant.maxTokens !== savedAssistantBaseline.maxTokens ||
+    assistant.imageUnderstanding !== savedAssistantBaseline.imageUnderstanding ||
+    assistant.productRecommendations !== savedAssistantBaseline.productRecommendations ||
+    assistant.autoEscalateHuman !== savedAssistantBaseline.autoEscalateHuman ||
+    assistant.typingIndicator !== savedAssistantBaseline.typingIndicator;
+
+  const isAppearanceDirty =
+    appearance.position !== savedAppearanceBaseline.position ||
+    appearance.bubbleColor !== savedAppearanceBaseline.bubbleColor ||
+    appearance.bubbleIcon !== savedAppearanceBaseline.bubbleIcon ||
+    appearance.headerTitle !== savedAppearanceBaseline.headerTitle ||
+    appearance.headerSubtitle !== savedAppearanceBaseline.headerSubtitle ||
+    appearance.showOnMobile !== savedAppearanceBaseline.showOnMobile ||
+    appearance.unreadBadge !== savedAppearanceBaseline.unreadBadge ||
+    appearance.autoOpenEnabled !== savedAppearanceBaseline.autoOpenEnabled ||
+    appearance.autoOpenDelaySec !== savedAppearanceBaseline.autoOpenDelaySec ||
+    appearance.soundEnabled !== savedAppearanceBaseline.soundEnabled;
+
+  const isHandoffDirty =
+    handoff.enableHumanHandoff !== savedHandoffBaseline.enableHumanHandoff ||
+    handoff.notifyStaffOnHumanRequest !== savedHandoffBaseline.notifyStaffOnHumanRequest;
+
+  const isDirty = isAssistantDirty || isAppearanceDirty || isHandoffDirty;
+
+  const handleToggleSection = (id: AccordionSectionId) => {
+    setOpenSection((prev) => {
+      const next = prev === id ? null : id;
+      if (next) {
+        window.setTimeout(() => {
+          if (next === 'test') {
+            simInputRef.current?.focus({ preventScroll: true });
+          }
+          if (window.innerWidth < 768) {
+            sectionRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        }, 120);
+      }
+      return next;
+    });
+  };
+
+  const handleCancelChanges = () => {
+    setAssistant(savedAssistantBaseline);
+    setAppearance(savedAppearanceBaseline);
+    setHandoff(savedHandoffBaseline);
+    setApiKeyDraft('');
+    setShowApiKeyDraft(false);
+    setTestResult(null);
+    setSaveFeedback(null);
   };
 
   const handleProviderChange = (nextProvider: AiProviderKey) => {
     const meta = PROVIDER_META_MAP[nextProvider] || PROVIDER_META_MAP.kenax_default;
+    const ks =
+      keyStatusMap[nextProvider] ||
+      keyStatusMap[getEngineMeta(nextProvider).key] ||
+      keyStatusMap[getEngineMeta(nextProvider).frontendKey];
     setAssistant((prev) => ({
       ...prev,
       provider: nextProvider,
-      model: meta.defaultModel,
-      customApiEndpoint: nextProvider === 'muse_custom' ? prev.customApiEndpoint || '' : '',
+      model:
+        nextProvider === savedAssistantBaseline.provider
+          ? savedAssistantBaseline.model
+          : ks?.model || meta.defaultModel,
+      customApiEndpoint:
+        nextProvider === 'muse_custom'
+          ? prev.customApiEndpoint || ks?.baseUrl || ''
+          : '',
     }));
     setApiKeyDraft('');
     setShowApiKeyDraft(false);
-    setTestBanner(null);
+    setTestResult(null);
+    setSaveFeedback(null);
   };
 
-  const handleSaveAndTestAssistant = async (e: React.FormEvent) => {
+  const handleTestConnection = async () => {
+    if (isOffProvider) return;
+    setTestingKey(true);
+    setTestResult(null);
+    try {
+      if (isXadikProvider) {
+        const [xadikRes, activeRes] = await Promise.all([
+          fetchStorefrontXadikWidgetConfig(),
+          fetchActiveAiEngineApi().catch(() => null),
+        ]);
+        const connected = Boolean(xadikRes?.connected && xadikRes?.widgetId);
+        setXadikConnected(connected);
+        setXadikBotOnline(Boolean(xadikRes?.botOnline));
+        setXadikWidgetId(String(xadikRes?.widgetId || ''));
+        if (activeRes?.activeEngine) {
+          setActiveEngine(activeRes.activeEngine);
+        }
+        setTestResult({
+          ok: connected,
+          text: connected
+            ? `XADIK AI সংযুক্ত${xadikRes.botOnline ? ' · বট অনলাইন' : ''}`
+            : 'XADIK AI সংযুক্ত নয়',
+        });
+        return;
+      }
+
+      const res = await testAiAssistantConnection({
+        provider: assistant.provider,
+        model: assistant.model.trim() || currentProviderMeta.defaultModel,
+        apiKey: apiKeyDraft.trim() || undefined,
+        customApiEndpoint: isCustomProvider ? assistant.customApiEndpoint?.trim() : undefined,
+      });
+      setTestResult({ ok: res.ok, text: res.message, latencyMs: res.latencyMs });
+    } catch (err: any) {
+      setTestResult({ ok: false, text: err?.message || 'সংযোগ পরীক্ষা ব্যর্থ হয়েছে।' });
+    } finally {
+      setTestingKey(false);
+    }
+  };
+
+  const handleSaveAll = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!assistant.model.trim() && !isCustomProvider) {
-      onFeedback({ ok: false, text: 'Model Name / ID is required.' });
+    if (initialLoading || savingAll || !isDirty) return;
+
+    const cleanModel = assistant.model.trim() || currentProviderMeta.defaultModel;
+    if (!cleanModel && !isCustomProvider && !isOffProvider) {
+      const msg = 'মডেল নাম দিন।';
+      setSaveFeedback({ ok: false, text: msg });
+      onFeedback({ ok: false, text: msg });
       return;
     }
-    setSavingAssistant(true);
-    setTestBanner(null);
+
+    setSavingAll(true);
+    setSaveFeedback(null);
+    if (feedbackTimerRef.current) {
+      window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+
     try {
-      // 1. If a new API key draft was entered, save it securely on the server first (never stored in Firestore!)
+      // 1. Save new API key securely on backend first (never stored in Firestore)
       const trimmedDraft = apiKeyDraft.trim();
-      if (trimmedDraft) {
+      if (trimmedDraft && !isXadikProvider && !isOffProvider) {
         const keyRes = await saveAiAssistantProviderKey({
           provider: assistant.provider,
-          model: assistant.model.trim(),
+          model: cleanModel,
           apiKey: trimmedDraft,
           customApiEndpoint: isCustomProvider ? assistant.customApiEndpoint?.trim() : undefined,
         });
         if (!keyRes.ok) {
-          setTestBanner({ ok: false, text: keyRes.error || 'Failed to save API key.' });
-          onFeedback({ ok: false, text: keyRes.error || 'Failed to save API key.' });
+          const msg = keyRes.error || 'API কী সংরক্ষণ ব্যর্থ হয়েছে।';
+          setSaveFeedback({ ok: false, text: msg });
+          onFeedback({ ok: false, text: msg });
           return;
         }
         setKeyStatusMap((prev) => ({
@@ -433,6 +793,7 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
             provider: assistant.provider,
             configured: keyRes.configured,
             maskedKey: keyRes.maskedKey,
+            model: cleanModel,
             updatedAt: keyRes.updatedAt,
           },
         }));
@@ -440,50 +801,89 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
         setShowApiKeyDraft(false);
       }
 
-      // 2. Run honest connection test against the selected engine
-      const testRes = await testAiAssistantConnection({
-        provider: assistant.provider,
-        model: assistant.model.trim(),
-        apiKey: trimmedDraft || undefined,
-        customApiEndpoint: isCustomProvider ? assistant.customApiEndpoint?.trim() : undefined,
-      });
+      // 2. Only activate engine when provider actually changed (preserve active state untouched otherwise)
+      let nextBrainId = settings.aiBotActiveBrainId;
+      let resolvedModel = cleanModel;
+      let resolvedEnabled = isOffProvider ? false : assistant.enabled;
+      const engineChanged =
+        assistant.provider !== savedAssistantBaseline.provider ||
+        (activeEngineFrontendKey !== null &&
+          assistant.provider !== activeEngineFrontendKey &&
+          assistant.provider !== savedAssistantBaseline.provider);
 
+      if (engineChanged) {
+        const actRes = await activateAiEngineApi({
+          provider: assistant.provider,
+          model: cleanModel,
+        });
+        if (actRes?.activeEngine) {
+          setActiveEngine(actRes.activeEngine);
+          nextBrainId = actRes.activeEngine.activeBrainId;
+          resolvedModel = actRes.activeEngine.activeModel || cleanModel;
+          if (actRes.activeEngine.activeProvider === 'off') {
+            resolvedEnabled = false;
+          }
+        }
+      }
+
+      // 3. Persist settings payload (preserving stored office schedule fields intact)
       const nowIso = new Date().toISOString();
-      const payload: AiAssistantSetupConfig = {
+      const assistantPayload: AiAssistantSetupConfig = {
         ...assistant,
+        enabled: resolvedEnabled,
         assistantName: assistant.assistantName.trim() || 'KenaX AI Assistant',
-        model: assistant.model.trim(),
+        model: resolvedModel,
         customApiEndpoint: isCustomProvider ? (assistant.customApiEndpoint || '').trim() : '',
         maxTokens: Math.max(64, Math.min(4096, Number(assistant.maxTokens) || 512)),
         temperature: Math.max(0, Math.min(1, Number(assistant.temperature) || 0)),
-        lastTestStatus: testRes.ok ? 'ok' : 'error',
-        lastTestMessage: testRes.message,
-        lastTestedAt: nowIso,
         updatedAt: nowIso,
       };
-      setAssistant(payload);
+
+      const cleanHex = normalizeHexColor(
+        appearance.bubbleColor,
+        savedAppearanceBaseline.bubbleColor || '#B23A55'
+      );
+      const appearancePayload: ChatWidgetAppearanceConfig = {
+        ...appearance,
+        bubbleColor: cleanHex,
+        autoOpenDelaySec: Math.max(1, Math.min(120, Number(appearance.autoOpenDelaySec) || 8)),
+        updatedAt: nowIso,
+      };
+
+      const handoffPayload: ChatHandoffConfig = {
+        ...savedHandoffBaseline,
+        enableHumanHandoff: handoff.enableHumanHandoff,
+        notifyStaffOnHumanRequest: handoff.notifyStaffOnHumanRequest,
+        updatedAt: nowIso,
+      };
 
       await onUpdateSettings({
-        aiBotEnabled: payload.enabled,
-        aiBotName: payload.assistantName,
-        aiBotWelcomeMessage: payload.welcomeMessage,
-        aiBotPrompt: payload.systemPrompt,
-        aiAssistantSettings: payload,
+        aiBotEnabled: assistantPayload.enabled,
+        ...(nextBrainId ? { aiBotActiveBrainId: nextBrainId } : {}),
+        aiBotName: assistantPayload.assistantName,
+        aiBotWelcomeMessage: assistantPayload.welcomeMessage,
+        aiBotPrompt: assistantPayload.systemPrompt,
+        aiAssistantSettings: assistantPayload,
+        chatWidgetAppearance: appearancePayload,
+        chatHandoffSettings: handoffPayload,
       });
 
-      setTestBanner({ ok: testRes.ok, text: testRes.message, latencyMs: testRes.latencyMs });
-      onFeedback({
-        ok: testRes.ok,
-        text: testRes.ok
-          ? `Saved & connected: ${testRes.message}`
-          : `Settings saved, connection test failed: ${testRes.message}`,
-      });
+      setAssistant(assistantPayload);
+      setAppearance(appearancePayload);
+      setHandoff(handoffPayload);
+
+      const okText = 'সংরক্ষিত হয়েছে';
+      setSaveFeedback({ ok: true, text: okText });
+      onFeedback({ ok: true, text: 'সব সেটিংস সংরক্ষিত হয়েছে।' });
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setSaveFeedback((prev) => (prev?.ok ? null : prev));
+      }, 3500);
     } catch (err: any) {
-      const msg = err?.message || 'Save & Test failed.';
-      setTestBanner({ ok: false, text: msg });
+      const msg = err?.message || 'সংরক্ষণ ব্যর্থ হয়েছে।';
+      setSaveFeedback({ ok: false, text: msg });
       onFeedback({ ok: false, text: msg });
     } finally {
-      setSavingAssistant(false);
+      setSavingAll(false);
     }
   };
 
@@ -499,9 +899,14 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
       };
       setAssistant(nextAssistant);
       await onUpdateSettings({ aiAssistantSettings: nextAssistant });
-      onFeedback({ ok: res.ok, text: res.message || `Synced ${res.syncedCount} products to AI.` });
+      onFeedback({
+        ok: res.ok,
+        text: res.ok
+          ? `${toBnDigits(res.syncedCount)} টি প্রোডাক্ট সিঙ্ক হয়েছে।`
+          : res.message || 'প্রোডাক্ট সিঙ্ক ব্যর্থ হয়েছে।',
+      });
     } catch (err: any) {
-      onFeedback({ ok: false, text: err?.message || 'Product sync failed.' });
+      onFeedback({ ok: false, text: err?.message || 'প্রোডাক্ট সিঙ্ক ব্যর্থ হয়েছে।' });
     } finally {
       setSyncingProducts(false);
     }
@@ -540,553 +945,941 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
     } catch (err: any) {
       setSimMessages((prev) => [
         ...prev,
-        { id: `a-${Date.now()}`, role: 'ai', text: err?.message || 'Simulator error.' },
+        { id: `a-${Date.now()}`, role: 'ai', text: err?.message || 'উত্তর পাওয়া যায়নি।' },
       ]);
     } finally {
       setSimRunning(false);
     }
   };
 
-  const handleSaveAppearanceCard = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingAppearance(true);
-    try {
-      const cleanHex = /^#[0-9A-Fa-f]{6}$/.test(appearance.bubbleColor.trim())
-        ? appearance.bubbleColor.trim()
-        : '#B23A55';
-      const payload: ChatWidgetAppearanceConfig = {
-        ...appearance,
-        bubbleColor: cleanHex,
-        autoOpenDelaySec: Math.max(1, Math.min(120, Number(appearance.autoOpenDelaySec) || 8)),
-        updatedAt: new Date().toISOString(),
-      };
-      await onUpdateSettings({ chatWidgetAppearance: payload });
-      onFeedback({ ok: true, text: 'চ্যাট উইজেট অ্যাপিয়ারেন্স সংরক্ষিত হয়েছে।' });
-    } catch (err: any) {
-      onFeedback({ ok: false, text: err?.message || 'সংরক্ষণ ব্যর্থ হয়েছে।' });
-    } finally {
-      setSavingAppearance(false);
-    }
-  };
+  if (initialLoading) {
+    return <SettingsSkeleton />;
+  }
 
-  const handleSaveHandoffCard = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingHandoff(true);
-    try {
-      const payload: ChatHandoffConfig = {
-        ...handoff,
-        updatedAt: new Date().toISOString(),
-      };
-      await onUpdateSettings({ chatHandoffSettings: payload });
-      onFeedback({ ok: true, text: 'Human Handoff ও সময়সূচি সংরক্ষিত হয়েছে।' });
-    } catch (err: any) {
-      onFeedback({ ok: false, text: err?.message || 'সংরক্ষণ ব্যর্থ হয়েছে।' });
-    } finally {
-      setSavingHandoff(false);
-    }
-  };
-
+  const labelCls =
+    'block text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100 mb-1.5 leading-[1.5]';
   const inputCls =
-    'w-full h-10 px-3 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white focus:outline-none focus:border-[#B23A55]/60 focus:ring-2 focus:ring-[#B23A55]/10';
-  const labelCls = 'block text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 mb-1.5';
+    'w-full h-11 sm:h-10 px-3.5 rounded-xl border border-[#DDD5C4] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[14px] sm:text-[13.5px] text-[#0F172A] dark:text-slate-100 placeholder:text-[#64748B] dark:placeholder:text-slate-400 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 disabled:bg-[#F5F1E8] disabled:text-[#64748B] dark:disabled:bg-slate-800/60 dark:disabled:text-slate-500 disabled:cursor-not-allowed';
+  const textareaCls =
+    'w-full p-3.5 rounded-xl border border-[#DDD5C4] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[14px] sm:text-[13.5px] leading-[1.65] text-[#0F172A] dark:text-slate-100 placeholder:text-[#64748B] dark:placeholder:text-slate-400 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 resize-y';
+
+  const safeBubbleColor = normalizeHexColor(
+    appearance.bubbleColor,
+    savedAppearanceBaseline.bubbleColor || '#B23A55'
+  );
+
+  // Header status line (truthful, single line, zero clutter)
+  const isHeaderConnected =
+    effectiveEngineKey === 'xadik_ai'
+      ? xadikConnected && assistant.enabled
+      : effectiveEngineKey !== 'off' && assistant.enabled;
+  const headerStatusText =
+    effectiveEngineKey === 'off' || !assistant.enabled
+      ? `বন্ধ · ${effectiveEngineName}`
+      : effectiveEngineKey === 'xadik_ai'
+        ? xadikConnected
+          ? `সংযুক্ত · XADIK AI${xadikBotOnline ? ' · অনলাইন' : ''}`
+          : 'সংযুক্ত নয় · XADIK AI'
+        : `সংযুক্ত · ${effectiveEngineName}`;
+
+  const lastSyncCount =
+    typeof assistant.lastSyncedProductCount === 'number'
+      ? assistant.lastSyncedProductCount
+      : null;
+
+  const widgetPositionBn = appearance.position === 'bottom-left' ? 'নিচে বামে' : 'নিচে ডানে';
+  const promptCharCount = assistant.systemPrompt.length;
+  const knowledgeCharCount = (assistant.knowledgeBase || '').length;
 
   return (
-    <div className="space-y-5 max-w-4xl">
-      {/* CARD 1: AI Sales Assistant (RAG + Auto Reply) */}
-      <form
-        onSubmit={handleSaveAndTestAssistant}
-        className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden"
-      >
-        <div className="px-5 py-4 border-b border-[#EEF2F7] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#FFF1F4] text-[#B23A55] flex items-center justify-center shrink-0">
-              <Bot className="w-[18px] h-[18px]" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight">
-                AI Sales Assistant (RAG + Auto Reply)
-              </h2>
-              <p className="text-[12px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                {activeEngine ? (
-                  <>
-                    Active: <span className="font-semibold text-[#0F766E]">{activeEngine.activeShortLabel}</span>
-                    {activeEngine.activeModel && activeEngine.activeProvider !== 'off' ? ` (${activeEngine.activeModel})` : ''}
-                    {' · '}Editing: {currentProviderMeta.shortLabel}
-                    {assistant.model && assistant.provider !== 'off' ? ` (${assistant.model})` : ''}
-                  </>
-                ) : (
-                  <>
-                    Editing: {currentProviderMeta.shortLabel}
-                    {assistant.model && assistant.provider !== 'off' ? ` (${assistant.model})` : ''}
-                  </>
-                )}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
+    <form
+      onSubmit={handleSaveAll}
+      className="kx-ai-setup-font rounded-2xl bg-[#FFF9EC] dark:bg-[#0B1120] transition-colors"
+    >
+      <div className="max-w-3xl mx-auto space-y-3 p-3.5 sm:p-6 pb-8">
+        {/* Clean Minimal Page Header */}
+        <header className="px-1 pt-1 pb-3">
+          <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.01em] text-[#0F172A] dark:text-white leading-[1.35]">
+            AI অ্যাসিস্ট্যান্ট সেটআপ
+          </h1>
+          <div
+            data-testid="ai-header-status"
+            className="mt-1.5 inline-flex items-center gap-2 text-[13.5px] font-medium text-[#334155] dark:text-slate-300"
+          >
             <span
-              data-testid="ai-assistant-provider-status"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border ${
-                assistant.provider === 'off'
-                  ? 'bg-slate-100 border-slate-200 text-slate-700'
-                  : isXadikProvider
-                    ? xadikConnected
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                      : 'bg-amber-50 border-amber-200 text-amber-800'
-                    : assistant.provider === 'kenax_default' || currentKeyStatus?.configured
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                      : 'bg-amber-50 border-amber-200 text-amber-800'
+              aria-hidden="true"
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isHeaderConnected
+                  ? 'bg-emerald-500'
+                  : effectiveEngineKey === 'xadik_ai' && !xadikConnected
+                    ? 'bg-[#F2A007]'
+                    : 'bg-slate-400'
               }`}
-            >
-              {isXadikProvider
-                ? xadikConnected
-                  ? <CheckCircle2 className="w-3.5 h-3.5" />
-                  : <AlertTriangle className="w-3.5 h-3.5" />
-                : assistant.provider === 'kenax_default' || currentKeyStatus?.configured
-                  ? <CheckCircle2 className="w-3.5 h-3.5" />
-                  : <AlertTriangle className="w-3.5 h-3.5" />}
-              <span>
-                {assistant.provider === 'off'
-                  ? 'চ্যাটবট বন্ধ (OFF)'
-                  : isXadikProvider
-                    ? xadikConnected
-                      ? 'Connected'
-                      : 'Not Connected'
-                    : assistant.provider === 'kenax_default'
-                      ? isCurrentEngineActive
-                        ? 'Active (Built-in)'
-                        : 'Built-in Ready'
-                      : currentKeyStatus?.configured
-                        ? 'Key Saved'
-                        : 'API Key Required'}
-              </span>
-            </span>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={assistant.enabled}
-              aria-label="Enable AI Sales Assistant"
-              onClick={() => setAssistant((p) => ({ ...p, enabled: !p.enabled }))}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-                assistant.enabled
-                  ? 'bg-[#B23A55] border-[#B23A55]'
-                  : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                  assistant.enabled ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
+            />
+            <span>{headerStatusText}</span>
           </div>
-        </div>
+        </header>
 
-        <div className="p-5 space-y-5">
-          {/* Status Summary Banner */}
-          {testBanner && (
-            <div
-              role="status"
-              data-testid="ai-connection-test-result"
-              className={`px-3.5 py-2.5 rounded-xl border text-[12.5px] font-medium flex items-center gap-2 ${
-                testBanner.ok
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-rose-50 border-rose-200 text-rose-700'
-              }`}
-            >
-              {testBanner.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-              )}
-              <span className="flex-1 min-w-0 break-words">
-                {testBanner.text}
-                {typeof testBanner.latencyMs === 'number' ? ` (${testBanner.latencyMs}ms)` : ''}
-              </span>
+        {/* Inline save error banner if save failed */}
+        {saveFeedback && !saveFeedback.ok && (
+          <div
+            role="status"
+            data-testid="ai-save-feedback"
+            className="rounded-xl border px-4 py-3 text-[13.5px] font-medium flex items-center gap-2.5 bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span className="min-w-0 break-words">{saveFeedback.text}</span>
+          </div>
+        )}
+
+        {/* 1. ইঞ্জিন (Engine) */}
+        <AccordionCard
+          id="engine"
+          title="ইঞ্জিন"
+          icon={<Cpu className="w-[18px] h-[18px]" />}
+          isOpen={openSection === 'engine'}
+          onToggle={handleToggleSection}
+          registerRef={registerSectionRef}
+          summary={
+            !assistant.enabled || isOffProvider
+              ? 'বন্ধ'
+              : `${ENGINE_DISPLAY_NAME[assistant.provider]}${assistant.model ? ` · ${assistant.model}` : ''}`
+          }
+        >
+          <div className="divide-y divide-[#EFE9DC] dark:divide-slate-800">
+            <div className="px-4 sm:px-5">
+              <SwitchToggle
+                id="ai-master-enabled"
+                label="AI অ্যাসিস্ট্যান্ট চালু"
+                checked={assistant.enabled && !isOffProvider}
+                disabled={isOffProvider}
+                onChange={(enabled) => setAssistant((p) => ({ ...p, enabled }))}
+              />
             </div>
-          )}
 
-          {/* Active Brain Status Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E5EAF1] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-950/60">
-            <div className="flex items-center gap-3 min-w-0">
-              <IntegrationLogo id={currentEngineMeta.logoId} name={currentEngineMeta.label} size={34} />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[13px] font-bold text-[#0F172A] dark:text-white">
-                    {currentProviderMeta.shortLabel}
-                  </span>
-                  {isCurrentEngineActive ? (
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Active Brain
-                    </span>
-                  ) : (
-                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
-                      Inactive
-                    </span>
+            {/* Provider Selector */}
+            <div className="p-4 sm:p-5 space-y-4">
+              <div
+                role="radiogroup"
+                aria-label="AI ইঞ্জিন নির্বাচন"
+                data-testid="ai-provider-select"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
+              >
+                {AI_PROVIDER_OPTIONS.map((opt) => {
+                  const meta = getEngineMeta(opt.key);
+                  const selected = assistant.provider === opt.key;
+                  const isEngineActive = activeEngineFrontendKey === opt.key;
+                  const ks =
+                    keyStatusMap[opt.key] ||
+                    keyStatusMap[meta.key] ||
+                    keyStatusMap[meta.frontendKey];
+
+                  let statusText = '';
+                  let statusColor = 'text-[#475569] dark:text-slate-400';
+                  let dotColor = '';
+                  if (opt.key === 'xadik_ai') {
+                    statusText = xadikConnected ? 'সংযুক্ত' : 'সংযুক্ত নয়';
+                    statusColor = xadikConnected
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400';
+                    dotColor = xadikConnected ? 'bg-emerald-500' : 'bg-[#F2A007]';
+                  } else if (opt.key === 'off') {
+                    statusText = isEngineActive ? 'সক্রিয়' : 'নিষ্ক্রিয়';
+                  } else if (opt.key === 'kenax_default') {
+                    statusText = ks?.configured
+                      ? 'কী সংরক্ষিত'
+                      : isEngineActive
+                        ? 'সক্রিয়'
+                        : 'বিল্ট-ইন';
+                    statusColor =
+                      ks?.configured || isEngineActive
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-[#475569] dark:text-slate-400';
+                    dotColor = ks?.configured || isEngineActive ? 'bg-emerald-500' : '';
+                  } else if (ks?.configured) {
+                    statusText = 'কী সংরক্ষিত';
+                    statusColor = 'text-emerald-700 dark:text-emerald-400';
+                    dotColor = 'bg-emerald-500';
+                  } else if (isEngineActive) {
+                    statusText = 'সক্রিয়';
+                    statusColor = 'text-emerald-700 dark:text-emerald-400';
+                    dotColor = 'bg-emerald-500';
+                  }
+
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-testid={`ai-engine-option-${opt.key}`}
+                      onClick={() => handleProviderChange(opt.key)}
+                      className={`min-h-[72px] p-3 rounded-xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 ${
+                        selected
+                          ? 'border-[#0F766E] ring-1 ring-[#0F766E]/25 bg-[#F0FDFA] dark:bg-teal-950/30'
+                          : 'border-[#E7E0D0] dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:border-[#C9BEA8] dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        {opt.key === 'off' ? (
+                          <span className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                            <PowerOff className="w-4 h-4" />
+                          </span>
+                        ) : (
+                          <IntegrationLogo id={meta.logoId} name={meta.label} size={28} />
+                        )}
+                        {isEngineActive && (
+                          <span className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 shrink-0">
+                            সক্রিয়
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-[#0F172A] dark:text-slate-100 truncate leading-tight">
+                          {ENGINE_DISPLAY_NAME[opt.key]}
+                        </div>
+                        {statusText && (
+                          <div className={`text-[11.5px] font-medium mt-0.5 flex items-center gap-1.5 truncate ${statusColor}`}>
+                            {dotColor && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />}
+                            <span className="truncate">{statusText}</span>
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!isOffProvider && (
+                <div className="space-y-4 pt-1">
+                  {/* Model Name / ID */}
+                  <div>
+                    <label htmlFor="ai-model-input" className={labelCls}>
+                      মডেল নাম
+                    </label>
+                    <input
+                      id="ai-model-input"
+                      type="text"
+                      required={!isCustomProvider}
+                      data-testid="ai-model-input"
+                      value={assistant.model}
+                      onChange={(e) => setAssistant((p) => ({ ...p, model: e.target.value }))}
+                      className={`${inputCls} font-mono`}
+                    />
+                    {currentProviderMeta.chips.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 mt-2.5" data-testid="ai-model-chips">
+                        {currentProviderMeta.chips.map((chip) => {
+                          const selected = assistant.model === chip;
+                          return (
+                            <button
+                              key={chip}
+                              type="button"
+                              data-testid={`ai-model-chip-${chip}`}
+                              onClick={() => setAssistant((p) => ({ ...p, model: chip }))}
+                              className={`h-8 px-3 rounded-lg text-[12px] font-mono border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                selected
+                                  ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                                  : 'bg-[#FAF6ED] dark:bg-slate-800 border-[#E2D9C7] dark:border-slate-700 text-[#1E293B] dark:text-slate-200 hover:border-[#0F766E]/50'
+                              }`}
+                            >
+                              {chip}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* XADIK connection status + verify action (NO API Key block) */}
+                  {isXadikProvider && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100">
+                          সংযোগ অবস্থা:
+                        </span>
+                        <span
+                          data-testid="ai-assistant-provider-status"
+                          className={`inline-flex items-center gap-1.5 text-[13.5px] font-medium truncate ${
+                            xadikConnected
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              xadikConnected ? 'bg-emerald-500' : 'bg-[#F2A007]'
+                            }`}
+                          />
+                          <span className="truncate">
+                            {xadikConnected
+                              ? `সংযুক্ত${xadikWidgetId ? ` · ${xadikWidgetId}` : ''}${xadikBotOnline ? ' · অনলাইন' : ''}`
+                              : 'সংযুক্ত নয়'}
+                          </span>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={testingKey}
+                        onClick={() => void handleTestConnection()}
+                        className="h-10 px-4 rounded-xl border border-[#0F766E]/35 bg-[#F0FDFA] dark:bg-teal-950/30 hover:bg-[#CCFBF1] dark:hover:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        {testingKey ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>সংযোগ পরীক্ষা করুন</span>
+                      </button>
+                    </div>
                   )}
-                  {assistant.provider === 'off' ? (
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                      স্টোরফ্রন্ট বন্ধ থাকবে
-                    </span>
-                  ) : isXadikProvider ? (
-                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${xadikConnected ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
-                      {xadikConnected ? `Connected (${xadikWidgetId}) · ${xadikBotOnline ? 'Bot Online' : 'Offline'}` : 'Not Connected'}
-                    </span>
-                  ) : assistant.provider === 'kenax_default' ? (
-                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                      {currentKeyStatus?.configured ? 'Key Saved' : 'Built-in Ready'}
-                    </span>
-                  ) : (
-                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${currentKeyStatus?.configured ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
-                      {currentKeyStatus?.configured ? `Key Saved (${currentKeyStatus.maskedKey || '••••'})` : 'Key Missing'}
-                    </span>
+
+                  {/* Custom Endpoint (Muse AI / Custom only) */}
+                  {isCustomProvider && (
+                    <div data-testid="ai-custom-endpoint-wrap">
+                      <label htmlFor="ai-custom-endpoint" className={labelCls}>
+                        কাস্টম API Endpoint
+                      </label>
+                      <input
+                        id="ai-custom-endpoint"
+                        type="url"
+                        value={assistant.customApiEndpoint || ''}
+                        onChange={(e) =>
+                          setAssistant((p) => ({ ...p, customApiEndpoint: e.target.value }))
+                        }
+                        placeholder="https://api.example.com/v1"
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+                  )}
+
+                  {/* API Key input ONLY for non-XADIK providers */}
+                  {!isXadikProvider && (
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label
+                          htmlFor="ai-api-key-input"
+                          className="text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100"
+                        >
+                          API কী
+                        </label>
+                        <span
+                          data-testid="ai-assistant-provider-status"
+                          className={`text-[12.5px] font-medium tabular-nums ${
+                            currentKeyStatus?.configured
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : assistant.provider === 'kenax_default'
+                                ? 'text-[#475569] dark:text-slate-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {currentKeyStatus?.configured
+                            ? `সংরক্ষিত · ${currentKeyStatus.maskedKey || '••••'}`
+                            : assistant.provider === 'kenax_default'
+                              ? 'বিল্ট-ইন প্রস্তুত'
+                              : 'কী দেওয়া হয়নি'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <KeyRound className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="ai-api-key-input"
+                            type={showApiKeyDraft ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            data-testid="ai-api-key-input"
+                            value={apiKeyDraft}
+                            onChange={(e) => setApiKeyDraft(e.target.value)}
+                            placeholder={
+                              currentKeyStatus?.configured
+                                ? 'পরিবর্তন করতে নতুন কী দিন'
+                                : 'API কী দিন'
+                            }
+                            className={`${inputCls} pl-9 pr-11`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowApiKeyDraft((prev) => !prev)}
+                            aria-label={showApiKeyDraft ? 'API কী লুকান' : 'API কী দেখুন'}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 h-8 w-8 rounded-lg flex items-center justify-center text-[#475569] hover:text-[#0F172A] dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            {showApiKeyDraft ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={testingKey}
+                          onClick={() => void handleTestConnection()}
+                          className="h-11 sm:h-10 px-4 rounded-xl border border-[#0F766E]/35 bg-[#F0FDFA] dark:bg-teal-950/30 hover:bg-[#CCFBF1] dark:hover:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 text-[13px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                        >
+                          {testingKey && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>সংযোগ পরীক্ষা করুন</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {testResult && (
+                    <div
+                      role="status"
+                      data-testid="ai-connection-test-result"
+                      className={`text-[13px] font-medium flex items-center gap-2 ${
+                        testResult.ok
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                      }`}
+                    >
+                      {testResult.ok ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span className="break-words">
+                        {testResult.text}
+                        {typeof testResult.latencyMs === 'number' && (
+                          <span className="ml-1.5 tabular-nums opacity-80">
+                            · {testResult.latencyMs}ms
+                          </span>
+                        )}
+                      </span>
+                    </div>
                   )}
                 </div>
-                <p className="text-[11.5px] text-[#64748B] truncate mt-0.5">
-                  {activeEngine
-                    ? `Current active engine: ${activeEngine.activeLabel} (${activeEngine.activeModel})`
-                    : 'Only one engine can be active at a time.'}
-                </p>
+              )}
+            </div>
+
+            {/* Collapsed Advanced Parameters */}
+            {!isOffProvider && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedParams((prev) => !prev)}
+                  aria-expanded={showAdvancedParams}
+                  className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left text-[13.5px] font-medium text-[#334155] dark:text-slate-300 hover:bg-[#FAF6ED] dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+                >
+                  <span>উন্নত সেটিংস</span>
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform duration-150 ${
+                      showAdvancedParams ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {showAdvancedParams && (
+                  <div className="px-4 sm:px-5 pb-5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <label
+                          htmlFor="ai-temp-range"
+                          className="text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100"
+                        >
+                          তাপমাত্রা (Temperature)
+                        </label>
+                        <span className="text-[13px] font-semibold text-[#0F172A] dark:text-white tabular-nums">
+                          {Number(assistant.temperature).toFixed(1)}
+                        </span>
+                      </div>
+                      <input
+                        id="ai-temp-range"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.1}
+                        value={assistant.temperature}
+                        onChange={(e) =>
+                          setAssistant((p) => ({ ...p, temperature: parseFloat(e.target.value) }))
+                        }
+                        className="w-full accent-[#0F766E] cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="ai-max-tokens" className={labelCls}>
+                        সর্বোচ্চ টোকেন
+                      </label>
+                      <input
+                        id="ai-max-tokens"
+                        type="number"
+                        min={64}
+                        max={4096}
+                        step={32}
+                        value={assistant.maxTokens}
+                        onChange={(e) =>
+                          setAssistant((p) => ({ ...p, maxTokens: Number(e.target.value) }))
+                        }
+                        className={`${inputCls} tabular-nums`}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </AccordionCard>
+
+        {/* 2. বট পরিচিতি (Bot identity) */}
+        <AccordionCard
+          id="identity"
+          title="বট পরিচিতি"
+          icon={<Bot className="w-[18px] h-[18px]" />}
+          isOpen={openSection === 'identity'}
+          onToggle={handleToggleSection}
+          registerRef={registerSectionRef}
+          summary={assistant.assistantName || 'KenaX AI Bot'}
+        >
+          <div className="divide-y divide-[#EFE9DC] dark:divide-slate-800">
+            <div className="p-4 sm:p-5 space-y-4">
+              <div>
+                <label htmlFor="ai-bot-name" className={labelCls}>
+                  বটের নাম
+                </label>
+                <input
+                  id="ai-bot-name"
+                  type="text"
+                  data-testid="ai-bot-name-input"
+                  value={assistant.assistantName}
+                  onChange={(e) => setAssistant((p) => ({ ...p, assistantName: e.target.value }))}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="ai-welcome-msg" className={labelCls}>
+                  স্বাগতম বার্তা
+                </label>
+                <textarea
+                  id="ai-welcome-msg"
+                  rows={3}
+                  data-testid="ai-welcome-message-input"
+                  value={assistant.welcomeMessage}
+                  onChange={(e) => setAssistant((p) => ({ ...p, welcomeMessage: e.target.value }))}
+                  className={textareaCls}
+                />
+              </div>
+
+              {/* Properly spaced product sync row */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="text-[13px] font-medium text-[#334155] dark:text-slate-300 tabular-nums">
+                  {lastSyncCount !== null
+                    ? `সর্বশেষ প্রোডাক্ট সিঙ্ক: ${toBnDigits(lastSyncCount)} টি প্রোডাক্ট`
+                    : `মোট প্রোডাক্ট: ${toBnDigits(productCount)} টি`}
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingProducts}
+                  data-testid="sync-products-ai-btn"
+                  onClick={handleSyncProducts}
+                  className="h-10 px-4 rounded-xl border border-[#DDD5C4] dark:border-slate-700 bg-[#FAF6ED] dark:bg-slate-800 hover:bg-[#F2EBDC] dark:hover:bg-slate-700 text-[#0F172A] dark:text-slate-100 text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingProducts ? 'animate-spin' : ''}`} />
+                  <span>প্রোডাক্ট সিঙ্ক</span>
+                </button>
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="ai-activate-engine-btn"
-              disabled={activatingEngine || isCurrentEngineActive || (isXadikProvider && !xadikConnected)}
-              onClick={() => void handleActivateSelectedEngine()}
-              className={`h-9 px-3.5 rounded-lg text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-default ${
-                isCurrentEngineActive
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-[#B23A55] hover:bg-[#992F47] text-white'
-              }`}
-            >
-              {activatingEngine ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-              <span>{isCurrentEngineActive ? 'Active' : `Activate ${currentProviderMeta.shortLabel}`}</span>
-            </button>
-          </div>
-
-          {/* Engine / Provider + Model Name / ID */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className={labelCls}>
-                AI Engine / Provider <span className="text-rose-600">*</span>
-              </label>
-              <select
-                required
-                data-testid="ai-provider-select"
-                value={assistant.provider}
-                onChange={(e) => handleProviderChange(e.target.value as AiProviderKey)}
-                className={inputCls}
-              >
-                {AI_PROVIDER_OPTIONS.map((opt) => (
-                  <option key={opt.key} value={opt.key}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className={labelCls}>
-                Model Name / ID <span className="text-rose-600">*</span>
-              </label>
-              <input
-                type="text"
-                required={!isCustomProvider}
-                data-testid="ai-model-input"
-                value={assistant.model}
-                onChange={(e) => setAssistant((p) => ({ ...p, model: e.target.value }))}
-                placeholder="e.g. gemini-4-hydrogen, gpt-5-mini, grok-4.7"
-                className={inputCls}
-              />
-            </div>
-          </div>
-
-          {/* Model Preset Chips (hidden for Muse AI / Custom Provider) */}
-          {currentProviderMeta.chips.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 -mt-2" data-testid="ai-model-chips">
-              <span className="text-[11px] font-medium text-[#64748B] mr-1">Presets:</span>
-              {currentProviderMeta.chips.map((chip) => {
-                const selected = assistant.model === chip;
-                return (
-                  <button
-                    key={chip}
-                    type="button"
-                    data-testid={`ai-model-chip-${chip}`}
-                    onClick={() => setAssistant((p) => ({ ...p, model: chip }))}
-                    className={`px-2.5 py-1 rounded-full text-[11.5px] font-mono border transition-colors cursor-pointer ${
-                      selected
-                        ? 'bg-[#B23A55] border-[#B23A55] text-white'
-                        : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E5EAF1] dark:border-slate-700 text-[#334155] dark:text-slate-200 hover:border-[#B23A55]/50'
-                    }`}
-                  >
-                    {chip}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Custom API Base Endpoint (only for Muse AI / Custom Provider) */}
-          {isCustomProvider && (
-            <div data-testid="ai-custom-endpoint-wrap">
-              <label className={labelCls}>Custom API Base Endpoint (Optional)</label>
-              <input
-                type="url"
-                value={assistant.customApiEndpoint || ''}
-                onChange={(e) =>
-                  setAssistant((p) => ({ ...p, customApiEndpoint: e.target.value }))
+            <div className="px-4 sm:px-5 divide-y divide-[#EFE9DC] dark:divide-slate-800">
+              <SwitchToggle
+                id="ai-image-understanding"
+                label="ছবি বোঝার সুবিধা"
+                checked={assistant.imageUnderstanding}
+                onChange={(imageUnderstanding) =>
+                  setAssistant((p) => ({ ...p, imageUnderstanding }))
                 }
-                placeholder="https://api.example.com/v1"
-                className={inputCls}
               />
-              <p className="text-[11px] text-[#64748B] mt-1">
-                Public HTTPS OpenAI-compatible base URL (without /chat/completions).
-              </p>
-            </div>
-          )}
-
-          {/* API Key (Saved) + Bot Name */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className={labelCls}>
-                API Key {!isXadikProvider && currentKeyStatus?.configured ? '(Saved)' : ''}
-              </label>
-              {assistant.provider === 'off' ? (
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-[12px] text-[#475569] dark:text-slate-300 space-y-1">
-                  <div className="font-semibold text-[#0F172A] dark:text-white">
-                    কোনো Chatbot নয় (OFF)
-                  </div>
-                  <p className="text-[11.5px] text-[#64748B]">
-                    {currentProviderMeta.keyHelper}
-                  </p>
-                </div>
-              ) : isXadikProvider ? (
-                <div className="rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 p-3 text-[12px] text-[#475569] dark:text-slate-300 space-y-1">
-                  <div className="font-semibold text-[#0F172A] dark:text-white">
-                    {xadikConnected ? `XADIK AI সংযুক্ত (${xadikWidgetId})` : 'XADIK AI এখনো সংযুক্ত হয়নি'}
-                  </div>
-                  <p className="text-[11.5px] text-[#64748B]">
-                    {currentProviderMeta.keyHelper}
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="relative">
-                    <KeyRound className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type={showApiKeyDraft ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      data-testid="ai-api-key-input"
-                      value={apiKeyDraft}
-                      onChange={(e) => setApiKeyDraft(e.target.value)}
-                      placeholder="•••••••••••• (leave blank to keep saved)"
-                      className={`${inputCls} pl-9 pr-10`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowApiKeyDraft((prev) => !prev)}
-                      aria-label={showApiKeyDraft ? 'Hide API key input' : 'Show API key input'}
-                      title={showApiKeyDraft ? 'Hide' : 'Show'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
-                    >
-                      {showApiKeyDraft ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-[#64748B] mt-1 flex flex-wrap items-center gap-1">
-                    <span>{currentProviderMeta.keyHelper}</span>
-                    {currentProviderMeta.keyUrl && (
-                      <a
-                        href={currentProviderMeta.keyUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[#B23A55] hover:underline font-medium"
-                      >
-                        <span>Get key</span>
-                        <ExternalLink className="w-2.5 h-2.5" />
-                      </a>
-                    )}
-                  </p>
-                  {currentKeyStatus?.configured && currentKeyStatus.maskedKey && (
-                    <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
-                      Saved: {currentKeyStatus.maskedKey}
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-
-            <div>
-              <label className={labelCls}>Bot Name</label>
-              <input
-                type="text"
-                value={assistant.assistantName}
-                onChange={(e) => setAssistant((p) => ({ ...p, assistantName: e.target.value }))}
-                placeholder="KenaX AI Assistant"
-                className={inputCls}
+              <SwitchToggle
+                id="ai-product-recommendations"
+                label="প্রোডাক্ট সাজেশন"
+                checked={assistant.productRecommendations}
+                onChange={(productRecommendations) =>
+                  setAssistant((p) => ({ ...p, productRecommendations }))
+                }
+              />
+              <SwitchToggle
+                id="ai-typing-indicator"
+                label="টাইপিং ইন্ডিকেটর"
+                checked={assistant.typingIndicator}
+                onChange={(typingIndicator) => setAssistant((p) => ({ ...p, typingIndicator }))}
               />
             </div>
           </div>
+        </AccordionCard>
 
-          <div>
-            <label className={labelCls}>Welcome Message</label>
-            <input
-              type="text"
-              value={assistant.welcomeMessage}
-              onChange={(e) => setAssistant((p) => ({ ...p, welcomeMessage: e.target.value }))}
-              className={inputCls}
-            />
-          </div>
-
-          <div>
-            <label className={labelCls}>
-              System Prompt / Custom Instructions (Bangla &amp; English Sales Rules)
-            </label>
-            <textarea
-              rows={5}
-              value={assistant.systemPrompt}
-              onChange={(e) => setAssistant((p) => ({ ...p, systemPrompt: e.target.value }))}
-              className="w-full p-3 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] leading-relaxed text-[#0F172A] dark:text-white focus:outline-none focus:border-[#B23A55]/60 focus:ring-2 focus:ring-[#B23A55]/10"
-            />
-          </div>
-
-          <div>
-            <label className={labelCls}>
-              Knowledge Base / FAQ (Store Policies, Delivery, Payment, etc.)
-            </label>
-            <textarea
-              rows={4}
-              value={assistant.knowledgeBase || ''}
-              onChange={(e) => setAssistant((p) => ({ ...p, knowledgeBase: e.target.value }))}
-              placeholder="Delivery charges, COD policy, return window, showroom hours..."
-              className="w-full p-3 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] leading-relaxed text-[#0F172A] dark:text-white focus:outline-none focus:border-[#B23A55]/60 focus:ring-2 focus:ring-[#B23A55]/10"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+        {/* 3. নির্দেশনা (Instructions) */}
+        <AccordionCard
+          id="instructions"
+          title="নির্দেশনা"
+          icon={<FileText className="w-[18px] h-[18px]" />}
+          isOpen={openSection === 'instructions'}
+          onToggle={handleToggleSection}
+          registerRef={registerSectionRef}
+          summary={`${toBnDigits(promptCharCount)} অক্ষর`}
+        >
+          <div className="p-4 sm:p-5 space-y-5">
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-[12.5px] font-semibold text-[#334155] dark:text-slate-200">
-                  Temperature
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="ai-system-prompt"
+                  className="text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100 leading-[1.5]"
+                >
+                  সিস্টেম নির্দেশনা
                 </label>
-                <span className="text-[12px] font-semibold text-[#B23A55] tabular-nums">
-                  {Number(assistant.temperature).toFixed(1)}
+                <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
+                  {toBnDigits(promptCharCount)} অক্ষর
                 </span>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.1}
-                value={assistant.temperature}
-                onChange={(e) =>
-                  setAssistant((p) => ({ ...p, temperature: parseFloat(e.target.value) }))
-                }
-                className="w-full accent-[#B23A55] cursor-pointer"
+              <textarea
+                id="ai-system-prompt"
+                rows={7}
+                data-testid="ai-system-prompt-input"
+                value={assistant.systemPrompt}
+                onChange={(e) => setAssistant((p) => ({ ...p, systemPrompt: e.target.value }))}
+                className={textareaCls}
               />
             </div>
 
             <div>
-              <label className={labelCls}>Max Tokens</label>
-              <input
-                type="number"
-                min={64}
-                max={4096}
-                step={32}
-                value={assistant.maxTokens}
-                onChange={(e) =>
-                  setAssistant((p) => ({ ...p, maxTokens: Number(e.target.value) }))
-                }
-                className={inputCls}
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="ai-knowledge-base"
+                  className="text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100 leading-[1.5]"
+                >
+                  কাস্টম বার্তা ও স্টোরের তথ্য
+                </label>
+                <span className="text-[12px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
+                  {toBnDigits(knowledgeCharCount)} অক্ষর
+                </span>
+              </div>
+              <textarea
+                id="ai-knowledge-base"
+                rows={4}
+                value={assistant.knowledgeBase || ''}
+                onChange={(e) => setAssistant((p) => ({ ...p, knowledgeBase: e.target.value }))}
+                className={textareaCls}
               />
             </div>
           </div>
+        </AccordionCard>
 
-          <div className="divide-y divide-[#F1F5F9] dark:divide-slate-800 pt-2 border-t border-[#EEF2F7] dark:border-slate-800">
+        {/* 4. চ্যাট উইজেট (Widget appearance) */}
+        <AccordionCard
+          id="widget"
+          title="চ্যাট উইজেট"
+          icon={<MessageSquare className="w-[18px] h-[18px]" />}
+          isOpen={openSection === 'widget'}
+          onToggle={handleToggleSection}
+          registerRef={registerSectionRef}
+          summary={
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="w-3 h-3 rounded-full border border-black/15 shrink-0"
+                style={{ backgroundColor: safeBubbleColor }}
+              />
+              <span className="truncate">
+                {widgetPositionBn} · {appearance.headerTitle || 'KenaX BD'}
+              </span>
+            </span>
+          }
+        >
+          <div className="grid grid-cols-1 md:grid-cols-12">
+            <div className="md:col-span-7 divide-y divide-[#EFE9DC] dark:divide-slate-800">
+              <div className="p-4 sm:p-5 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="widget-position" className={labelCls}>
+                      অবস্থান
+                    </label>
+                    <select
+                      id="widget-position"
+                      value={appearance.position}
+                      onChange={(e) =>
+                        setAppearance((p) => ({
+                          ...p,
+                          position: e.target.value as 'bottom-right' | 'bottom-left',
+                        }))
+                      }
+                      className={inputCls}
+                    >
+                      <option value="bottom-right">নিচে ডানে</option>
+                      <option value="bottom-left">নিচে বামে</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="widget-color-hex" className={labelCls}>
+                      বাবলের রঙ
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        aria-label="বাবলের রঙ নির্বাচন করুন"
+                        value={safeBubbleColor}
+                        onChange={(e) =>
+                          setAppearance((p) => ({
+                            ...p,
+                            bubbleColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-11 h-11 sm:h-10 rounded-xl border border-[#DDD5C4] dark:border-slate-700 p-1 bg-white dark:bg-[#0B1120] cursor-pointer shrink-0"
+                      />
+                      <input
+                        id="widget-color-hex"
+                        type="text"
+                        data-testid="widget-color-hex-input"
+                        value={appearance.bubbleColor}
+                        onChange={(e) =>
+                          setAppearance((p) => ({ ...p, bubbleColor: e.target.value }))
+                        }
+                        className={`${inputCls} font-mono uppercase`}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <span className={labelCls}>বাবল আইকন</span>
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                    {BUBBLE_ICONS.map(({ id, label, Icon }) => {
+                      const active = appearance.bubbleIcon === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setAppearance((p) => ({ ...p, bubbleIcon: id }))}
+                          aria-label={label}
+                          aria-pressed={active}
+                          className={`flex flex-col items-center justify-center gap-1.5 py-2.5 px-1 rounded-xl border transition-colors cursor-pointer ${
+                            active
+                              ? 'border-[#0F766E] bg-[#F0FDFA] dark:bg-teal-950/35 text-[#0F766E] dark:text-teal-300'
+                              : 'border-[#E7E0D0] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[#334155] dark:text-slate-300 hover:border-[#C9BEA8] dark:hover:border-slate-600'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                          <span className="text-[11.5px] font-medium truncate max-w-full">
+                            {label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="widget-header-title" className={labelCls}>
+                      হেডার শিরোনাম
+                    </label>
+                    <input
+                      id="widget-header-title"
+                      type="text"
+                      value={appearance.headerTitle}
+                      onChange={(e) =>
+                        setAppearance((p) => ({ ...p, headerTitle: e.target.value }))
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="widget-header-subtitle" className={labelCls}>
+                      হেডার সাবটাইটেল
+                    </label>
+                    <input
+                      id="widget-header-subtitle"
+                      type="text"
+                      value={appearance.headerSubtitle}
+                      onChange={(e) =>
+                        setAppearance((p) => ({ ...p, headerSubtitle: e.target.value }))
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-5 divide-y divide-[#EFE9DC] dark:divide-slate-800">
+                <SwitchToggle
+                  id="widget-show-mobile"
+                  label="মোবাইলে দেখান"
+                  checked={appearance.showOnMobile}
+                  onChange={(showOnMobile) => setAppearance((p) => ({ ...p, showOnMobile }))}
+                />
+                <SwitchToggle
+                  id="widget-unread-badge"
+                  label="অপঠিত ব্যাজ"
+                  checked={appearance.unreadBadge}
+                  onChange={(unreadBadge) => setAppearance((p) => ({ ...p, unreadBadge }))}
+                />
+                <SwitchToggle
+                  id="widget-sound"
+                  label="সাউন্ড"
+                  checked={appearance.soundEnabled}
+                  onChange={(soundEnabled) => setAppearance((p) => ({ ...p, soundEnabled }))}
+                />
+                <div className="py-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4 min-h-[28px]">
+                    <label
+                      htmlFor="widget-auto-open-switch"
+                      className="text-[14px] font-medium text-[#1E293B] dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
+                    >
+                      স্বয়ংক্রিয়ভাবে খুলুন (অটো-ওপেন)
+                    </label>
+                    <button
+                      id="widget-auto-open-switch"
+                      type="button"
+                      role="switch"
+                      aria-checked={appearance.autoOpenEnabled}
+                      aria-label="স্বয়ংক্রিয়ভাবে খুলুন"
+                      onClick={() =>
+                        setAppearance((p) => ({ ...p, autoOpenEnabled: !p.autoOpenEnabled }))
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#111827] ${
+                        appearance.autoOpenEnabled
+                          ? 'bg-[#0F766E] border-[#0F766E]'
+                          : 'bg-[#E2DDD2] dark:bg-slate-700 border-[#D5CEBF] dark:border-slate-600'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 motion-reduce:transition-none ${
+                          appearance.autoOpenEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="widget-auto-open-delay"
+                      className={`text-[13px] font-medium ${
+                        appearance.autoOpenEnabled
+                          ? 'text-[#334155] dark:text-slate-200'
+                          : 'text-[#64748B] dark:text-slate-500'
+                      }`}
+                    >
+                      খোলার সময় (সেকেন্ড)
+                    </label>
+                    <input
+                      id="widget-auto-open-delay"
+                      type="number"
+                      min={1}
+                      max={120}
+                      disabled={!appearance.autoOpenEnabled}
+                      value={appearance.autoOpenDelaySec}
+                      onChange={(e) =>
+                        setAppearance((p) => ({ ...p, autoOpenDelaySec: Number(e.target.value) }))
+                      }
+                      className="w-24 h-10 px-3 rounded-xl border border-[#DDD5C4] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[13.5px] text-[#0F172A] dark:text-slate-100 text-center tabular-nums focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 disabled:bg-[#F5F1E8] disabled:text-[#64748B] dark:disabled:bg-slate-800/60 dark:disabled:text-slate-500 disabled:cursor-not-allowed"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Preview */}
+            <div className="md:col-span-5 bg-[#FAF5E9] dark:bg-[#0B1120] border-t md:border-t-0 md:border-l border-[#EFE9DC] dark:border-slate-800 p-5 flex flex-col justify-between gap-6">
+              <div className="rounded-2xl bg-white dark:bg-[#111827] border border-[#E7E0D0] dark:border-slate-800 shadow-xs overflow-hidden">
+                <div
+                  style={{ backgroundColor: safeBubbleColor }}
+                  className="px-3.5 py-3 text-white flex items-center gap-2.5"
+                >
+                  <span className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center shrink-0">
+                    <PreviewIcon className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold truncate">
+                      {appearance.headerTitle || assistant.assistantName || 'KenaX BD'}
+                    </div>
+                    <div className="text-[11.5px] opacity-95 truncate">
+                      {appearance.headerSubtitle || 'অনলাইন'}
+                    </div>
+                  </div>
+                </div>
+                <div className="p-3.5 min-h-[82px] bg-[#FAF6ED]/70 dark:bg-slate-950/50">
+                  <div className="inline-block rounded-xl bg-white dark:bg-[#111827] border border-[#E7E0D0] dark:border-slate-800 px-3 py-2 text-[12.5px] leading-[1.6] text-[#1E293B] dark:text-slate-200 max-w-full break-words">
+                    {assistant.welcomeMessage || 'আসসালামু আলাইকুম!'}
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className={`flex ${
+                  appearance.position === 'bottom-left' ? 'justify-start' : 'justify-end'
+                }`}
+              >
+                <div className="relative">
+                  <div
+                    data-testid="widget-preview-bubble"
+                    style={{ backgroundColor: safeBubbleColor }}
+                    className="w-12 h-12 rounded-full text-white shadow-md flex items-center justify-center"
+                  >
+                    <PreviewIcon className="w-5 h-5" />
+                  </div>
+                  {appearance.unreadBadge && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#F2A007] text-[#0F172A] text-[10px] font-bold flex items-center justify-center ring-2 ring-[#FAF5E9] dark:ring-[#0B1120] tabular-nums">
+                      1
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </AccordionCard>
+
+        {/* 5. হিউম্যান হ্যান্ডঅফ (Human handoff — NO office start/end fields) */}
+        <AccordionCard
+          id="handoff"
+          title="হিউম্যান হ্যান্ডঅফ"
+          icon={<Headphones className="w-[18px] h-[18px]" />}
+          isOpen={openSection === 'handoff'}
+          onToggle={handleToggleSection}
+          registerRef={registerSectionRef}
+          summary={handoff.enableHumanHandoff ? 'চালু' : 'বন্ধ'}
+        >
+          <div className="px-4 sm:px-5 divide-y divide-[#EFE9DC] dark:divide-slate-800">
             <SwitchToggle
-              label="Image Understanding"
-              checked={assistant.imageUnderstanding}
-              onChange={(imageUnderstanding) => setAssistant((p) => ({ ...p, imageUnderstanding }))}
-            />
-            <SwitchToggle
-              label="Product Recommendations"
-              checked={assistant.productRecommendations}
-              onChange={(productRecommendations) =>
-                setAssistant((p) => ({ ...p, productRecommendations }))
+              id="handoff-enable"
+              label="মানব প্রতিনিধির কাছে হস্তান্তর"
+              checked={handoff.enableHumanHandoff}
+              onChange={(enableHumanHandoff) =>
+                setHandoff((p) => ({ ...p, enableHumanHandoff }))
               }
             />
             <SwitchToggle
-              label="Auto-escalate on Human Request"
-              checked={assistant.autoEscalateHuman}
-              onChange={(autoEscalateHuman) => setAssistant((p) => ({ ...p, autoEscalateHuman }))}
+              id="handoff-notify-staff"
+              label="হ্যান্ডঅফ হলে স্টাফকে জানান"
+              checked={handoff.notifyStaffOnHumanRequest}
+              onChange={(notifyStaffOnHumanRequest) =>
+                setHandoff((p) => ({ ...p, notifyStaffOnHumanRequest }))
+              }
             />
             <SwitchToggle
-              label="Typing Indicator"
-              checked={assistant.typingIndicator}
-              onChange={(typingIndicator) => setAssistant((p) => ({ ...p, typingIndicator }))}
+              id="handoff-auto-escalate"
+              label="অভিযোগ বা এজেন্ট চাইলে অটো-হ্যান্ডঅফ"
+              checked={assistant.autoEscalateHuman}
+              onChange={(autoEscalateHuman) =>
+                setAssistant((p) => ({ ...p, autoEscalateHuman }))
+              }
             />
           </div>
+        </AccordionCard>
 
-          {/* Primary Actions: Sync Products + Save & Test Connection */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EEF2F7] dark:border-slate-800">
-            <button
-              type="button"
-              disabled={syncingProducts}
-              data-testid="sync-products-ai-btn"
-              onClick={handleSyncProducts}
-              className="h-10 px-4 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#EEF2F7] text-[#1E293B] dark:text-slate-100 text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-4 h-4 ${syncingProducts ? 'animate-spin' : ''}`} />
-              <span>Sync Products to AI ({productCount})</span>
-            </button>
-
-            <button
-              type="submit"
-              disabled={savingAssistant}
-              data-testid="save-ai-assistant-card"
-              className="h-10 px-5 rounded-xl bg-[#B23A55] hover:bg-[#992F47] text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {savingAssistant ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <PlugZap className="w-4 h-4" />
-              )}
-              <span>Save &amp; Test Connection</span>
-            </button>
-          </div>
-
-          {typeof assistant.lastSyncedProductCount === 'number' && assistant.lastSyncedAt && (
-            <p className="text-[11px] text-[#64748B] -mt-2">
-              Last product sync: {assistant.lastSyncedProductCount} products ·{' '}
-              {new Date(assistant.lastSyncedAt).toLocaleString()}
-            </p>
-          )}
-
-          {/* Live AI Chat Simulator */}
-          <div className="rounded-xl border border-[#E5EAF1] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-950/60 overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-[#E5EAF1] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[12.5px] font-bold text-[#0F172A] dark:text-white">
-                <FlaskConical className="w-4 h-4 text-[#B23A55]" />
-                <span>Live AI Chat Simulator</span>
-              </div>
-              {simMessages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSimMessages([])}
-                  className="text-[11px] font-medium text-[#64748B] hover:text-[#B23A55] cursor-pointer"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-
-            <div className="p-3 space-y-2.5 max-h-56 overflow-y-auto admin-sidebar-scroll">
+        {/* Optional collapsed live chat test */}
+        <AccordionCard
+          id="test"
+          title="চ্যাট পরীক্ষা করুন"
+          icon={<Send className="w-[17px] h-[17px]" />}
+          isOpen={openSection === 'test'}
+          onToggle={handleToggleSection}
+          registerRef={registerSectionRef}
+          summary={simMessages.length > 0 ? `${toBnDigits(simMessages.length)} টি বার্তা` : 'লাইভ টেস্ট'}
+        >
+          <div>
+            <div className="p-4 bg-[#FAF5E9] dark:bg-[#0B1120] min-h-[160px] max-h-[300px] overflow-y-auto space-y-2.5 admin-sidebar-scroll">
               {simMessages.length === 0 ? (
-                <p className="text-[12px] text-[#64748B] py-4 text-center">
-                  Ask a Bangla or English question below to test this engine before going live.
+                <p className="text-[13px] text-[#475569] dark:text-slate-400 text-center py-8">
+                  প্রশ্ন লিখে টেস্ট করুন
                 </p>
               ) : (
                 simMessages.map((m) => (
@@ -1095,24 +1888,27 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
                     className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
                   >
                     <div
-                      className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap break-words border ${
+                      className={`max-w-[88%] rounded-xl px-3.5 py-2 text-[13.5px] leading-[1.6] whitespace-pre-wrap break-words ${
                         m.role === 'user'
-                          ? 'bg-[#B23A55] text-white border-[#B23A55]'
-                          : 'bg-white dark:bg-slate-900 text-[#1E293B] dark:text-slate-100 border-[#E5EAF1] dark:border-slate-800'
+                          ? 'bg-[#0F766E] text-white'
+                          : 'bg-white dark:bg-[#111827] text-[#0F172A] dark:text-slate-100 border border-[#E7E0D0] dark:border-slate-800'
                       }`}
                     >
                       {m.text}
                     </div>
                     {m.meta && (
-                      <span className="text-[10px] text-[#94A3B8] mt-0.5 px-1">{m.meta}</span>
+                      <span className="text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5 tabular-nums">
+                        {m.meta}
+                      </span>
                     )}
                   </div>
                 ))
               )}
             </div>
 
-            <div className="p-2.5 border-t border-[#E5EAF1] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2">
+            <div className="p-3 bg-white dark:bg-[#111827] border-t border-[#EFE9DC] dark:border-slate-800 flex items-center gap-2">
               <input
+                ref={simInputRef}
                 type="text"
                 data-testid="ai-simulator-input"
                 value={simInput}
@@ -1123,340 +1919,103 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
                     void handleRunSimulator();
                   }
                 }}
-                placeholder="e.g. ডেলিভারি চার্জ কত? / What is your COD policy?"
-                className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12.5px] focus:outline-none focus:border-[#B23A55]/60"
+                placeholder="প্রশ্ন লিখুন..."
+                className="flex-1 min-w-0 h-11 sm:h-10 px-3.5 rounded-xl border border-[#DDD5C4] dark:border-slate-700 bg-[#FAF6ED] dark:bg-[#0B1120] text-[13.5px] text-[#0F172A] dark:text-slate-100 placeholder:text-[#64748B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15"
               />
+              {simMessages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSimMessages([])}
+                  aria-label="মুছুন"
+                  className="h-11 sm:h-10 w-11 sm:w-10 rounded-xl border border-[#DDD5C4] dark:border-slate-700 text-[#475569] hover:text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 disabled={!simInput.trim() || simRunning}
                 data-testid="ai-simulator-send"
                 onClick={() => void handleRunSimulator()}
-                className="h-9 px-3.5 rounded-lg bg-[#1E293B] hover:bg-[#0F172A] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                className="h-11 sm:h-10 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45"
               >
-                {simRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                <span>Test</span>
+                {simRunning ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                <span>পাঠান</span>
               </button>
             </div>
           </div>
-        </div>
-      </form>
+        </AccordionCard>
+      </div>
 
-      {/* CARD 2: Chat Widget Appearance */}
-      <form
-        onSubmit={handleSaveAppearanceCard}
-        className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden"
-      >
-        <div className="px-5 py-4 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-[#FFF1F4] text-[#B23A55] flex items-center justify-center">
-            <Palette className="w-[18px] h-[18px]" />
-          </div>
-          <div>
-            <h2 className="text-[15px] font-bold text-[#0F172A] dark:text-white">
-              চ্যাট উইজেট অ্যাপিয়ারেন্স
-            </h2>
-            <p className="text-[12px] text-[#64748B] dark:text-slate-400">
-              স্টোরফ্রন্টের ফ্লোটিং বাবল ও হেডার ডিজাইন
-            </p>
-          </div>
-        </div>
-
-        <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className={labelCls}>অবস্থান (Position)</label>
-                <select
-                  value={appearance.position}
-                  onChange={(e) =>
-                    setAppearance((p) => ({
-                      ...p,
-                      position: e.target.value as 'bottom-right' | 'bottom-left',
-                    }))
-                  }
-                  className={inputCls}
+      {/* SINGLE STICKY SAVE BAR (only Save action on the entire page) */}
+      <div className="sticky bottom-0 z-20 px-3.5 sm:px-6 py-3 rounded-b-2xl bg-[#FFF9EC]/95 dark:bg-[#0B1120]/95 backdrop-blur-xs border-t border-[#E7E0D0] dark:border-slate-800">
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+          <div className="min-w-0 text-[13px] font-medium flex items-center gap-2 truncate">
+            {isDirty ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="w-2 h-2 rounded-full bg-[#F2A007] shrink-0"
+                />
+                <span
+                  data-testid="ai-unsaved-indicator"
+                  className="text-[#92400E] dark:text-amber-300 truncate"
                 >
-                  <option value="bottom-right">নিচে ডানে (Bottom Right)</option>
-                  <option value="bottom-left">নিচে বামে (Bottom Left)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className={labelCls}>বাবল আইকন</label>
-                <select
-                  value={appearance.bubbleIcon}
-                  onChange={(e) =>
-                    setAppearance((p) => ({ ...p, bubbleIcon: e.target.value as BubbleIconKey }))
-                  }
-                  className={inputCls}
-                >
-                  {BUBBLE_ICONS.map((ic) => (
-                    <option key={ic.id} value={ic.id}>
-                      {ic.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className={labelCls}>বাবল রঙ (Bubble Color)</label>
-              <div className="flex items-center gap-2.5">
-                <input
-                  type="color"
-                  value={/^#[0-9A-Fa-f]{6}$/.test(appearance.bubbleColor) ? appearance.bubbleColor : '#B23A55'}
-                  onChange={(e) => setAppearance((p) => ({ ...p, bubbleColor: e.target.value }))}
-                  className="w-11 h-10 rounded-xl border border-[#E5EAF1] p-1 bg-white cursor-pointer"
-                />
-                <input
-                  type="text"
-                  value={appearance.bubbleColor}
-                  onChange={(e) => setAppearance((p) => ({ ...p, bubbleColor: e.target.value }))}
-                  placeholder="#B23A55"
-                  className={`${inputCls} font-mono uppercase`}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className={labelCls}>হেডার শিরোনাম</label>
-                <input
-                  type="text"
-                  value={appearance.headerTitle}
-                  onChange={(e) => setAppearance((p) => ({ ...p, headerTitle: e.target.value }))}
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>সাবটাইটেল / অনলাইন টেক্সট</label>
-                <input
-                  type="text"
-                  value={appearance.headerSubtitle}
-                  onChange={(e) => setAppearance((p) => ({ ...p, headerSubtitle: e.target.value }))}
-                  className={inputCls}
-                />
-              </div>
-            </div>
-
-            <div className="divide-y divide-[#F1F5F9] dark:divide-slate-800 border-t border-[#EEF2F7] dark:border-slate-800 pt-2">
-              <SwitchToggle
-                label="মোবাইলে দেখান"
-                checked={appearance.showOnMobile}
-                onChange={(showOnMobile) => setAppearance((p) => ({ ...p, showOnMobile }))}
-              />
-              <SwitchToggle
-                label="অপঠিত ব্যাজ"
-                checked={appearance.unreadBadge}
-                onChange={(unreadBadge) => setAppearance((p) => ({ ...p, unreadBadge }))}
-              />
-              <SwitchToggle
-                label="সাউন্ড নোটিফিকেশন"
-                checked={appearance.soundEnabled}
-                onChange={(soundEnabled) => setAppearance((p) => ({ ...p, soundEnabled }))}
-              />
-              <div className="flex items-center justify-between gap-4 py-2">
-                <span className="text-[13px] font-semibold text-[#1E293B] dark:text-slate-100">
-                  অটো-ওপেন (বিলম্ব পর)
+                  পরিবর্তন সংরক্ষণ করা হয়নি
                 </span>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min={1}
-                    max={120}
-                    disabled={!appearance.autoOpenEnabled}
-                    value={appearance.autoOpenDelaySec}
-                    onChange={(e) =>
-                      setAppearance((p) => ({ ...p, autoOpenDelaySec: Number(e.target.value) }))
-                    }
-                    className="w-16 h-8 px-2 rounded-lg border border-[#E5EAF1] text-xs text-center disabled:opacity-40"
-                  />
-                  <span className="text-xs text-[#64748B]">সেকেন্ড</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={appearance.autoOpenEnabled}
-                    onClick={() =>
-                      setAppearance((p) => ({ ...p, autoOpenEnabled: !p.autoOpenEnabled }))
-                    }
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-                      appearance.autoOpenEnabled
-                        ? 'bg-[#B23A55] border-[#B23A55]'
-                        : 'bg-slate-200 border-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                        appearance.autoOpenEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Live Mini Preview */}
-          <div className="lg:col-span-5 flex flex-col justify-between">
-            <div className="rounded-2xl bg-[#F4F6FA] dark:bg-slate-950 border border-[#E5EAF1] dark:border-slate-800 p-4 flex flex-col justify-between min-h-[260px]">
-              <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#7C8DA6] mb-3">
-                লাইভ প্রিভিউ
-              </div>
-
-              <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-sm overflow-hidden">
-                <div
-                  style={{ backgroundColor: appearance.bubbleColor || '#B23A55' }}
-                  className="px-3.5 py-3 text-white flex items-center gap-2.5"
+              </>
+            ) : saveFeedback?.ok ? (
+              <>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span
+                  data-testid="ai-save-feedback"
+                  className="text-emerald-700 dark:text-emerald-300 truncate"
                 >
-                  <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center shrink-0">
-                    <PreviewIcon className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold truncate">
-                      {appearance.headerTitle || 'KenaX BD'}
-                    </div>
-                    <div className="text-[10.5px] opacity-90 truncate">
-                      {appearance.headerSubtitle || 'অনলাইন'}
-                    </div>
-                  </div>
-                </div>
-                <div className="p-3 bg-[#F8FAFC] dark:bg-slate-950">
-                  <div className="inline-block rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] px-3 py-2 text-[11.5px] text-[#334155] dark:text-slate-200 max-w-[90%]">
-                    {assistant.welcomeMessage || 'আসসালামু আলাইকুম! কীভাবে সাহায্য করতে পারি?'}
-                  </div>
-                </div>
-              </div>
+                  {saveFeedback.text}
+                </span>
+              </>
+            ) : (
+              <span className="text-[#475569] dark:text-slate-400 truncate">সব সংরক্ষিত</span>
+            )}
+          </div>
 
-              <div
-                className={`mt-4 flex ${
-                  appearance.position === 'bottom-left' ? 'justify-start' : 'justify-end'
-                }`}
+          <div className="flex items-center gap-2 shrink-0">
+            {isDirty && (
+              <button
+                type="button"
+                disabled={savingAll}
+                data-testid="ai-cancel-changes-btn"
+                onClick={handleCancelChanges}
+                className="h-11 sm:h-10 px-4 rounded-xl border border-[#D8CEBC] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F5EFE2] dark:hover:bg-slate-700 text-[#334155] dark:text-slate-200 text-[13.5px] sm:text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
               >
-                <div className="relative">
-                  <div
-                    style={{ backgroundColor: appearance.bubbleColor || '#B23A55' }}
-                    className="w-12 h-12 rounded-full text-white shadow-md flex items-center justify-center"
-                  >
-                    <PreviewIcon className="w-5 h-5" />
-                  </div>
-                  {appearance.unreadBadge && (
-                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white">
-                      1
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+                বাতিল
+              </button>
+            )}
 
-        <div className="px-5 py-3.5 border-t border-[#EEF2F7] dark:border-slate-800 flex justify-end">
-          <button
-            type="submit"
-            disabled={savingAppearance}
-            data-testid="save-widget-appearance-card"
-            className="h-10 px-5 rounded-xl bg-[#B23A55] hover:bg-[#992F47] text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {savingAppearance ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>সংরক্ষণ করুন</span>
-          </button>
-        </div>
-      </form>
-
-      {/* CARD 3: Human Handoff & Availability */}
-      <form
-        onSubmit={handleSaveHandoffCard}
-        className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden"
-      >
-        <div className="px-5 py-4 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-[#FFF1F4] text-[#B23A55] flex items-center justify-center">
-            <Headphones className="w-[18px] h-[18px]" />
-          </div>
-          <div>
-            <h2 className="text-[15px] font-bold text-[#0F172A] dark:text-white">
-              হিউম্যান হ্যান্ডঅফ ও সময়সূচি
-            </h2>
-            <p className="text-[12px] text-[#64748B] dark:text-slate-400">
-                কখন মানব প্রতিনিধির কাছে চ্যাট যাবে ও অফলাইন বার্তা
-            </p>
-          </div>
-        </div>
-
-        <div className="p-5 space-y-4">
-          <div className="divide-y divide-[#F1F5F9] dark:divide-slate-800">
-            <SwitchToggle
-              label="হিউম্যান হ্যান্ডঅফ চালু রাখুন"
-              checked={handoff.enableHumanHandoff}
-              onChange={(enableHumanHandoff) =>
-                setHandoff((p) => ({ ...p, enableHumanHandoff }))
-              }
-            />
-            <SwitchToggle
-              label="মানব সহায়তার অনুরোধে স্টাফকে নোটিফাই করুন"
-              checked={handoff.notifyStaffOnHumanRequest}
-              onChange={(notifyStaffOnHumanRequest) =>
-                setHandoff((p) => ({ ...p, notifyStaffOnHumanRequest }))
-              }
-            />
-            <SwitchToggle
-              label="অফিস সময়ের বাইরে AI উত্তর দেবে"
-              checked={handoff.aiRepliesOutsideHours}
-              onChange={(aiRepliesOutsideHours) =>
-                setHandoff((p) => ({ ...p, aiRepliesOutsideHours }))
-              }
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className={labelCls}>অফিস শুরু</label>
-              <input
-                type="time"
-                value={handoff.businessHoursStart}
-                onChange={(e) =>
-                  setHandoff((p) => ({ ...p, businessHoursStart: e.target.value }))
-                }
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className={labelCls}>অফিস শেষ</label>
-              <input
-                type="time"
-                value={handoff.businessHoursEnd}
-                onChange={(e) =>
-                  setHandoff((p) => ({ ...p, businessHoursEnd: e.target.value }))
-                }
-                className={inputCls}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className={labelCls}>অফলাইন বার্তা</label>
-            <textarea
-              rows={3}
-              value={handoff.offlineMessage}
-              onChange={(e) => setHandoff((p) => ({ ...p, offlineMessage: e.target.value }))}
-              className="w-full p-3 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] leading-relaxed text-[#0F172A] dark:text-white focus:outline-none focus:border-[#B23A55]/60 focus:ring-2 focus:ring-[#B23A55]/10"
-            />
-          </div>
-
-          <div className="flex justify-end pt-2 border-t border-[#EEF2F7] dark:border-slate-800">
             <button
               type="submit"
-              disabled={savingHandoff}
-              data-testid="save-handoff-card"
-              className="h-10 px-5 rounded-xl bg-[#B23A55] hover:bg-[#992F47] text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              disabled={!isDirty || savingAll || initialLoading}
+              data-testid="save-ai-assistant-card"
+              className="h-11 sm:h-10 px-5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] active:bg-[#0B534D] text-white text-[13.5px] sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
-              {savingHandoff ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>সংরক্ষণ করুন</span>
+              {savingAll ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              <span>{savingAll ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ করুন'}</span>
             </button>
           </div>
         </div>
-      </form>
-    </div>
+      </div>
+    </form>
   );
 };
+
 
 interface TelegramStaffAlertsCardProps {
   settings: SiteSettings;

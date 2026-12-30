@@ -1,21 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
-  Clock,
+  Check,
+  ChevronDown,
   ExternalLink,
   Eye,
   EyeOff,
-  FileText,
-  KeyRound,
   Loader2,
-  Phone,
-  PlugZap,
-  PowerOff,
   RotateCcw,
-  Save,
-  ShieldCheck,
-  Store,
   Trash2,
   X,
 } from 'lucide-react';
@@ -35,10 +27,8 @@ import {
 } from '../../../lib/aiEngineRegistry';
 import {
   saveAiAssistantProviderKey,
-  testAiAssistantConnection,
   type AiProviderKeyStatus,
 } from '../../../lib/chatBotApiClient';
-import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
 
 export interface ChatBotSettingsDraft {
@@ -63,7 +53,11 @@ interface ChatBotSettingsPanelProps {
   hasUnsavedChanges: boolean;
   saving: boolean;
   lastSavedAt?: string;
-  onSaveAll: () => Promise<void>;
+  onSaveAll: () => Promise<boolean | void>;
+  onCancelChanges?: () => void;
+  onRunConnectionTest?: () => Promise<void> | void;
+  testingConnection?: boolean;
+  loadingOverview?: boolean;
   onNavigateToIntegration?: () => void;
   onRefreshOverview?: () => Promise<void>;
   testDataCounts: {
@@ -89,19 +83,129 @@ const INSTRUCTION_TABS: Array<{ key: InstructionTabKey; label: string }> = [
   { key: 'orderFlow', label: 'অর্ডার ফ্লো' },
 ];
 
-function formatBnDateTime(iso?: string | null): string {
-  if (!iso) return 'এখনো নয়';
-  try {
-    return new Date(iso).toLocaleString('bn-BD', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return iso;
-  }
+const ENGINE_ROW_NAME: Record<string, string> = {
+  kenax_default: 'KenaX Built-in AI',
+  gemini: 'Google Gemini',
+  openai: 'OpenAI',
+  xai: 'xAI Grok',
+  anthropic: 'Anthropic Claude',
+  custom: 'Muse AI',
+  xadik_ai: 'XADIK AI',
+  off: 'OFF',
+};
+
+function toBnDigits(value: number | string): string {
+  return String(value).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)] || d);
 }
+
+function normalizeForDedupe(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n+/g, '\n')
+    .trim();
+}
+
+function dedupeRepeatedBlocks(raw: string): string {
+  const input = String(raw || '').trim();
+  if (!input) return '';
+
+  const normalizedInput = input
+    .replace(/\r\n/g, '\n')
+    .replace(/\n(?=\[(?:অভ্যর্থনা|ডেলিভারি|পেমেন্ট|অর্ডার ফ্লো)\]\s*:)/g, '\n\n');
+
+  const blocks = normalizedInput
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  const seenExact = new Set<string>();
+  const seenTagBodies = new Set<string>();
+  const kept: string[] = [];
+
+  for (const block of blocks) {
+    const exactKey = normalizeForDedupe(block);
+    if (!exactKey || seenExact.has(exactKey)) continue;
+
+    const tagMatch = block.match(/^\[(অভ্যর্থনা|ডেলিভারি|পেমেন্ট|অর্ডার ফ্লো)\]\s*:\s*([\s\S]*)$/);
+    if (tagMatch) {
+      const tagKey = `${tagMatch[1]}::${normalizeForDedupe(tagMatch[2])}`;
+      if (seenTagBodies.has(tagKey)) continue;
+      seenTagBodies.add(tagKey);
+    }
+
+    seenExact.add(exactKey);
+    kept.push(block);
+  }
+
+  return kept.join('\n\n');
+}
+
+const CleanSwitch: React.FC<{
+  id: string;
+  label: string;
+  accessibleName?: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+}> = ({ id, label, accessibleName, checked, onChange, disabled = false }) => (
+  <div className="flex items-center justify-between gap-4 py-3.5 min-h-[52px]">
+    <label
+      htmlFor={id}
+      className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
+    >
+      {label}
+    </label>
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={accessibleName || label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#111827] ${
+        checked
+          ? 'bg-[#0F766E] border-[#0F766E]'
+          : 'bg-[#D1D5DB] dark:bg-slate-700 border-[#C5CBD3] dark:border-slate-600'
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 motion-reduce:transition-none ${
+          checked ? 'translate-x-6' : 'translate-x-1'
+        }`}
+      />
+    </button>
+  </div>
+);
+
+interface CollapsiblePanelProps {
+  open: boolean;
+  panelId: string;
+  labelledBy?: string;
+  children: React.ReactNode;
+}
+
+const CollapsiblePanel: React.FC<CollapsiblePanelProps> = ({
+  open,
+  panelId,
+  labelledBy,
+  children,
+}) => (
+  <div
+    id={panelId}
+    role="region"
+    aria-labelledby={labelledBy}
+    aria-hidden={!open}
+    className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none ${
+      open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+    }`}
+  >
+    <div className="overflow-hidden">
+      <div className={open ? '' : 'invisible pointer-events-none'}>{children}</div>
+    </div>
+  </div>
+);
 
 export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   brains,
@@ -112,8 +216,11 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   onChangeDraft,
   hasUnsavedChanges,
   saving,
-  lastSavedAt,
   onSaveAll,
+  onCancelChanges,
+  onRunConnectionTest,
+  testingConnection = false,
+  loadingOverview = false,
   onNavigateToIntegration,
   onRefreshOverview,
   testDataCounts,
@@ -123,12 +230,44 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   activatingEngineId,
 }) => {
   const storeChannels = useMemo(() => resolveStoreProfileChannels(siteSettings), [siteSettings]);
+
+  // SINGLE open accordion state across the entire tab — ALL closed by default!
+  // Values: null | `engine:<brainId>` | 'store' | 'danger'
+  const [openAccordion, setOpenAccordion] = useState<string | null>(null);
+
+  // Per-engine drafts kept safely in state until Save / Cancel (never lost when switching rows)
+  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
+  const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
+  const [endpointDrafts, setEndpointDrafts] = useState<Record<string, string>>({});
+  const [modelDrafts, setModelDrafts] = useState<Record<string, string>>({});
+
+  const [activeInstructionTab, setActiveInstructionTab] =
+    useState<InstructionTabKey>('greeting');
+  const [previewTemplateOpen, setPreviewTemplateOpen] = useState(false);
+
   const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
   const [confirmResetTabOpen, setConfirmResetTabOpen] = useState(false);
+
+  const [savingUnified, setSavingUnified] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
+  const [activateError, setActivateError] = useState<string | null>(null);
+
+  const savedTimerRef = useRef<number | null>(null);
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
 
   // Merge exact 8-engine list with live backend status + key statuses
   const allEightEngines: AiBrainConfig[] = useMemo(() => {
     const hasServerActive = brains.some((b) => b.isActive);
+    const xadikSnap = readXadikHandshakeSnapshot();
     return AI_ENGINE_LIST.map((spec) => {
       const found = brains.find(
         (b) =>
@@ -152,11 +291,13 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           provider: 'off',
           providerKey: 'off',
           connectionMethod: 'none',
-          model: 'off',
-          models: ['off'],
+          model: 'bubble_hidden',
+          models: ['bubble_hidden'],
           isConnected: true,
           isOff: true,
-          isActive: isActive || draft.aiBotEnabled === false && !brains.some((b) => b.isActive && !b.isOff),
+          isActive:
+            isActive ||
+            (draft.aiBotEnabled === false && !brains.some((b) => b.isActive && !b.isOff)),
           canActivate: true,
           hasKey: false,
           configured: true,
@@ -165,15 +306,16 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           isBuiltIn: false,
           lastTestedAt: found?.lastTestedAt,
           lastTestOk: true,
-          lastTestMessage: 'চ্যাটবট বন্ধ মোড (স্টোরফ্রন্ট বাবল লুকানো থাকবে)',
+          lastTestMessage: '',
           createdAt: found?.createdAt || '',
           updatedAt: found?.updatedAt || '',
         };
       }
 
       const hasKey = Boolean(found?.hasKey || ks?.configured);
+      const xadikSnapConnected = Boolean(spec.isWidget && xadikSnap?.connected);
       const isConnected = spec.isWidget
-        ? Boolean(found?.isConnected)
+        ? Boolean(found?.isConnected || xadikSnapConnected)
         : spec.isBuiltIn
           ? true
           : hasKey;
@@ -207,7 +349,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 : 'missing'),
         maskedKey: String(found?.maskedKey || ks?.maskedKey || ''),
         widgetId: found?.widgetId,
-        botOnline: found?.botOnline,
+        botOnline: found?.botOnline ?? (spec.isWidget ? Boolean(xadikSnap?.botOnline) : undefined),
         isBuiltIn: spec.isBuiltIn,
         lastTestedAt: found?.lastTestedAt || ks?.lastTestedAt || undefined,
         lastTestOk:
@@ -231,55 +373,41 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
     [allEightEngines, draft.aiBotActiveBrainId]
   );
 
-  const [selectedBrainId, setSelectedBrainId] = useState<string>(
-    activeEngine?.id || 'brain-kenax-default'
-  );
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const openEngineId = openAccordion?.startsWith('engine:')
+    ? openAccordion.slice('engine:'.length)
+    : null;
+  const selectedEngine = openEngineId
+    ? allEightEngines.find((e) => e.id === openEngineId) || null
+    : null;
+  const selectedSpec = selectedEngine
+    ? getEngineMeta(selectedEngine.provider || selectedEngine.id)
+    : null;
 
-  // Per-engine API key / endpoint / model draft inputs (stored locally until Save & Test)
-  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
-  const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
-  const [endpointDrafts, setEndpointDrafts] = useState<Record<string, string>>({});
-  const [modelDrafts, setModelDrafts] = useState<Record<string, string>>({});
-  const [testingBrainId, setTestingBrainId] = useState<string | null>(null);
-  const [inlineFeedback, setInlineFeedback] = useState<
-    Record<string, { ok: boolean; text: string; testedAt?: string }>
-  >({});
-  const [activeInstructionTab, setActiveInstructionTab] =
-    useState<InstructionTabKey>('greeting');
-  const [previewTemplateOpen, setPreviewTemplateOpen] = useState(false);
-
-  useEffect(() => {
-    if (!allEightEngines.some((e) => e.id === selectedBrainId) && activeEngine?.id) {
-      setSelectedBrainId(activeEngine.id);
-    }
-  }, [allEightEngines, selectedBrainId, activeEngine?.id]);
-
-  const selectedEngine =
-    allEightEngines.find((e) => e.id === selectedBrainId) || activeEngine || allEightEngines[0];
-  const selectedSpec = getEngineMeta(selectedEngine?.provider || selectedEngine?.id);
-
-  const selectedProfile: ChatBotProfileConfig = useMemo(() => {
-    const existing = selectedEngine ? draft.aiBotProfiles[selectedEngine.id] : undefined;
-    const isSelectedActive = selectedEngine?.id === activeEngine?.id;
+  const selectedProfile: ChatBotProfileConfig | null = useMemo(() => {
+    if (!selectedEngine || !selectedSpec) return null;
+    const existing = draft.aiBotProfiles[selectedEngine.id];
+    const isSelectedActive = selectedEngine.id === activeEngine?.id;
+    const rawPersona =
+      existing?.personaPrompt ?? (isSelectedActive ? draft.aiBotPrompt : '');
+    const rawTemplates = {
+      ...DEFAULT_ENGINE_TEMPLATE_TABS,
+      ...(existing?.templateTabs || {}),
+    };
     return {
-      brainId: selectedEngine?.id || '',
+      brainId: selectedEngine.id,
       model:
-        existing?.model ||
-        modelDrafts[selectedEngine?.id || ''] ||
-        selectedEngine?.model ||
+        modelDrafts[selectedEngine.id] ??
+        existing?.model ??
+        selectedEngine.model ??
         selectedSpec.defaultModel,
       botNameOverride:
-        existing?.botNameOverride ??
-        (isSelectedActive ? draft.aiBotName : ''),
+        existing?.botNameOverride ?? (isSelectedActive ? draft.aiBotName : ''),
       greeting:
         existing?.greeting ??
         (isSelectedActive
           ? draft.aiBotWelcomeMessage
           : 'আসসালামু আলাইকুম! কীভাবে সাহায্য করতে পারি?'),
-      personaPrompt:
-        existing?.personaPrompt ??
-        (isSelectedActive ? draft.aiBotPrompt : ''),
+      personaPrompt: dedupeRepeatedBlocks(rawPersona),
       allowOrdering:
         typeof existing?.allowOrdering === 'boolean'
           ? existing.allowOrdering
@@ -290,15 +418,17 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           : draft.aiBotShowExactStock,
       language: existing?.language || 'bn',
       templateTabs: {
-        ...DEFAULT_ENGINE_TEMPLATE_TABS,
-        ...(existing?.templateTabs || {}),
+        greeting: dedupeRepeatedBlocks(rawTemplates.greeting),
+        delivery: dedupeRepeatedBlocks(rawTemplates.delivery),
+        payment: dedupeRepeatedBlocks(rawTemplates.payment),
+        orderFlow: dedupeRepeatedBlocks(rawTemplates.orderFlow),
       },
       customised: existing?.customised,
       updatedAt: existing?.updatedAt,
     };
   }, [
     selectedEngine,
-    selectedSpec.defaultModel,
+    selectedSpec,
     draft.aiBotProfiles,
     draft.aiBotName,
     draft.aiBotWelcomeMessage,
@@ -310,8 +440,10 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   ]);
 
   const updateSelectedProfile = (patch: Partial<ChatBotProfileConfig>) => {
-    if (!selectedEngine) return;
+    if (!selectedEngine || !selectedProfile) return;
     const isEditingActive = selectedEngine.id === activeEngine?.id;
+    setJustSaved(false);
+    setSaveError(null);
     onChangeDraft((prev) => {
       const mergedProfile: ChatBotProfileConfig = {
         ...selectedProfile,
@@ -322,7 +454,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
       return {
         ...prev,
         ...(isEditingActive && patch.botNameOverride !== undefined
-          ? { aiBotName: patch.botNameOverride || prev.aiBotName }
+          ? { aiBotName: patch.botNameOverride }
           : {}),
         ...(isEditingActive && patch.greeting !== undefined
           ? { aiBotWelcomeMessage: patch.greeting }
@@ -344,1140 +476,1037 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
     });
   };
 
-  const handleSaveAndTestEngineKey = async () => {
-    if (!selectedEngine || selectedSpec.isOff || selectedSpec.isWidget) return;
-    const brainId = selectedEngine.id;
-    const chosenModel =
-      modelDrafts[brainId] || selectedProfile.model || selectedEngine.model || selectedSpec.defaultModel;
-    const rawKey = (keyInputs[brainId] || '').trim();
-    const customUrl = (endpointDrafts[brainId] ?? selectedEngine.baseUrl ?? '').trim();
+  const hasPendingKeyOrEndpointDraft = useMemo(() => {
+    const anyKey = Object.values(keyInputs).some((v) => v.trim().length > 0);
+    const anyEndpoint = Object.entries(endpointDrafts).some(([brainId, url]) => {
+      const found = allEightEngines.find((e) => e.id === brainId);
+      return found && url.trim() !== String(found.baseUrl || '').trim();
+    });
+    const anyModel = Object.entries(modelDrafts).some(([brainId, modelVal]) => {
+      const found = allEightEngines.find((e) => e.id === brainId);
+      const savedModel = draft.aiBotProfiles[brainId]?.model || found?.model || '';
+      return Boolean(found && modelVal.trim() !== String(savedModel).trim());
+    });
+    return anyKey || anyEndpoint || anyModel;
+  }, [keyInputs, endpointDrafts, modelDrafts, allEightEngines, draft.aiBotProfiles]);
 
-    if (!rawKey && !selectedEngine.hasKey && selectedSpec.requiresKey) {
-      setInlineFeedback((prev) => ({
-        ...prev,
-        [brainId]: { ok: false, text: 'আগে API Key দিন, তারপর সেভ ও টেস্ট করুন।' },
-      }));
-      return;
-    }
+  const isDirty = hasUnsavedChanges || hasPendingKeyOrEndpointDraft;
+  const isSaving = saving || savingUnified;
 
-    setTestingBrainId(brainId);
-    setInlineFeedback((prev) => {
-      const next = { ...prev };
-      delete next[brainId];
+  const toggleAccordion = (key: string) => {
+    setActivateError(null);
+    setOpenAccordion((prev) => {
+      const next = prev === key ? null : key;
+      if (next && typeof window !== 'undefined' && window.innerWidth < 768) {
+        window.setTimeout(() => {
+          sectionRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 140);
+      }
       return next;
     });
+  };
+
+  const handleCancelAll = () => {
+    setKeyInputs({});
+    setShowKeys({});
+    setEndpointDrafts({});
+    setModelDrafts({});
+    setSaveError(null);
+    setActivateError(null);
+    setJustSaved(false);
+    if (onCancelChanges) {
+      onCancelChanges();
+    }
+  };
+
+  const handleUnifiedSave = async () => {
+    if (!isDirty || isSaving) return;
+    setSavingUnified(true);
+    setSaveError(null);
+    setJustSaved(false);
+    if (savedTimerRef.current) {
+      window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
 
     try {
-      if (rawKey || customUrl || chosenModel !== selectedEngine.model) {
-        if (rawKey || selectedEngine.hasKey || !selectedSpec.requiresKey) {
-          const saveRes = await saveAiAssistantProviderKey({
-            provider: selectedSpec.frontendKey,
-            model: chosenModel,
-            apiKey: rawKey || undefined,
-            customApiEndpoint: selectedSpec.key === 'custom' ? customUrl || undefined : undefined,
-          });
-          if (!saveRes.ok) {
-            setInlineFeedback((prev) => ({
-              ...prev,
-              [brainId]: {
-                ok: false,
-                text: saveRes.error || 'API কী সংরক্ষণ ব্যর্থ হয়েছে',
-              },
-            }));
-            return;
-          }
-          if (rawKey) {
-            setKeyInputs((prev) => ({ ...prev, [brainId]: '' }));
-            setShowKeys((prev) => ({ ...prev, [brainId]: false }));
-          }
+      let updatedAnyProviderKey = false;
+      const dirtyEngineIds = new Set<string>([
+        ...Object.keys(keyInputs).filter((id) => keyInputs[id]?.trim()),
+        ...Object.keys(endpointDrafts),
+      ]);
+
+      for (const brainId of dirtyEngineIds) {
+        const engine = allEightEngines.find((e) => e.id === brainId);
+        if (!engine) continue;
+        const spec = getEngineMeta(engine.provider || engine.id);
+        if (spec.isOff || spec.isWidget) continue;
+
+        const rawKey = (keyInputs[brainId] || '').trim();
+        const rawUrl = endpointDrafts[brainId];
+        const urlChanged =
+          rawUrl !== undefined && rawUrl.trim() !== String(engine.baseUrl || '').trim();
+        if (!rawKey && !urlChanged) continue;
+
+        const chosenModel =
+          (modelDrafts[brainId] ||
+            draft.aiBotProfiles[brainId]?.model ||
+            engine.model ||
+            spec.defaultModel).trim();
+
+        const keyRes = await saveAiAssistantProviderKey({
+          provider: spec.frontendKey,
+          model: chosenModel,
+          apiKey: rawKey || undefined,
+          customApiEndpoint: spec.key === 'custom' ? (rawUrl ?? engine.baseUrl ?? '').trim() || undefined : undefined,
+        });
+        if (!keyRes.ok) {
+          throw new Error(keyRes.error || 'API কী সংরক্ষণ ব্যর্থ হয়েছে।');
         }
+        updatedAnyProviderKey = true;
       }
 
-      const testRes = await testAiAssistantConnection({
-        provider: selectedSpec.frontendKey,
-        model: chosenModel,
-        customApiEndpoint: selectedSpec.key === 'custom' ? customUrl || undefined : undefined,
-      });
-
-      setInlineFeedback((prev) => ({
-        ...prev,
-        [brainId]: {
-          ok: testRes.ok,
-          text: testRes.message,
-          testedAt: testRes.lastTestedAt || new Date().toISOString(),
-        },
-      }));
-      if (onRefreshOverview) {
-        await onRefreshOverview();
+      const saveResult = await onSaveAll();
+      if (saveResult === false) {
+        setSaveError('সংরক্ষণ ব্যর্থ হয়েছে।');
+        return;
       }
+
+      if (updatedAnyProviderKey && onRefreshOverview) {
+        await onRefreshOverview().catch(() => {});
+      }
+
+      setKeyInputs({});
+      setShowKeys({});
+      setEndpointDrafts({});
+      setModelDrafts({});
+      setJustSaved(true);
+      savedTimerRef.current = window.setTimeout(() => {
+        setJustSaved(false);
+      }, 2200);
     } catch (err: any) {
-      setInlineFeedback((prev) => ({
-        ...prev,
-        [brainId]: {
-          ok: false,
-          text: err?.message || 'কানেকশন টেস্ট ব্যর্থ হয়েছে',
-        },
-      }));
+      setSaveError(err?.message || 'সংরক্ষণ ব্যর্থ হয়েছে।');
     } finally {
-      setTestingBrainId(null);
+      setSavingUnified(false);
     }
   };
 
-  const handleActivateClick = async (engine: AiBrainConfig) => {
+  const handleActivate = async (engine: AiBrainConfig) => {
     const spec = getEngineMeta(engine.provider || engine.id);
+    setActivateError(null);
     const chosenModel =
-      modelDrafts[engine.id] ||
-      draft.aiBotProfiles[engine.id]?.model ||
-      engine.model ||
-      spec.defaultModel;
+      (modelDrafts[engine.id] ||
+        draft.aiBotProfiles[engine.id]?.model ||
+        engine.model ||
+        spec.defaultModel).trim();
 
     if (spec.requiresKey && !engine.hasKey) {
-      setSelectedBrainId(engine.id);
-      setInlineFeedback((prev) => ({
-        ...prev,
-        [engine.id]: {
-          ok: false,
-          text: 'আগে API Key দিন। কী সংরক্ষণ না করে এই ইঞ্জিন সক্রিয় করা যাবে না।',
-        },
-      }));
-      if (window.innerWidth < 1024) setMobileDetailOpen(true);
+      setActivateError('আগে API কী দিয়ে সংরক্ষণ করুন।');
       return;
     }
-
     if (spec.isWidget && !engine.isConnected) {
-      setSelectedBrainId(engine.id);
-      setInlineFeedback((prev) => ({
-        ...prev,
-        [engine.id]: {
-          ok: false,
-          text: 'আগে XADIK connect করুন। Integrations → XADIK AI থেকে কানেক্ট করার পর এটি সক্রিয় করুন।',
-        },
-      }));
-      if (window.innerWidth < 1024) setMobileDetailOpen(true);
+      setActivateError('আগে Integrations থেকে XADIK AI সংযুক্ত করুন।');
       return;
     }
-
     if (onActivateEngine) {
-      const outcome = await onActivateEngine(spec.key, chosenModel);
-      if (outcome && !outcome.ok && outcome.message) {
-        setSelectedBrainId(engine.id);
-        setInlineFeedback((prev) => ({
-          ...prev,
-          [engine.id]: { ok: false, text: outcome.message || 'সক্রিয় করা যায়নি' },
-        }));
+      const res = await onActivateEngine(spec.key, chosenModel);
+      if (res && !res.ok && res.message) {
+        setActivateError(res.message);
       }
     }
   };
 
+  // Active engine display values for the SINGLE compact status header
   const activeSpec = getEngineMeta(activeEngine?.provider || activeEngine?.id);
+  const activeDisplayName = ENGINE_ROW_NAME[activeSpec.key] || activeSpec.shortLabel;
   const isActiveOff = Boolean(activeSpec.isOff || activeEngine?.isOff);
-  const isActiveXadik = activeSpec.key === 'xadik_ai';
-  const totalBotTestItems =
-    testDataCounts.conversations + testDataCounts.unanswered + testDataCounts.memories;
+  const isActiveConnected = Boolean(activeEngine?.isConnected);
+  const hasRealBrainData = brains.length > 0 || Object.keys(aiKeyStatuses).length > 0;
+  const isHydratingInitial = loadingOverview && !hasRealBrainData;
 
+  const headerDotCls = isActiveOff
+    ? 'bg-slate-400'
+    : isActiveConnected
+      ? 'bg-emerald-500'
+      : 'bg-[#F2A007]';
+  const headerStatusText = isActiveOff
+    ? 'বন্ধ'
+    : isActiveConnected
+      ? 'সক্রিয় · সংযুক্ত'
+      : 'সক্রিয় · সংযুক্ত নয়';
+
+  // Read-only live store info values
+  const liveProductsCount = useMemo(
+    () => (products || []).filter((p) => p && (p as any).status !== 'draft').length,
+    [products]
+  );
   const insideFee = Number(siteSettings.deliveryCharges?.insideDhaka ?? 60);
   const outsideFee = Number(siteSettings.deliveryCharges?.outsideDhaka ?? 120);
   const freeThreshold = siteSettings.deliverySettings?.isFreeDeliveryEnabled
     ? Number(siteSettings.deliverySettings?.freeDeliveryThreshold || 0)
     : 0;
 
-  // Compute current selected tab template text
+  const totalBotTestItems =
+    testDataCounts.conversations + testDataCounts.memories + testDataCounts.unanswered;
+
+  // Shared typography & control styles
+  const cardCls =
+    'rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden';
+  const labelCls =
+    'block text-[14px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] mb-2';
+  const inputCls =
+    'w-full min-h-[44px] px-3.5 py-2.5 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[15px] text-[#1F2937] dark:text-slate-100 leading-[1.5] placeholder:text-[#6B7280] dark:placeholder:text-slate-400 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 disabled:bg-[#F3F4F6] disabled:text-[#374151] dark:disabled:bg-slate-800/70 dark:disabled:text-slate-300 disabled:cursor-default';
+  const textareaCls =
+    'w-full p-3.5 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[15px] text-[#1F2937] dark:text-slate-100 leading-[1.6] placeholder:text-[#6B7280] dark:placeholder:text-slate-400 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 resize-y';
+
   const currentTabText =
-    selectedProfile.templateTabs?.[activeInstructionTab] ??
+    selectedProfile?.templateTabs?.[activeInstructionTab] ??
     DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab];
 
-  const renderDetailEditorContent = (isModalView: boolean) => {
-    if (!selectedEngine) return null;
-    const brainId = selectedEngine.id;
-    const isSelectedActive = Boolean(activeEngine?.id === brainId);
-    const isActivating = activatingEngineId === brainId;
-    const isTesting = testingBrainId === brainId;
-    const feedback = inlineFeedback[brainId];
-    const chosenModel =
-      modelDrafts[brainId] || selectedProfile.model || selectedEngine.model || selectedSpec.defaultModel;
-    const lastTestOk =
-      feedback !== undefined ? feedback.ok : selectedEngine.lastTestOk;
-    const lastTestedAt = feedback?.testedAt || selectedEngine.lastTestedAt;
-    const lastTestMessage = feedback?.text || selectedEngine.lastTestMessage;
+  // Safe bot name for XADIK (never blank-looking, no badges)
+  const xadikDisplayBotName =
+    readXadikHandshakeSnapshot()?.botName ||
+    selectedProfile?.botNameOverride ||
+    draft.aiBotName ||
+    'KenaX AI Bot';
 
-    return (
-      <div className="space-y-4">
-        {/* Engine Identity Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-3 min-w-0">
-            <IntegrationLogo id={selectedSpec.logoId} name={selectedSpec.label} size={40} />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
-                  {selectedSpec.labelBn}
-                </h3>
-                {isSelectedActive && (
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                      selectedSpec.isOff
-                        ? 'bg-rose-50 text-rose-700 border-rose-200'
-                        : 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
-                    }`}
-                  >
-                    {selectedSpec.isOff ? 'বন্ধ চালু আছে' : 'বর্তমানে সক্রিয়'}
-                  </span>
-                )}
-              </div>
-              <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {selectedSpec.isOff
-                  ? 'স্টোরফ্রন্ট চ্যাট বাবল ও AI উত্তর বন্ধ রাখার মোড'
-                  : selectedSpec.isWidget
-                    ? 'টু-ওয়ে কানেক্টেড স্টোরফ্রন্ট চ্যাটবট'
-                    : selectedSpec.isBuiltIn
-                      ? 'স্টোর রুলস ও ক্যাটালগ ভিত্তিক ইঞ্জিন'
-                      : `API Key ভিত্তিক মডেল ইঞ্জিন · ${chosenModel}`}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={isSelectedActive || isActivating}
-            onClick={() => void handleActivateClick(selectedEngine)}
-            className={`min-h-[40px] px-4 rounded-lg text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-default transition-colors shrink-0 ${
-              isSelectedActive
-                ? 'bg-emerald-600 text-white'
-                : selectedSpec.isOff
-                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                  : 'bg-[#0F766E] hover:bg-[#0D625B] text-white'
-            }`}
-          >
-            {isActivating ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : selectedSpec.isOff ? (
-              <PowerOff className="w-3.5 h-3.5" />
-            ) : (
-              <CheckCircle2 className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {isActivating
-                ? 'সক্রিয় হচ্ছে...'
-                : isSelectedActive
-                  ? 'সক্রিয় (Active)'
-                  : selectedSpec.isOff
-                    ? 'চ্যাটবট বন্ধ (OFF) করুন'
-                    : `${selectedSpec.shortLabel} সক্রিয় করুন`}
-            </span>
-          </button>
-        </div>
-
-        {/* Inline Feedback / Validation Error */}
-        {feedback && (
-          <div
-            role="status"
-            className={`px-3.5 py-2.5 rounded-xl border text-[12px] font-medium flex items-start gap-2 ${
-              feedback.ok
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-700'
-            }`}
-          >
-            {feedback.ok ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            )}
-            <span className="break-words">{feedback.text}</span>
-          </div>
-        )}
-
-        {/* Case A: OFF Engine */}
-        {selectedSpec.isOff ? (
-          <div className="p-4 rounded-xl bg-[#FFF9EC] dark:bg-slate-800/70 border border-[#F2A007]/40 space-y-2.5 text-[12.5px] text-slate-800 dark:text-slate-200">
-            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <PowerOff className="w-4 h-4 text-rose-600" />
-              <span>চ্যাটবট সম্পূর্ণ বন্ধ মোড (OFF)</span>
-            </div>
-            <ul className="space-y-1.5 text-slate-700 dark:text-slate-300 text-[12px] list-disc pl-4">
-              <li>স্টোরফ্রন্টের চ্যাট বাবল ও XADIK উইজেট সম্পূর্ণ লুকানো থাকবে।</li>
-              <li>ক্রেতা কোনো স্বয়ংক্রিয় AI উত্তর পাবে না এবং কোনো বট অর্ডার তৈরি হবে না।</li>
-              <li>XADIK সার্ভারে কোনো মেসেজ বা অর্ডার সিঙ্ক যাবে না।</li>
-              <li>আগের কথোপকথন ও অর্ডার ইতিহাস অক্ষত থাকবে এবং অ্যাডমিন ইনবক্স ব্যবহার করা যাবে।</li>
-            </ul>
-          </div>
-        ) : selectedSpec.isWidget ? (
-          /* Case B: XADIK AI Engine */
-          <div className="space-y-3">
-            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-[12.5px] font-bold text-slate-900 dark:text-white">
-                  XADIK AI স্টোর সংযোগ স্ট্যাটাস
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
-                    selectedEngine.isConnected
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-amber-50 text-amber-800 border-amber-200'
-                  }`}
-                >
-                  {selectedEngine.isConnected
-                    ? `সংযুক্ত (${selectedEngine.widgetId || 'Store'}) · ${
-                        selectedEngine.botOnline ? 'Bot Online' : 'Offline'
-                      }`
-                    : 'সংযুক্ত নয়'}
-                </span>
-              </div>
-              <p className="text-[12px] text-slate-600 dark:text-slate-400">
-                XADIK AI সক্রিয় থাকলে ক্রেতার নতুন চ্যাট, মেমরি, সেটিংস ও বট অর্ডার KenaX ↔ XADIK দুই দিকেই সিঙ্ক হয়।
-              </p>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {onNavigateToIntegration && (
-                  <button
-                    type="button"
-                    onClick={onNavigateToIntegration}
-                    className="min-h-[38px] px-3 rounded-lg border border-[#0F766E]/35 bg-white dark:bg-slate-900 text-[#0F766E] text-[12px] font-semibold cursor-pointer hover:bg-[#0F766E]/5"
-                  >
-                    Integrations → XADIK AI ম্যানেজ করুন
-                  </button>
-                )}
-                <a
-                  href="https://xadik-ai.web.app"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50"
-                >
-                  <span>XADIK Dashboard খুলুন</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-            </div>
-          </div>
-        ) : (
-          /* Case C: API-key or Built-in AI Engine */
-          <div className="space-y-3.5 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
-            {/* Latest 2 Model Chips */}
-            <div>
-              <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                মডেল নির্বাচন (সর্বশেষ ২টি)
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                {selectedSpec.models.map((m) => {
-                  const selected = chosenModel === m;
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => {
-                        setModelDrafts((prev) => ({ ...prev, [brainId]: m }));
-                        updateSelectedProfile({ model: m });
-                      }}
-                      className={`min-h-[40px] px-3 rounded-lg border text-[12px] font-mono font-semibold text-left truncate cursor-pointer transition-colors ${
-                        selected
-                          ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-[#0F766E]/50'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Custom Base URL (Muse AI / Custom Provider only) */}
-            {selectedSpec.key === 'custom' && (
-              <div>
-                <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Custom API Base Endpoint (HTTPS)
-                </label>
-                <input
-                  type="url"
-                  value={endpointDrafts[brainId] ?? selectedEngine.baseUrl ?? ''}
-                  onChange={(e) =>
-                    setEndpointDrafts((prev) => ({ ...prev, [brainId]: e.target.value }))
-                  }
-                  placeholder="যেমন: https://api.example.com/v1"
-                  className="w-full h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-                />
-              </div>
-            )}
-
-            {/* Masked API Key Input & inline Save + Test Connection */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <label className="text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-                  API Key {selectedSpec.isBuiltIn ? '(ঐচ্ছিক ওভাররাইড)' : '*'}
-                </label>
-                {selectedEngine.hasKey ? (
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-mono font-semibold">
-                    Key Saved · {selectedEngine.maskedKey || '••••'}
-                  </span>
-                ) : (
-                  <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
-                    {selectedSpec.isBuiltIn ? 'বিল্ট-ইন প্রস্তুত' : 'কী দেওয়া হয়নি'}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <div className="relative flex-1">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type={showKeys[brainId] ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={keyInputs[brainId] || ''}
-                    onChange={(e) =>
-                      setKeyInputs((prev) => ({ ...prev, [brainId]: e.target.value }))
-                    }
-                    placeholder={
-                      selectedEngine.hasKey
-                        ? 'যেমন: আগের সংরক্ষিত কী রাখতে ঘরটি খালি রাখুন'
-                        : 'যেমন: এখানে আপনার API Key পেস্ট করুন'
-                    }
-                    className="w-full h-11 pl-9 pr-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setShowKeys((prev) => ({ ...prev, [brainId]: !prev[brainId] }))
-                    }
-                    aria-label="API Key দেখুন বা লুকান"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  >
-                    {showKeys[brainId] ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={isTesting}
-                  onClick={() => void handleSaveAndTestEngineKey()}
-                  className="min-h-[44px] px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
-                >
-                  {isTesting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <PlugZap className="w-4 h-4" />
-                  )}
-                  <span>সেভ ও কানেকশন টেস্ট</span>
-                </button>
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-500 dark:text-slate-400">
-                <span className="truncate">{selectedSpec.keyHint}</span>
-                <span className="tabular-nums font-medium shrink-0">
-                  শেষ টেস্ট: {formatBnDateTime(lastTestedAt)}{' '}
-                  {lastTestOk === true
-                    ? '(সফল)'
-                    : lastTestOk === false
-                      ? '(ব্যর্থ)'
-                      : ''}
-                </span>
-              </div>
-              {lastTestMessage && (
-                <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 break-words">
-                  {lastTestMessage}
-                </p>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Unified Per-Engine Persona, Order Permission & 4 Tappable Default Instruction Tabs */}
-        {!selectedSpec.isOff && (
-          <div className="space-y-3.5 pt-1">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="flex items-center justify-between gap-2 text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  <span>বটের ডিসপ্লে নাম</span>
-                  {selectedSpec.key === 'xadik_ai' && (
-                    <span className="text-[10.5px] font-semibold text-[#0F766E]">
-                      XADIK থেকে আসছে
-                    </span>
-                  )}
-                </label>
-                {selectedSpec.key === 'xadik_ai' ? (
-                  <div className="w-full h-11 px-3 rounded-lg border border-[#0F766E]/25 bg-[#0F766E]/5 text-[13px] text-slate-900 dark:text-white flex items-center gap-2">
-                    <IntegrationLogo id="xadik_ai" name={selectedEngine?.name || 'XADIK AI'} size={20} />
-                    <span className="font-semibold truncate">
-                      {readXadikHandshakeSnapshot()?.botName || 'XADIK AI'}
-                    </span>
-                    <span className="ml-auto text-[10.5px] text-slate-500 shrink-0">Read-only</span>
-                  </div>
-                ) : (
-                  <input
-                    type="text"
-                    value={selectedProfile.botNameOverride ?? ''}
-                    onChange={(e) =>
-                      updateSelectedProfile({ botNameOverride: e.target.value })
-                    }
-                    placeholder="যেমন: সাদিয়া — শপিং অ্যাসিস্ট্যান্ট"
-                    className="w-full h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-                  />
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  বটের ভাষা
-                </label>
-                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950">
-                  {[
-                    { id: 'bn' as const, label: 'বাংলা' },
-                    { id: 'en' as const, label: 'English' },
-                    { id: 'both' as const, label: 'উভয়' },
-                  ].map((opt) => {
-                    const active = (selectedProfile.language || 'bn') === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => updateSelectedProfile({ language: opt.id })}
-                        className={`min-h-[34px] rounded-md text-[12px] font-semibold cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-[#0F766E] text-white'
-                            : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <label className="min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FFF9EC]/70 dark:bg-slate-800/40 cursor-pointer">
-                <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-200">
-                  চ্যাটে অর্ডার নেবে (Pending)
-                </span>
-                <input
-                  type="checkbox"
-                  checked={selectedProfile.allowOrdering}
-                  onChange={(e) =>
-                    updateSelectedProfile({ allowOrdering: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
-                />
-              </label>
-
-              <label className="min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 cursor-pointer">
-                <span className="text-[12px] font-semibold text-slate-800 dark:text-slate-200">
-                  সঠিক স্টক সংখ্যা দেখাবে
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(selectedProfile.showExactStock)}
-                  onChange={(e) =>
-                    updateSelectedProfile({ showExactStock: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer shrink-0"
-                />
-              </label>
-            </div>
-
-            <div>
-              <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                স্বাগত মেসেজ
-              </label>
-              <input
-                type="text"
-                value={selectedProfile.greeting ?? ''}
-                onChange={(e) => updateSelectedProfile({ greeting: e.target.value })}
-                placeholder="যেমন: আসসালামু আলাইকুম! কীভাবে সাহায্য করতে পারি?"
-                className="w-full h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-              />
-            </div>
-
-            {/* 4 Tappable Bangla Instruction Tabs ("ট্যাব দিলে লেখা যায়") */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 bg-white dark:bg-slate-950/60">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-slate-900 dark:text-white">
-                  <FileText className="w-4 h-4 text-[#0F766E]" />
-                  <span>বটের নির্দেশনা টেমপ্লেট (ট্যাব দিলে লেখা যায়)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewTemplateOpen((v) => !v)}
-                    className="h-7 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 inline-flex items-center gap-1 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0F766E] hover:text-[#0F766E] cursor-pointer transition-colors"
-                  >
-                    {previewTemplateOpen ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    <span>{previewTemplateOpen ? 'প্রিভিউ লুকান' : 'প্রিভিউ'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="template-reset-btn"
-                    onClick={() => setConfirmResetTabOpen(true)}
-                    className="h-7 px-2.5 rounded-md border border-[#0F766E]/35 bg-[#0F766E]/5 text-[#0F766E] hover:bg-[#0F766E]/10 inline-flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer transition-colors"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>ডিফল্ট রিসেট</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {INSTRUCTION_TABS.map((tab) => {
-                  const isCurrent = activeInstructionTab === tab.key;
-                  const tabCustomised =
-                    (
-                      selectedProfile.templateTabs?.[tab.key] ??
-                      DEFAULT_ENGINE_TEMPLATE_TABS[tab.key]
-                    ).trim() !== DEFAULT_ENGINE_TEMPLATE_TABS[tab.key].trim();
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => setActiveInstructionTab(tab.key)}
-                      className={`min-h-[36px] px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                        isCurrent
-                          ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                          : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-[#0F766E]/40'
-                      }`}
-                    >
-                      <span>{tab.label}</span>
-                      {tabCustomised && (
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded ${
-                            isCurrent
-                              ? 'bg-white/20 text-white'
-                              : 'bg-[#FFF9EC] text-amber-800 border border-[#F2A007]/40'
-                          }`}
-                        >
-                          কাস্টমাইজড
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <textarea
-                rows={3}
-                value={currentTabText}
-                onChange={(e) =>
-                  updateSelectedProfile({
-                    templateTabs: {
-                      ...(selectedProfile.templateTabs || DEFAULT_ENGINE_TEMPLATE_TABS),
-                      [activeInstructionTab]: e.target.value,
-                    },
-                    customised: true,
-                  })
-                }
-                placeholder="যেমন: ক্রেতাকে ধন্যবাদ দিয়ে সহজ ভাষায় উত্তর দিন..."
-                className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-white leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-              />
-              {previewTemplateOpen && (
-                <div className="rounded-lg bg-[#FFF9EC] border border-[#F2A007]/40 p-3 space-y-1">
-                  <div className="text-[11px] font-bold text-amber-900">
-                    ক্রেতার কাছে যেভাবে দেখাবে (প্রিভিউ)
-                  </div>
-                  <p className="text-xs text-slate-800 whitespace-pre-line leading-relaxed">
-                    {currentTabText
-                      .replace(/\{botName\}/g, selectedProfile.botNameOverride || draft.aiBotName || 'KenaX AI')
-                      .replace(/\{shopName\}/g, siteSettings.siteName || 'KenaX BD')
-                      .trim() || 'কোনো লেখা নেই'}
-                  </p>
-                </div>
-              )}
-              <p className="text-[11px] text-slate-500">
-                পরিবর্তন সংরক্ষণ করতে নিচের &ldquo;সব সেটিংস সংরক্ষণ করুন&rdquo; বাটনে ক্লিক করুন।
-              </p>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <label className="text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-                  এই ইঞ্জিনের অতিরিক্ত পার্সোনা নির্দেশনা
-                </label>
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E]">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>সিস্টেম গার্ডরেইল চালু</span>
-                </span>
-              </div>
-              <textarea
-                rows={4}
-                value={selectedProfile.personaPrompt ?? ''}
-                onChange={(e) =>
-                  updateSelectedProfile({ personaPrompt: e.target.value, customised: true })
-                }
-                placeholder="যেমন: আমাদের দোকানের নিজস্ব সুর, পণ্যের বিশেষ গুরুত্ব বা ছাড়ের নিয়ম লিখুন..."
-                className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 focus:border-[#0F766E]"
-              />
-            </div>
-          </div>
-        )}
-
-        {isModalView && (
-          <div className="sticky bottom-0 pt-3 pb-1 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setMobileDetailOpen(false)}
-              className="min-h-[44px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              বন্ধ করুন
-            </button>
-            <button
-              type="button"
-              disabled={!hasUnsavedChanges || saving}
-              onClick={async () => {
-                await onSaveAll();
-                setMobileDetailOpen(false);
-              }}
-              className="min-h-[44px] px-5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>সংরক্ষণ করুন</span>
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  };
+  const showSaveBar = isDirty || isSaving || justSaved;
 
   return (
-    <div className="space-y-5">
-      {/* Top Active Engine Summary + Truthful Single Save Bar */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <IntegrationLogo id={activeSpec.logoId} name={activeSpec.label} size={38} />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[13.5px] font-bold text-slate-900 dark:text-white">
-                এখন active: {activeSpec.labelBn}
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
-                  isActiveOff
-                    ? 'bg-rose-50 text-rose-700 border-rose-200'
-                    : isActiveXadik
-                      ? activeEngine?.isConnected
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border-amber-200'
-                      : 'bg-[#0F766E]/10 text-[#0F766E] border-[#0F766E]/25'
-                }`}
+    <div
+      className={`kx-ai-setup-font rounded-2xl bg-[#FFF9EC] dark:bg-[#0B1120] transition-colors ${
+        showSaveBar ? 'pb-0' : 'pb-6'
+      }`}
+    >
+      <div className="max-w-[880px] mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-6 space-y-4">
+        {/* 1. ONE COMPACT STATUS HEADER */}
+        <header
+          data-testid="chatbot-settings-status-header"
+          className={`${cardCls} px-4 py-4 flex flex-wrap items-center justify-between gap-3`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              aria-hidden="true"
+              className={`w-2 h-2 rounded-full shrink-0 ${isHydratingInitial ? 'bg-slate-300' : headerDotCls}`}
+            />
+            <span className="text-[16px] font-semibold text-[#1F2937] dark:text-white leading-[1.4] whitespace-nowrap">
+              {activeDisplayName}
+            </span>
+            <span className="text-[13px] font-medium text-[#6B7280] dark:text-slate-400 leading-[1.4] truncate">
+              {isHydratingInitial ? 'লোড হচ্ছে...' : headerStatusText}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-4 shrink-0">
+            {onRunConnectionTest && (
+              <button
+                type="button"
+                disabled={testingConnection || isActiveOff}
+                onClick={() => void onRunConnectionTest()}
+                className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:no-underline whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 rounded"
               >
-                {isActiveOff
-                  ? 'স্টোরফ্রন্ট বন্ধ (OFF)'
-                  : isActiveXadik
-                    ? activeEngine?.botOnline
-                      ? 'XADIK অনলাইন · টু-ওয়ে সিঙ্ক'
-                      : 'XADIK সক্রিয়'
-                    : 'সক্রিয় · KenaX লোকাল'}
-              </span>
-            </div>
-            <p className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {isActiveOff
-                ? 'ক্রেতার স্ক্রিনে কোনো চ্যাট বাবল বা বট দেখাবে না; ইনবক্স মানব সহায়তার জন্য চালু আছে।'
-                : isActiveXadik
-                  ? 'নতুন মেসেজ, মেমরি, সেটিংস ও বট অর্ডার KenaX ↔ XADIK দুই দিকেই সিঙ্ক হবে।'
-                  : 'মেসেজ ও অর্ডার শুধু KenaX-এ সংরক্ষিত থাকবে (XADIK-এ যাবে না)।'}
-            </p>
+                {testingConnection && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>কানেকশন টেস্ট</span>
+              </button>
+            )}
+            {onNavigateToIntegration && (
+              <button
+                type="button"
+                onClick={onNavigateToIntegration}
+                className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 rounded"
+              >
+                Integrations
+              </button>
+            )}
           </div>
-        </div>
+        </header>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {saving ? (
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F766E] bg-[#0F766E]/10 px-2.5 py-1.5 rounded-lg">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>সংরক্ষণ হচ্ছে...</span>
-            </span>
-          ) : hasUnsavedChanges ? (
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-amber-800 bg-[#FFF9EC] border border-[#F2A007]/40 px-2.5 py-1.5 rounded-lg">
-              <AlertTriangle className="w-3.5 h-3.5 text-[#F2A007]" />
-              <span>অসংরক্ষিত পরিবর্তন আছে</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F766E] bg-[#0F766E]/10 px-2.5 py-1.5 rounded-lg tabular-nums">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>
-                {lastSavedAt
-                  ? `সংরক্ষিত · ${formatBnDateTime(lastSavedAt)}`
-                  : 'সংরক্ষিত · প্রস্তুত'}
-              </span>
-            </span>
-          )}
-
-          <button
-            type="button"
-            disabled={!hasUnsavedChanges || saving}
-            onClick={onSaveAll}
-            className="min-h-[42px] px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+        {/* Inline save error (only on failed save) */}
+        {saveError && (
+          <div
+            role="alert"
+            className="rounded-[12px] bg-white dark:bg-[#111827] border border-rose-300 dark:border-rose-800 px-4 py-3 text-[13.5px] font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2"
           >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>সেটিংস সংরক্ষণ করুন</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Unified 8-Engine Selector + Integrated Detail Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-5 items-start">
-        {/* Left: All 8 Engines Grid (in exact required order) */}
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                চ্যাটবট ইঞ্জিন নির্বাচন (৮টি মোড — একটিই সক্রিয় থাকে)
-              </h2>
-              <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
-                যেকোনো ইঞ্জিনে ক্লিক করে কী, মডেল ও নির্দেশনা সম্পাদনা করুন (সক্রিয় না করেও এডিট করা যায়)।
-              </p>
-            </div>
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="break-words">{saveError}</span>
           </div>
+        )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {allEightEngines.map((engine) => {
+        {/* 2. ENGINE SELECTOR — Clean rows, no big tiles, no pill badges */}
+        <section className="space-y-2.5">
+          <h2 className="text-[15px] font-semibold text-[#1F2937] dark:text-white px-0.5 leading-[1.4]">
+            ইঞ্জিন
+          </h2>
+
+          <div
+            role="list"
+            aria-label="ইঞ্জিন তালিকা"
+            className={`${cardCls} grid grid-cols-1 md:grid-cols-2`}
+          >
+            {allEightEngines.map((engine, index) => {
               const spec = getEngineMeta(engine.provider || engine.id);
-              const isSelected = selectedEngine?.id === engine.id;
-              const isCurrentActive = Boolean(activeEngine?.id === engine.id);
-              const isActivating = activatingEngineId === engine.id;
-              const chosenModel =
-                modelDrafts[engine.id] ||
-                draft.aiBotProfiles[engine.id]?.model ||
-                engine.model ||
-                spec.defaultModel;
+              const isRowActive = Boolean(activeEngine?.id === engine.id);
+              const isRowOpen = openAccordion === `engine:${engine.id}`;
+              const displayName = ENGINE_ROW_NAME[spec.key] || spec.shortLabel;
 
-              const keyStatusLabel = spec.isOff
-                ? 'বন্ধ মোড'
-                : spec.isWidget
-                  ? engine.isConnected
-                    ? `সংযুক্ত · ${engine.botOnline ? 'Online' : 'Offline'}`
-                    : 'সংযুক্ত নয়'
-                  : engine.hasKey
-                    ? `Saved ${engine.maskedKey || '••••'}`
-                    : spec.isBuiltIn
-                      ? 'বিল্ট-ইন প্রস্তুত'
-                      : 'কী নেই';
+              let statusText = '';
+              if (isHydratingInitial) {
+                statusText = isRowActive ? 'সক্রিয়' : '—';
+              } else if (isRowActive) {
+                statusText = 'সক্রিয়';
+              } else if (spec.isOff) {
+                statusText = 'বন্ধ মোড';
+              } else if (spec.isWidget) {
+                statusText = engine.isConnected ? 'কী সেভ করা' : 'কী নেই';
+              } else if (engine.hasKey) {
+                statusText = 'কী সেভ করা';
+              } else if (spec.isBuiltIn) {
+                statusText = 'কী সেভ করা';
+              } else {
+                statusText = 'কী নেই';
+              }
 
-              const statusBadgeCls = spec.isOff
-                ? 'bg-slate-100 text-slate-700 border-slate-200'
-                : engine.isConnected
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border-amber-200';
+              // Clean hairline divider classes for 1-col mobile & 2-col desktop
+              const isLastMobile = index === allEightEngines.length - 1;
+              const isBottomRowDesktop = index >= allEightEngines.length - 2;
+              const isLeftColDesktop = index % 2 === 0;
 
               return (
-                <div
+                <button
                   key={engine.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => {
-                    setSelectedBrainId(engine.id);
-                    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                      setMobileDetailOpen(true);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedBrainId(engine.id);
-                      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                        setMobileDetailOpen(true);
-                      }
-                    }
-                  }}
-                  className={`p-3.5 rounded-xl border text-left cursor-pointer transition-colors space-y-2.5 ${
-                    isSelected
-                      ? 'border-[#0F766E] ring-1 ring-[#0F766E]/25 bg-[#FFF9EC]/45 dark:bg-slate-800/70'
-                      : spec.isOff
-                        ? 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 hover:border-slate-300'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
+                  id={`chatbot-engine-row-${engine.id}`}
+                  type="button"
+                  role="listitem"
+                  aria-expanded={isRowOpen}
+                  aria-controls={`chatbot-engine-detail-${engine.id}`}
+                  data-testid={`chatbot-engine-row-${spec.key}`}
+                  onClick={() => toggleAccordion(`engine:${engine.id}`)}
+                  className={`w-full min-h-[54px] px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer bg-white dark:bg-[#111827] hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40 ${
+                    !isLastMobile ? 'border-b border-[#E7E2D9] dark:border-slate-800' : ''
+                  } ${
+                    isBottomRowDesktop ? 'md:border-b-0' : 'md:border-b md:border-[#E7E2D9] md:dark:border-slate-800'
+                  } ${
+                    isLeftColDesktop ? 'md:border-r md:border-[#E7E2D9] md:dark:border-slate-800' : ''
+                  } ${
+                    isRowActive
+                      ? 'border-l-[3px] border-l-[#0F766E] pl-[13px]'
+                      : 'border-l-[3px] border-l-transparent pl-[13px]'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <IntegrationLogo id={spec.logoId} name={spec.label} size={32} />
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-bold text-slate-900 dark:text-white truncate">
-                          {spec.labelBn}
-                        </div>
-                        <div className="text-[11px] text-slate-500 font-mono truncate">
-                          {spec.isOff ? 'bubble_hidden' : chosenModel}
-                        </div>
-                      </div>
-                    </div>
+                  <span
+                    className={`text-[15px] leading-[1.4] truncate ${
+                      isRowActive
+                        ? 'font-semibold text-[#1F2937] dark:text-white'
+                        : 'font-medium text-[#1F2937] dark:text-slate-100'
+                    }`}
+                  >
+                    {displayName}
+                  </span>
 
-                    {isCurrentActive ? (
-                      <span
-                        className={`px-2 py-0.5 rounded-md border text-[10.5px] font-bold shrink-0 ${
-                          spec.isOff
-                            ? 'bg-rose-600 text-white border-rose-600'
-                            : 'bg-[#0F766E] text-white border-[#0F766E]'
-                        }`}
-                      >
-                        Active
-                      </span>
-                    ) : (
-                      <span
-                        className={`px-2 py-0.5 rounded-md border text-[10.5px] font-semibold shrink-0 ${statusBadgeCls}`}
-                      >
-                        {keyStatusLabel}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {isCurrentActive
-                        ? spec.isOff
-                          ? 'স্টোরফ্রন্ট বন্ধ আছে'
-                          : 'এখন উত্তর দিচ্ছে'
-                        : keyStatusLabel}
-                    </span>
-
-                    <button
-                      type="button"
-                      disabled={isCurrentActive || isActivating}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleActivateClick(engine);
-                      }}
-                      className={`min-h-[34px] px-3 rounded-lg text-[11.5px] font-semibold cursor-pointer disabled:cursor-default transition-colors shrink-0 ${
-                        isCurrentActive
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : spec.isOff
-                            ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
-                            : engine.isConnected
-                              ? 'bg-[#0F766E] hover:bg-[#0D625B] text-white'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
-                      }`}
-                    >
-                      {isActivating
-                        ? 'চালু হচ্ছে...'
-                        : isCurrentActive
-                          ? 'সক্রিয়'
-                          : spec.isOff
-                            ? 'বন্ধ করুন'
-                            : 'সক্রিয় করুন'}
-                    </button>
-                  </div>
-                </div>
+                  <span
+                    className={`text-[13px] shrink-0 whitespace-nowrap ${
+                      isRowActive
+                        ? 'font-semibold text-[#0F766E] dark:text-teal-400'
+                        : 'font-normal text-[#6B7280] dark:text-slate-400'
+                    }`}
+                  >
+                    {statusText}
+                  </span>
+                </button>
               );
             })}
           </div>
-        </div>
+        </section>
 
-        {/* Right (Desktop): Integrated Detail Panel */}
-        <div className="hidden lg:block rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
-          {renderDetailEditorContent(false)}
-        </div>
-      </div>
-
-      {/* Shared Live Shop Facts + Working Hours */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Read-Only Shared Live Shop Facts Card */}
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Store className="w-4 h-4 text-[#0F766E]" />
-              <h2 className="text-[14px] font-bold text-slate-900 dark:text-white">
-                দোকানের লাইভ তথ্য (সব ইঞ্জিন এক সাথে পড়ে)
-              </h2>
-            </div>
-            <span className="px-2 py-0.5 rounded-md bg-[#FFF9EC] border border-[#F2A007]/40 text-[11px] font-semibold text-amber-800">
-              শুধু দেখার জন্য
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 text-[12px]">
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 text-[11px]">লাইভ পণ্য</div>
-              <div className="font-bold text-slate-900 dark:text-white text-[14px] tabular-nums mt-0.5">
-                {products.length}টি পণ্য
-              </div>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 text-[11px]">ডেলিভারি চার্জ</div>
-              <div className="font-bold text-slate-900 dark:text-white text-[12.5px] tabular-nums mt-0.5">
-                ঢাকা ৳{insideFee} · বাইরে ৳{outsideFee}
-              </div>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 text-[11px]">ফ্রি ডেলিভারি ও COD</div>
-              <div className="font-semibold text-slate-800 dark:text-slate-200 text-[12px] mt-0.5">
-                {freeThreshold > 0 ? `৳${freeThreshold}+ অর্ডারে ফ্রি · ` : ''}COD চালু আছে
-              </div>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
-              <div className="text-slate-500 text-[11px]">সাপোর্ট চ্যানেল</div>
-              <div className="font-semibold text-slate-800 dark:text-slate-200 text-[12px] truncate mt-0.5 flex items-center gap-1">
-                <Phone className="w-3 h-3 text-[#0F766E] shrink-0" />
-                <span className="truncate">{storeChannels.whatsappNumber}</span>
-              </div>
-            </div>
-          </div>
-
-          <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
-            দাম, স্টক, ডেলিভারি চার্জ ও কাস্টমার মেমরি (ফোন নম্বর ভিত্তিক) স্টোর সেটিংস থেকে সরাসরি পড়া হয় — প্রতিটি বটে আলাদা করে লিখতে হয় না।
-          </p>
-        </div>
-
-        {/* Working Hours Card */}
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-[#0F766E]" />
-              <h2 className="text-[14px] font-bold text-slate-900 dark:text-white">কাজের সময়</h2>
-            </div>
-
-            <label className="min-h-[36px] inline-flex items-center gap-2 cursor-pointer">
-              <span className="text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-                {draft.aiBotWorkingHours.enabled ? 'সময়সীমা চালু' : '২৪/৭ চালু'}
-              </span>
-              <input
-                type="checkbox"
-                checked={draft.aiBotWorkingHours.enabled}
-                onChange={(e) =>
-                  onChangeDraft((prev) => ({
-                    ...prev,
-                    aiBotWorkingHours: {
-                      ...prev.aiBotWorkingHours,
-                      enabled: e.target.checked,
-                    },
-                  }))
-                }
-                className="w-4 h-4 accent-[#0F766E] rounded cursor-pointer"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                শুরুর সময় (ঢাকা)
-              </label>
-              <input
-                type="time"
-                value={draft.aiBotWorkingHours.startTime}
-                onChange={(e) =>
-                  onChangeDraft((prev) => ({
-                    ...prev,
-                    aiBotWorkingHours: {
-                      ...prev.aiBotWorkingHours,
-                      startTime: e.target.value,
-                    },
-                  }))
-                }
-                className="w-full h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                শেষ সময় (ঢাকা)
-              </label>
-              <input
-                type="time"
-                value={draft.aiBotWorkingHours.endTime}
-                onChange={(e) =>
-                  onChangeDraft((prev) => ({
-                    ...prev,
-                    aiBotWorkingHours: {
-                      ...prev.aiBotWorkingHours,
-                      endTime: e.target.value,
-                    },
-                  }))
-                }
-                className="w-full h-11 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              অফ-আওয়ার্স মেসেজ (WhatsApp: {storeChannels.whatsappNumber})
-            </label>
-            <textarea
-              rows={2}
-              value={draft.aiBotWorkingHours.offHoursMessage}
-              onChange={(e) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  aiBotWorkingHours: {
-                    ...prev.aiBotWorkingHours,
-                    offHoursMessage: e.target.value,
-                  },
-                }))
-              }
-              placeholder="যেমন: অফিস সময়ের পর আপনার নম্বর দিন, সকালেই যোগাযোগ করা হবে।"
-              className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13px] text-slate-900 dark:text-white"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom Danger Zone — Purges ONLY ChatBot test records; NEVER deletes orders */}
-      <div className="rounded-2xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/50 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="text-[14px] font-bold text-rose-900 dark:text-rose-200">
-            Danger Zone — চ্যাটবট টেস্ট ডেটা মুছুন
-          </h2>
-          <p className="text-[12px] text-rose-700 dark:text-rose-300 tabular-nums">
-            শুধু চ্যাটবটের টেস্ট কথোপকথন ({testDataCounts.conversations}টি), মেমরি ({testDataCounts.memories}টি) ও উত্তর না পাওয়া প্রশ্ন ({testDataCounts.unanswered}টি) মুছবে — কোনো অর্ডার কখনোই মুছবে না।
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={totalBotTestItems === 0 || purgingTestData}
-          onClick={() => setConfirmPurgeOpen(true)}
-          className="min-h-[42px] px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 tabular-nums"
+        {/* 3. ENGINE DETAIL ACCORDION — CLOSED by default, opens ONLY when a row is tapped */}
+        <section
+          ref={(el) => {
+            if (openEngineId) {
+              sectionRefs.current[`engine:${openEngineId}`] = el;
+            }
+          }}
         >
-          <Trash2 className="w-4 h-4" />
-          <span>সব টেস্ট ডেটা মুছুন ({totalBotTestItems})</span>
-        </button>
-      </div>
+          <CollapsiblePanel
+            open={Boolean(selectedEngine && selectedSpec && selectedProfile)}
+            panelId={selectedEngine ? `chatbot-engine-detail-${selectedEngine.id}` : 'chatbot-engine-detail-closed'}
+            labelledBy={selectedEngine ? `chatbot-engine-row-${selectedEngine.id}` : undefined}
+          >
+            {selectedEngine && selectedSpec && selectedProfile && (
+              <div
+                data-testid="chatbot-engine-detail-card"
+                className={`${cardCls} divide-y divide-[#E7E2D9] dark:divide-slate-800`}
+              >
+                {/* Detail title bar */}
+                <div className="px-4 sm:px-5 py-3.5 min-h-[52px] flex items-center justify-between gap-3">
+                  <span className="text-[15px] font-semibold text-[#1F2937] dark:text-white truncate">
+                    {ENGINE_ROW_NAME[selectedSpec.key] || selectedSpec.shortLabel}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="বন্ধ করুন"
+                    onClick={() => setOpenAccordion(null)}
+                    className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white hover:bg-[#F3F0EA] dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <ChevronDown className="w-4 h-4 rotate-180 transition-transform duration-200" />
+                  </button>
+                </div>
 
-      {/* Mobile Bottom Sheet Engine Detail Modal */}
-      {mobileDetailOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden bg-slate-950/60 flex items-end justify-center">
-          <div className="w-full max-h-[90dvh] rounded-t-2xl bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 overflow-y-auto p-4 pb-6">
-            <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-200 dark:border-slate-800">
-              <span className="text-[13.5px] font-bold text-slate-900 dark:text-white">
-                ইঞ্জিন সেটিংস ও কী কনফিগারেশন
+                {/* Detail body */}
+                <div className="p-4 sm:p-5 space-y-[18px]">
+                  {activateError && (
+                    <div
+                      role="alert"
+                      className="rounded-[10px] border border-rose-300 dark:border-rose-800 px-3.5 py-2.5 text-[13.5px] font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{activateError}</span>
+                    </div>
+                  )}
+
+                  {selectedSpec.isOff ? (
+                    <div className="space-y-[18px]">
+                      <div>
+                        <label htmlFor="engine-model-input" className={labelCls}>
+                          মডেল
+                        </label>
+                        <input
+                          id="engine-model-input"
+                          type="text"
+                          disabled
+                          value="bubble_hidden"
+                          className={`${inputCls} font-mono`}
+                        />
+                      </div>
+
+                      {!selectedEngine.isActive && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            disabled={activatingEngineId === selectedEngine.id}
+                            onClick={() => void handleActivate(selectedEngine)}
+                            className="min-h-[44px] px-5 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                          >
+                            {activatingEngineId === selectedEngine.id && (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            )}
+                            <span>এই ইঞ্জিন সক্রিয় করুন</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      {/* Short fields: 2-col on desktop, 1-col on mobile */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-[18px]">
+                        {/* a. Model */}
+                        <div>
+                          <label htmlFor="engine-model-input" className={labelCls}>
+                            মডেল
+                          </label>
+                          <input
+                            id="engine-model-input"
+                            type="text"
+                            data-testid="engine-model-input"
+                            value={
+                              modelDrafts[selectedEngine.id] ??
+                              selectedProfile.model ??
+                              selectedEngine.model ??
+                              selectedSpec.defaultModel
+                            }
+                            onChange={(e) => {
+                              const nextModel = e.target.value;
+                              setModelDrafts((prev) => ({
+                                ...prev,
+                                [selectedEngine.id]: nextModel,
+                              }));
+                              updateSelectedProfile({ model: nextModel });
+                            }}
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+
+                        {/* b. API Key — ONLY for engines that use a key (ABSENT for XADIK & OFF) */}
+                        {!selectedSpec.isWidget && (
+                          <div>
+                            <label htmlFor="engine-api-key-input" className={labelCls}>
+                              API কী
+                            </label>
+                            <div className="relative">
+                              <input
+                                id="engine-api-key-input"
+                                type={showKeys[selectedEngine.id] ? 'text' : 'password'}
+                                autoComplete="new-password"
+                                data-testid="engine-api-key-input"
+                                value={keyInputs[selectedEngine.id] || ''}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setKeyInputs((prev) => ({
+                                    ...prev,
+                                    [selectedEngine.id]: nextVal,
+                                  }));
+                                  setJustSaved(false);
+                                  setSaveError(null);
+                                }}
+                                placeholder={
+                                  selectedEngine.hasKey
+                                    ? `সংরক্ষিত ${selectedEngine.maskedKey || '••••'}`
+                                    : 'API কী দিন'
+                                }
+                                className={`${inputCls} pr-11`}
+                              />
+                              <button
+                                type="button"
+                                aria-label={
+                                  showKeys[selectedEngine.id]
+                                    ? 'API কী লুকান'
+                                    : 'API কী দেখুন'
+                                }
+                                onClick={() =>
+                                  setShowKeys((prev) => ({
+                                    ...prev,
+                                    [selectedEngine.id]: !prev[selectedEngine.id],
+                                  }))
+                                }
+                                className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white cursor-pointer"
+                              >
+                                {showKeys[selectedEngine.id] ? (
+                                  <EyeOff className="w-4 h-4" />
+                                ) : (
+                                  <Eye className="w-4 h-4" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* c. Bot Display Name (real saved name shown, NO badges!) */}
+                        <div>
+                          <label htmlFor="engine-bot-name-input" className={labelCls}>
+                            বটের নাম
+                          </label>
+                          {selectedSpec.isWidget ? (
+                            <input
+                              id="engine-bot-name-input"
+                              type="text"
+                              disabled
+                              data-testid="engine-bot-name-input"
+                              value={xadikDisplayBotName}
+                              placeholder="বটের নাম"
+                              className={inputCls}
+                            />
+                          ) : (
+                            <input
+                              id="engine-bot-name-input"
+                              type="text"
+                              data-testid="engine-bot-name-input"
+                              value={
+                                selectedProfile.botNameOverride ||
+                                (selectedEngine.id === activeEngine?.id ? draft.aiBotName : '')
+                              }
+                              onChange={(e) =>
+                                updateSelectedProfile({ botNameOverride: e.target.value })
+                              }
+                              placeholder="বটের নাম"
+                              className={inputCls}
+                            />
+                          )}
+                        </div>
+
+                        {/* d. Language */}
+                        <div>
+                          <span className={labelCls}>ভাষা</span>
+                          <div
+                            role="radiogroup"
+                            aria-label="ভাষা"
+                            className="grid grid-cols-3 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 overflow-hidden bg-white dark:bg-[#0B1120] min-h-[44px]"
+                          >
+                            {(
+                              [
+                                { id: 'bn', label: 'বাংলা' },
+                                { id: 'en', label: 'English' },
+                                { id: 'both', label: 'উভয়' },
+                              ] as const
+                            ).map((opt, idx) => {
+                              const active = (selectedProfile.language || 'bn') === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => updateSelectedProfile({ language: opt.id })}
+                                  className={`min-h-[42px] text-[14px] font-medium cursor-pointer transition-colors ${
+                                    idx > 0 ? 'border-l border-[#DDD6C9] dark:border-slate-700' : ''
+                                  } ${
+                                    active
+                                      ? 'bg-[#0F766E] text-white'
+                                      : 'bg-white dark:bg-[#0B1120] text-[#1F2937] dark:text-slate-200 hover:bg-[#FAF8F4] dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Custom Endpoint (Muse AI only) */}
+                      {selectedSpec.key === 'custom' && (
+                        <div>
+                          <label htmlFor="engine-custom-endpoint-input" className={labelCls}>
+                            কাস্টম Endpoint
+                          </label>
+                          <input
+                            id="engine-custom-endpoint-input"
+                            type="url"
+                            value={endpointDrafts[selectedEngine.id] ?? selectedEngine.baseUrl ?? ''}
+                            onChange={(e) => {
+                              const nextUrl = e.target.value;
+                              setEndpointDrafts((prev) => ({
+                                ...prev,
+                                [selectedEngine.id]: nextUrl,
+                              }));
+                              setJustSaved(false);
+                              setSaveError(null);
+                            }}
+                            placeholder="https://api.example.com/v1"
+                            className={`${inputCls} font-mono`}
+                          />
+                        </div>
+                      )}
+
+                      {/* e. Toggles (clean white rows, hairline divider, NO tinted row bg) */}
+                      <div className="border-y border-[#E7E2D9] dark:border-slate-800 divide-y divide-[#E7E2D9] dark:divide-slate-800">
+                        <CleanSwitch
+                          id="engine-toggle-pending"
+                          label="Pending"
+                          accessibleName="চ্যাটে অর্ডার নেবে (Pending)"
+                          checked={selectedProfile.allowOrdering}
+                          onChange={(allowOrdering) =>
+                            updateSelectedProfile({ allowOrdering })
+                          }
+                        />
+                        <CleanSwitch
+                          id="engine-toggle-exact-stock"
+                          label="সঠিক স্টক সংখ্যা দেখাবে"
+                          checked={Boolean(selectedProfile.showExactStock)}
+                          onChange={(showExactStock) =>
+                            updateSelectedProfile({ showExactStock })
+                          }
+                        />
+                      </div>
+
+                      {/* f. Welcome Message */}
+                      <div>
+                        <label htmlFor="engine-welcome-input" className={labelCls}>
+                          স্বাগত মেসেজ
+                        </label>
+                        <textarea
+                          id="engine-welcome-input"
+                          rows={3}
+                          value={selectedProfile.greeting ?? ''}
+                          onChange={(e) => updateSelectedProfile({ greeting: e.target.value })}
+                          className={textareaCls}
+                        />
+                      </div>
+
+                      {/* g. Instruction Template (4 tabs, 'পেমেন্ট' not 'Payments') */}
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label htmlFor="engine-instruction-textarea" className="text-[14px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5]">
+                            নির্দেশনা
+                          </label>
+                          <div className="flex items-center gap-4 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewTemplateOpen((v) => !v)}
+                              className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                            >
+                              {previewTemplateOpen ? 'প্রিভিউ লুকান' : 'প্রিভিউ'}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="template-reset-btn"
+                              onClick={() => setConfirmResetTabOpen(true)}
+                              className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                            >
+                              ডিফল্ট রিসেট
+                            </button>
+                          </div>
+                        </div>
+
+                        <div
+                          role="tablist"
+                          aria-label="নির্দেশনা ট্যাব"
+                          className="grid grid-cols-2 sm:grid-cols-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 overflow-hidden bg-white dark:bg-[#0B1120]"
+                        >
+                          {INSTRUCTION_TABS.map((tab, idx) => {
+                            const active = activeInstructionTab === tab.key;
+                            return (
+                              <button
+                                key={tab.key}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                onClick={() => setActiveInstructionTab(tab.key)}
+                                className={`min-h-[42px] px-2 text-[14px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                                  idx % 2 === 1 ? 'border-l border-[#DDD6C9] dark:border-slate-700' : ''
+                                } ${
+                                  idx >= 2
+                                    ? 'border-t sm:border-t-0 sm:border-l border-[#DDD6C9] dark:border-slate-700'
+                                    : ''
+                                } ${
+                                  active
+                                    ? 'bg-[#0F766E] text-white'
+                                    : 'bg-white dark:bg-[#0B1120] text-[#1F2937] dark:text-slate-200 hover:bg-[#FAF8F4] dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <textarea
+                          id="engine-instruction-textarea"
+                          rows={4}
+                          value={currentTabText}
+                          onChange={(e) =>
+                            updateSelectedProfile({
+                              templateTabs: {
+                                ...(selectedProfile.templateTabs || DEFAULT_ENGINE_TEMPLATE_TABS),
+                                [activeInstructionTab]: e.target.value,
+                              },
+                              customised: true,
+                            })
+                          }
+                          className={textareaCls}
+                        />
+
+                        {previewTemplateOpen && (
+                          <div className="rounded-[10px] border border-[#E7E2D9] dark:border-slate-700 bg-white dark:bg-[#0B1120] p-3.5 text-[14.5px] leading-[1.6] text-[#1F2937] dark:text-slate-200 whitespace-pre-line">
+                            {currentTabText
+                              .replace(
+                                /\{botName\}/g,
+                                selectedSpec.isWidget
+                                  ? xadikDisplayBotName
+                                  : selectedProfile.botNameOverride || draft.aiBotName || 'KenaX AI'
+                              )
+                              .replace(/\{shopName\}/g, siteSettings.siteName || 'KenaX BD')
+                              .trim() || 'কোনো লেখা নেই'}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* h. Persona Instruction (no guardrail note, no beige box) */}
+                      <div>
+                        <label htmlFor="engine-persona-textarea" className={labelCls}>
+                          অতিরিক্ত নির্দেশনা
+                        </label>
+                        <textarea
+                          id="engine-persona-textarea"
+                          rows={5}
+                          value={selectedProfile.personaPrompt ?? ''}
+                          onChange={(e) =>
+                            updateSelectedProfile({
+                              personaPrompt: e.target.value,
+                              customised: true,
+                            })
+                          }
+                          className={textareaCls}
+                        />
+                      </div>
+
+                      {/* i. XADIK only quiet bottom status line + 2 quiet links (NO wgt_ ID, NO sync sentence) */}
+                      {selectedSpec.isWidget && (
+                        <div className="pt-3 border-t border-[#E7E2D9] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                          <div className="inline-flex items-center gap-2 text-[14px] font-medium text-[#1F2937] dark:text-slate-100">
+                            <span
+                              aria-hidden="true"
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                selectedEngine.isConnected ? 'bg-emerald-500' : 'bg-[#F2A007]'
+                              }`}
+                            />
+                            <span>
+                              {selectedEngine.isConnected
+                                ? selectedEngine.botOnline
+                                  ? 'সংযুক্ত · Bot Online'
+                                  : 'সংযুক্ত'
+                                : 'সংযুক্ত নয়'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4">
+                            <a
+                              href="https://xadik-ai.web.app"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <span>XADIK Dashboard</span>
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                            {onNavigateToIntegration && (
+                              <button
+                                type="button"
+                                onClick={onNavigateToIntegration}
+                                className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                              >
+                                Integrations-এ ম্যানেজ করুন
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* j. Activation button — ONLY when selected engine is NOT active */}
+                      {!selectedEngine.isActive && (
+                        <div className="pt-3 border-t border-[#E7E2D9] dark:border-slate-800">
+                          <button
+                            type="button"
+                            disabled={activatingEngineId === selectedEngine.id}
+                            onClick={() => void handleActivate(selectedEngine)}
+                            className="min-h-[44px] px-5 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                          >
+                            {activatingEngineId === selectedEngine.id && (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            )}
+                            <span>এই ইঞ্জিন সক্রিয় করুন</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </CollapsiblePanel>
+        </section>
+
+        {/* 4. দোকানের তথ্য — Closed accordion row, plain definition list */}
+        <section
+          ref={(el) => {
+            sectionRefs.current.store = el;
+          }}
+          className={cardCls}
+        >
+          <button
+            id="chatbot-store-info-trigger"
+            type="button"
+            aria-expanded={openAccordion === 'store'}
+            aria-controls="chatbot-store-info-panel"
+            data-testid="chatbot-store-info-trigger"
+            onClick={() => toggleAccordion('store')}
+            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
+          >
+            <span className="text-[15px] font-medium text-[#1F2937] dark:text-white leading-[1.4]">
+              দোকানের তথ্য
+            </span>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span className="text-[13px] text-[#6B7280] dark:text-slate-400 tabular-nums">
+                {toBnDigits(liveProductsCount)}টি পণ্য
               </span>
+              <ChevronDown
+                className={`w-4 h-4 text-[#6B7280] transition-transform duration-200 motion-reduce:transition-none ${
+                  openAccordion === 'store' ? 'rotate-180 text-[#0F766E]' : ''
+                }`}
+              />
+            </div>
+          </button>
+
+          <CollapsiblePanel
+            open={openAccordion === 'store'}
+            panelId="chatbot-store-info-panel"
+            labelledBy="chatbot-store-info-trigger"
+          >
+            <dl className="border-t border-[#E7E2D9] dark:border-slate-800 divide-y divide-[#E7E2D9] dark:divide-slate-800 px-4 sm:px-5">
+              <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                  লাইভ পণ্য
+                </dt>
+                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums">
+                  {toBnDigits(liveProductsCount)}টি
+                </dd>
+              </div>
+              <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                  ডেলিভারি চার্জ
+                </dt>
+                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums">
+                  ঢাকা ৳{toBnDigits(insideFee)} · বাইরে ৳{toBnDigits(outsideFee)}
+                </dd>
+              </div>
+              <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                  ফ্রি ডেলিভারি ও COD
+                </dt>
+                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums">
+                  {freeThreshold > 0 ? `৳${toBnDigits(freeThreshold)}+ ফ্রি · ` : ''}COD চালু
+                </dd>
+              </div>
+              <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                  সাপোর্ট
+                </dt>
+                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums break-all">
+                  {storeChannels.whatsappNumber}
+                </dd>
+              </div>
+            </dl>
+          </CollapsiblePanel>
+        </section>
+
+        {/* 5. Danger Zone — Closed row at the very bottom, quiet red text, NO pink box */}
+        <section
+          ref={(el) => {
+            sectionRefs.current.danger = el;
+          }}
+          className={cardCls}
+        >
+          <button
+            id="chatbot-danger-trigger"
+            type="button"
+            aria-expanded={openAccordion === 'danger'}
+            aria-controls="chatbot-danger-panel"
+            data-testid="chatbot-danger-trigger"
+            onClick={() => toggleAccordion('danger')}
+            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-500/35"
+          >
+            <span className="text-[15px] font-medium text-rose-700 dark:text-rose-400 leading-[1.4]">
+              টেস্ট ডেটা মুছুন
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-[#6B7280] transition-transform duration-200 motion-reduce:transition-none ${
+                openAccordion === 'danger' ? 'rotate-180 text-rose-600' : ''
+              }`}
+            />
+          </button>
+
+          <CollapsiblePanel
+            open={openAccordion === 'danger'}
+            panelId="chatbot-danger-panel"
+            labelledBy="chatbot-danger-trigger"
+          >
+            <div className="border-t border-[#E7E2D9] dark:border-slate-800 px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-[14px] text-[#1F2937] dark:text-slate-200 tabular-nums leading-[1.5]">
+                কথোপকথন {toBnDigits(testDataCounts.conversations)}টি · মেমরি{' '}
+                {toBnDigits(testDataCounts.memories)}টি · উত্তর হয়নি{' '}
+                {toBnDigits(testDataCounts.unanswered)}টি
+              </div>
               <button
                 type="button"
-                onClick={() => setMobileDetailOpen(false)}
-                className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
-                aria-label="বন্ধ করুন"
+                disabled={totalBotTestItems === 0 || purgingTestData}
+                data-testid="chatbot-purge-btn"
+                onClick={() => setConfirmPurgeOpen(true)}
+                className="min-h-[44px] px-4 rounded-[10px] bg-rose-600 hover:bg-rose-700 text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-45 tabular-nums"
               >
-                <X className="w-5 h-5" />
+                <Trash2 className="w-4 h-4" />
+                <span>সব টেস্ট ডেটা মুছুন ({toBnDigits(totalBotTestItems)})</span>
               </button>
             </div>
-            {renderDetailEditorContent(true)}
+          </CollapsiblePanel>
+        </section>
+      </div>
+
+      {/* 6. ONE STICKY SAVE BAR (only appears when dirty, saving, or brief success state) */}
+      {showSaveBar && (
+        <div
+          data-testid="chatbot-sticky-save-bar"
+          className="sticky bottom-0 z-20 px-4 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-b-2xl bg-white/95 dark:bg-[#111827]/95 backdrop-blur-xs border-t border-[#E7E2D9] dark:border-slate-800"
+        >
+          <div className="max-w-[880px] mx-auto flex items-center justify-between gap-3">
+            <div className="min-w-0 text-[13.5px] font-medium flex items-center gap-2 truncate">
+              {isSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#0F766E] shrink-0" />
+                  <span className="text-[#1F2937] dark:text-slate-100 truncate">সংরক্ষণ হচ্ছে...</span>
+                </>
+              ) : justSaved && !isDirty ? (
+                <>
+                  <Check className="w-4 h-4 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                  <span className="text-[#0F766E] dark:text-teal-400 truncate">সংরক্ষিত</span>
+                </>
+              ) : (
+                <>
+                  <span aria-hidden="true" className="w-2 h-2 rounded-full bg-[#F2A007] shrink-0" />
+                  <span className="text-[#1F2937] dark:text-slate-100 truncate">পরিবর্তন আছে</span>
+                </>
+              )}
+            </div>
+
+            {isDirty && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  data-testid="chatbot-cancel-changes-btn"
+                  onClick={handleCancelAll}
+                  className="min-h-[44px] sm:min-h-[40px] px-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#FAF8F4] dark:hover:bg-slate-700 text-[#1F2937] dark:text-slate-100 text-[14px] font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  data-testid="chatbot-save-changes-btn"
+                  onClick={() => void handleUnifiedSave()}
+                  className="min-h-[44px] sm:min-h-[40px] px-5 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                >
+                  {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>সংরক্ষণ করুন</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* Confirm Purge Modal */}
       {confirmPurgeOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-[14px] font-bold text-slate-900 dark:text-white">
-                চ্যাটবট টেস্ট ডেটা মুছবেন?
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+          onClick={() => setConfirmPurgeOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#E7E2D9] dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-semibold text-[#1F2937] dark:text-white">
+                টেস্ট ডেটা মুছবেন?
               </h3>
               <button
                 type="button"
+                aria-label="বন্ধ করুন"
                 onClick={() => setConfirmPurgeOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-[12.5px] text-slate-700 dark:text-slate-300">
-              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1 text-rose-900 tabular-nums">
-                <div>• চ্যাটবট কথোপকথন: <strong>{testDataCounts.conversations}টি</strong></div>
-                <div>• টেস্ট কাস্টমার মেমরি: <strong>{testDataCounts.memories}টি</strong></div>
-                <div>• উত্তর না পাওয়া প্রশ্ন তালিকা: <strong>{testDataCounts.unanswered}টি</strong></div>
-              </div>
-              <p className="font-semibold text-[#0F766E]">
-                গ্যারান্টি: স্টোরের কোনো অর্ডার, কাস্টমার বা হিসাব মোছা হবে না।
-              </p>
-              <div className="pt-2 flex items-center justify-end gap-2">
+            <div className="p-5 space-y-4 text-[14px] text-[#1F2937] dark:text-slate-200 leading-[1.5]">
+              <dl className="divide-y divide-[#E7E2D9] dark:divide-slate-800 border-y border-[#E7E2D9] dark:border-slate-800 tabular-nums">
+                <div className="py-2.5 flex items-center justify-between">
+                  <dt className="text-[#6B7280] dark:text-slate-400">কথোপকথন</dt>
+                  <dd className="font-medium">{toBnDigits(testDataCounts.conversations)}টি</dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between">
+                  <dt className="text-[#6B7280] dark:text-slate-400">মেমরি</dt>
+                  <dd className="font-medium">{toBnDigits(testDataCounts.memories)}টি</dd>
+                </div>
+                <div className="py-2.5 flex items-center justify-between">
+                  <dt className="text-[#6B7280] dark:text-slate-400">উত্তর হয়নি</dt>
+                  <dd className="font-medium">{toBnDigits(testDataCounts.unanswered)}টি</dd>
+                </div>
+              </dl>
+              <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmPurgeOpen(false)}
-                  className="min-h-[40px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                  className="min-h-[42px] px-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 text-[14px] font-medium text-[#1F2937] dark:text-slate-200 cursor-pointer"
                 >
                   বাতিল
                 </button>
@@ -1488,10 +1517,10 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                     await onPurgeAllTestData();
                     setConfirmPurgeOpen(false);
                   }}
-                  className="min-h-[40px] px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[42px] px-4 rounded-[10px] bg-rose-600 hover:bg-rose-700 text-white text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  {purgingTestData && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>হ্যাঁ, {totalBotTestItems}টি চ্যাটবট ডেটা মুছুন</span>
+                  {purgingTestData && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>মুছে ফেলুন ({toBnDigits(totalBotTestItems)})</span>
                 </button>
               </div>
             </div>
@@ -1499,38 +1528,38 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
         </div>
       )}
 
-      {confirmResetTabOpen && (
+      {/* Confirm Template Reset Modal */}
+      {confirmResetTabOpen && selectedProfile && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
           onClick={() => setConfirmResetTabOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+            className="w-full max-w-md rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-              <h3 className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                টেমপ্লেট ডিফল্টে রিসেট করবেন?
+            <div className="px-5 py-4 border-b border-[#E7E2D9] dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-semibold text-[#1F2937] dark:text-white">
+                ডিফল্টে রিসেট করবেন?
               </h3>
               <button
                 type="button"
+                aria-label="বন্ধ করুন"
                 onClick={() => setConfirmResetTabOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-[12.5px] text-slate-700 dark:text-slate-300">
-              <p>
-                এই ট্যাবের নির্দেশনা KenaX-এর নিরাপদ ডিফল্ট টেমপ্লেটে ফিরিয়ে আনা হবে। সংরক্ষণ করতে পরে Save বাটনে ক্লিক করুন।
-              </p>
-              <div className="pt-2 flex items-center justify-end gap-2">
+            <div className="p-5 space-y-4 text-[14px] text-[#1F2937] dark:text-slate-200 leading-[1.5]">
+              <p>এই ট্যাবের লেখা ডিফল্ট টেমপ্লেটে ফিরে যাবে।</p>
+              <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmResetTabOpen(false)}
-                  className="min-h-[40px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                  className="min-h-[42px] px-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 text-[14px] font-medium text-[#1F2937] dark:text-slate-200 cursor-pointer"
                 >
                   বাতিল
                 </button>
@@ -1546,10 +1575,10 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                     });
                     setConfirmResetTabOpen(false);
                   }}
-                  className="min-h-[40px] px-4 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-4 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[14px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>হ্যাঁ, রিসেট করুন</span>
+                  <span>রিসেট করুন</span>
                 </button>
               </div>
             </div>

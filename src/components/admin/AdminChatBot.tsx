@@ -634,8 +634,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       }).catch(() => {});
       setSavedSnapshot(JSON.stringify(draft));
       flashBanner('ok', 'চ্যাট বট সেটিংস সংরক্ষিত ও সিঙ্ক হয়েছে');
+      return true;
     } catch (err: any) {
       flashBanner('err', err?.message || 'সেটিংস সংরক্ষণ ব্যর্থ হয়েছে');
+      return false;
     } finally {
       setSavingSettings(false);
     }
@@ -845,8 +847,13 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         </div>
       </div>
 
-      {/* Show diagnostic header card only on secondary sub-tabs so the Inbox stays spacious */}
-      {activeSubTab !== 'conversations' && (
+      {/* Show diagnostic header card only on secondary sub-tabs (hidden on Inbox, Settings, Memory, Knowledge, Unanswered, and Bot Orders) */}
+      {activeSubTab !== 'conversations' &&
+        activeSubTab !== 'settings' &&
+        activeSubTab !== 'memory' &&
+        activeSubTab !== 'knowledge' &&
+        activeSubTab !== 'unanswered' &&
+        activeSubTab !== 'orders' && (
         <ChatBotHeaderCard
           activeBrain={activeBrain}
           connectedCount={countReadyEngines(brains, aiKeyStatuses)}
@@ -889,6 +896,14 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               saving={savingSettings}
               lastSavedAt={siteSettings.aiBotPromptLastSavedAt}
               onSaveAll={handleSaveSettings}
+              onCancelChanges={() => {
+                const next = buildSettingsDraft(siteSettings);
+                setDraft(next);
+                setSavedSnapshot(JSON.stringify(next));
+              }}
+              onRunConnectionTest={handleRunConnectionTest}
+              testingConnection={testingConnection}
+              loadingOverview={loadingOverview}
               onNavigateToIntegration={onNavigateToIntegration}
               onRefreshOverview={loadOverview}
               testDataCounts={testDataCounts}
@@ -929,6 +944,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               orders={orders}
               siteSettings={siteSettings}
               activeBrain={activeBrain}
+              loadingOverview={loadingOverview}
               onNavigateToStoreSettings={onNavigateToStoreSettings}
               onRetentionUpdated={(nextRet) =>
                 setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
@@ -937,7 +953,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           )}
 
           {activeSubTab === 'knowledge' && (
-            <ChatBotKnowledgePanel activeBrain={activeBrain} />
+            <ChatBotKnowledgePanel activeBrain={activeBrain} loadingOverview={loadingOverview} />
           )}
 
           {activeSubTab === 'unanswered' && (
@@ -948,6 +964,16 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               onSaveFallbackMessage={handleSaveFallbackMessage}
               savingFallback={savingFallback}
               onOpenConversation={handleOpenConversation}
+              activeBrain={activeBrain}
+              storeName={siteSettings.storeName || 'KenaX BD'}
+              loadingOverview={loadingOverview}
+              onUnansweredCountChange={(count) =>
+                setOverview((prev) =>
+                  prev && prev.unansweredOpen !== count
+                    ? { ...prev, unansweredOpen: count }
+                    : prev
+                )
+              }
             />
           )}
 
@@ -955,6 +981,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             <ChatBotOrdersAnalyticsPanel
               orders={orders}
               activeBrain={activeBrain}
+              loadingOverview={loadingOverview}
               analytics={
                 overview?.analytics || {
                   daily: [],
