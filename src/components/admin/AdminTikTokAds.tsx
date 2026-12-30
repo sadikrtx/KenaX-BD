@@ -847,10 +847,10 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
     );
   }, [catalogEvaluation.eligible, feedPreviewSearch]);
 
-  const baseUrl =
-    typeof window !== 'undefined' ? window.location.origin : 'https://kenaxbd.com';
-  const xmlFeedUrl = `${baseUrl}/api/tiktok/catalog.xml`;
-  const jsonFeedUrl = `${baseUrl}/api/tiktok/catalog.json`;
+  // Catalog feed is served by the kenax-bd Worker (static hosting would
+  // return the SPA HTML fallback for same-origin /api/... paths).
+  const xmlFeedUrl = buildBackendApiUrl('/api/tiktok/catalog.xml');
+  const jsonFeedUrl = buildBackendApiUrl('/api/tiktok/catalog.json');
 
   const handleCopyText = (text: string, key: string) => {
     navigator.clipboard.writeText(text);

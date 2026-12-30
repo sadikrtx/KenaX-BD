@@ -11,6 +11,7 @@
  *   GET /api/google/merchant.xml        -> Google Merchant Center RSS 2.0 XML feed (TEST)
  *   GET /api/google/merchant.json       -> Google Merchant JSON ({platform:'google_merchant',products})
  *   GET /production/api/google/merchant.* -> Same feed from production Firestore (read-only)
+ *   GET /api/tiktok/catalog.xml|json    -> TikTok catalog feed (same product data)
  *   GET /catalog-image/:productId/:idx  -> Serves base64 raster photos as real HTTP image bytes
  *
  * Environment variables (optional — defaults point to KenaX BD Firestore):
@@ -336,7 +337,7 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
     request.method === 'OPTIONS' &&
     (pathname.startsWith('/catalog') ||
       pathname === '/api/meta/catalog.xml' ||
-      /^\/(production\/|test\/)?api\/google\/merchant\.(xml|json)$/.test(pathname))
+      /^\/(production\/|test\/)?api\/(google\/merchant|tiktok\/catalog)\.(xml|json)$/.test(pathname))
   ) {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
@@ -459,8 +460,11 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
   // Google Merchant Center feed routes.
   // Root + /test/... read the TEST Firestore project; /production/... reads the
   // production project read-only so the same Worker can serve both feeds later.
-  const merchantMatch = pathname.match(/^\/(production\/|test\/)?api\/google\/merchant\.(xml|json)$/);
+  const merchantMatch = pathname.match(/^\/(production\/|test\/)?api\/(google\/merchant|tiktok\/catalog)\.(xml|json)$/);
   if (merchantMatch) {
+    const isTikTokFeed = merchantMatch[2] === 'tiktok/catalog';
+    const feedPlatform = isTikTokFeed ? 'tiktok_catalog' : 'google_merchant';
+    const feedTitle = isTikTokFeed ? 'KenaX BD TikTok Catalog Feed' : 'KenaX BD Google Merchant Feed';
     const isProductionFeed = merchantMatch[1] === 'production/';
     const feedProjectId = isProductionFeed ? 'kenaxbd' : (env && env.FIREBASE_PROJECT_ID) || DEFAULT_PROJECT_ID;
     const feedStorefrontUrl = isProductionFeed
@@ -469,15 +473,15 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
     try {
       const rawProducts = await fetchAllFirestoreProducts(env, fetchImpl, feedProjectId);
       const items = buildEligibleCatalogItems(rawProducts, workerOrigin, feedStorefrontUrl);
-      if (merchantMatch[2] === 'json') {
+      if (merchantMatch[3] === 'json') {
         return new Response(
           request.method === 'HEAD'
             ? null
             : JSON.stringify({
                 ok: true,
-                platform: 'google_merchant',
+                platform: feedPlatform,
                 env: isProductionFeed ? 'production' : 'test',
-                title: 'KenaX BD Google Merchant Feed',
+                title: feedTitle,
                 updatedAt: new Date().toISOString(),
                 itemCount: items.length,
                 currency: 'BDT',
@@ -498,8 +502,10 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
         );
       }
       const xml = buildCatalogXmlFromItems(items, feedStorefrontUrl, {
-        title: 'KenaX BD Google Merchant Feed',
-        description: 'Official Product Feed for Google Merchant Center & Google Ads',
+        title: feedTitle,
+        description: isTikTokFeed
+          ? 'Official Product Feed for TikTok Catalog & TikTok Ads'
+          : 'Official Product Feed for Google Merchant Center & Google Ads',
         googleAvailability: true,
       });
       return new Response(request.method === 'HEAD' ? null : xml, {
@@ -512,9 +518,9 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
         },
       });
     } catch (err) {
-      const message = (err && err.message) || 'Failed to build Google Merchant feed';
-      if (merchantMatch[2] === 'json') {
-        return new Response(JSON.stringify({ ok: false, platform: 'google_merchant', error: message }), {
+      const message = (err && err.message) || 'Failed to build product feed';
+      if (merchantMatch[3] === 'json') {
+        return new Response(JSON.stringify({ ok: false, platform: feedPlatform, error: message }), {
           status: 502,
           headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
         });
