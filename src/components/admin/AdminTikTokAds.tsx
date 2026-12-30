@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { buildBackendApiUrl } from '../../lib/appEnv';
 import type {
   SiteSettings,
   Product,
@@ -543,7 +544,7 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
         let item: any = null;
         // Worker status is authoritative for the saved Events API token:
         // summary may lag / report disconnected while KV token exists.
-        try { const { buildBackendApiUrl } = await import('../../lib/appEnv'); const r = await fetch(buildBackendApiUrl('/api/tiktok/status'), { cache: 'no-store' }); if (r.ok) { const d = await r.json(); if (d.configured || d.hasToken) item = { disconnected:false, status:'connected', secretMeta:{eventsApiToken:{configured:true,last4:d.last4||''}} }; } } catch {}
+        try { const r = await fetch(buildBackendApiUrl('/api/tiktok/status'), { cache: 'no-store' }); if (r.ok) { const d = await r.json(); if (d.configured || d.hasToken) item = { disconnected:false, status:'connected', secretMeta:{eventsApiToken:{configured:true,last4:d.last4||''}} }; } } catch {}
         if (!item) {
           try { const res = await fetchIntegrationsSummary(); item = res.integrations?.find((i) => i.id === 'tiktok_ads'); } catch {}
         }
@@ -640,7 +641,7 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
     }
     setIsLoadingLogs(true);
     try {
-      const res = await fetch('/api/tiktok/logs');
+      const res = await fetch(buildBackendApiUrl('/api/tiktok/logs'));
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.toLowerCase().includes('application/json')) {
         const data = await res.json();
@@ -2542,7 +2543,7 @@ export const AdminTikTokAds: React.FC<AdminTikTokAdsProps> = ({
                         onClick={async () => {
                           clearEventLogs();
                           try {
-                            await fetch('/api/tiktok/logs', { method: 'DELETE' });
+                            await fetch(buildBackendApiUrl('/api/tiktok/logs'), { method: 'DELETE' });
                             setServerLogs([]);
                           } catch {}
                           showNotice(
