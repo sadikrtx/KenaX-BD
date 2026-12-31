@@ -87,7 +87,7 @@ import {
   upsertKnowledgeItem,
   writeActiveEngine,
 } from './chatbot-stores.js';
-import { sendMessengerText } from './messenger-routes.js';
+import { sendCommentReply, sendMessengerText } from './messenger-routes.js';
 
 export { getChatConversationsKvKey, normalizeAiProvider, resolveEnvBucket };
 
@@ -2514,6 +2514,12 @@ export async function handleAiAndChatRoutes({
           msg.channel = 'messenger'; msg.messengerDelivered = Boolean(messengerSend.ok);
           await saveConversationsStore(env, bucket, store, fetchImpl);
         }
+        if (conv.channel === 'comment' && conv.commentId && msg.text) {
+          const commentSend = await sendCommentReply(env, bucket + ':', conv.commentId, msg.text, fetchImpl);
+          msg.channel = 'comment'; msg.commentDelivered = Boolean(commentSend.ok);
+          if (commentSend.messageId) msg.commentReplyId = commentSend.messageId;
+          await saveConversationsStore(env, bucket, store, fetchImpl);
+        }
 
         const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
         let xadikSync = { skipped: true, reason: routeInfo.reason };
@@ -3456,7 +3462,7 @@ export async function handleAiAndChatRoutes({
     let settings = body.botSettings || body.settings || {};
     // Messenger (unified inbox): no frontend payload — enrich server-side
     // with live catalog + shop facts, same grounding as the website widget.
-    if (body.channel === 'messenger' && (!Array.isArray(body.productsList) || !body.shopMemory)) {
+    if ((body.channel === 'messenger' || body.channel === 'comment') && (!Array.isArray(body.productsList) || !body.shopMemory)) {
       const grounding = await loadMessengerGrounding(env, bucket, fetchImpl);
       if (!Array.isArray(body.productsList)) body.productsList = grounding.productsList;
       if (!body.shopMemory) body.shopMemory = grounding.shopMemory;

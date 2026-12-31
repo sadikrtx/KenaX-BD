@@ -7,6 +7,8 @@
  * /production/api/messenger/webhook (production, only when configured there).
  * Incoming messages land in the same chatbot_conversations inbox with
  * channel:'messenger'. Staff replies go back through the Graph Send API.
+ * Same webhook also receives Page feed comments (field:'feed') -> inbox
+ * channel:'comment' label 'কমেন্ট', AI/staff reply via Graph comment reply.
  */
 import { appendChatExchange, loadConversationsStore, saveConversationsStore } from './chatbot-stores.js';
 
@@ -63,6 +65,40 @@ export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = f
   } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
 }
 
+export async function sendCommentReply(env, kvPrefix, commentId, text, fetchImpl = fetch) {
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken || !commentId || !text) return { ok: false, error: 'messenger_not_configured' };
+  try {
+    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(commentId)}/comments`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.pageAccessToken}` },
+      body: JSON.stringify({ message: String(text).slice(0, 2000) }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)) };
+    return { ok: true, messageId: String(data?.id || '') };
+  } catch { return { ok: false, error: 'graph_unreachable' }; }
+}
+
+async function fetchMessengerProfile(cfg, psid, fetchImpl) {
+  try {
+    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(psid)}?fields=name,first_name,last_name,profile_pic`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data) return null;
+    const name = String(data.name || [data.first_name, data.last_name].filter(Boolean).join(' ') || '').trim();
+    return name ? { name, profilePic: String(data.profile_pic || '') } : null;
+  } catch { return null; }
+}
+
+async function fetchPostContext(cfg, postId, fetchImpl) {
+  if (!postId) return {};
+  try {
+    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(postId)}?fields=message,permalink_url`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data) return {};
+    return { postMessage: String(data.message || '').slice(0, 300), postUrl: String(data.permalink_url || '') };
+  } catch { return {}; }
+}
+
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
@@ -101,6 +137,17 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
         }
         const convId = `messenger-${psid}`;
+        let customerName = 'Messenger ক্রেতা';
+        let customerProfilePic = '';
+        try {
+          const existingConv = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
+          if (existingConv?.customerName && existingConv.customerName !== 'Messenger ক্রেতা') customerName = existingConv.customerName;
+          customerProfilePic = String(existingConv?.customerProfilePic || '');
+        } catch {}
+        if (customerName === 'Messenger ক্রেতা') {
+          const profile = await fetchMessengerProfile(cfg, psid, fetchImpl);
+          if (profile?.name) { customerName = profile.name; customerProfilePic = profile.profilePic || customerProfilePic; }
+        }
         const tsIso = ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined;
         // Human handoff / takeover / blocked => AI stays silent, staff only.
         let aiAllowed = typeof generateAiReply === 'function';
@@ -114,7 +161,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         if (aiAllowed) {
           try {
             aiResult = await generateAiReply({
-              conversationId: convId, message: text, customerName: 'Messenger ক্রেতা',
+              conversationId: convId, message: text, customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
               channel: 'messenger', isTest: targetEnv === 'test',
             });
@@ -126,7 +173,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         if (!aiResult?.appended) {
           await appendChatExchange(env, targetEnv, {
             conversationId: convId,
-            customerName: 'Messenger ক্রেতা',
+            customerName,
             customerText: text,
             customerExternalMessageId: mid || undefined,
             timestamp: tsIso,
@@ -143,7 +190,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           const store = await loadConversationsStore(env, targetEnv, fetchImpl);
           const c = store.items.find((x) => x.id === convId);
           if (c) {
-            c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId;
+            c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) c.customerProfilePic = customerProfilePic;
             for (const m of c.messages || []) {
               if (mid && m.externalMessageId === mid) m.channel = 'messenger';
             }
@@ -154,6 +201,83 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 botMsg.messengerDelivered = Boolean(sendResult?.ok);
                 if (sendResult?.messageId) botMsg.messengerMessageId = sendResult.messageId;
                 if (sendResult && !sendResult.ok) botMsg.messengerError = String(sendResult.error || '').slice(0, 200);
+              }
+            }
+            await saveConversationsStore(env, targetEnv, store, fetchImpl);
+          }
+        } catch {}
+        stored++;
+      }
+    }
+    // ---- Page feed comments (same webhook, field:'feed') ----
+    for (const entry of Array.isArray(body.entry) ? body.entry : []) {
+      if (cfg.pageId && String(entry.id || '') && String(entry.id) !== cfg.pageId) continue;
+      for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
+        if (change.field !== 'feed') continue;
+        const v = change.value || {};
+        if (v.item !== 'comment' || (v.verb && v.verb !== 'add')) continue;
+        const commentId = String(v.comment_id || '');
+        const text = String(v.message || '').trim();
+        const fromId = String(v.from?.id || '');
+        const customerName = String(v.from?.name || '').trim() || 'Facebook ক্রেতা';
+        // Ignore Page's own comments (incl. our AI/staff replies echoing back).
+        if (!commentId || !text || (cfg.pageId && fromId === cfg.pageId)) continue;
+        const dedupeKey = `${kvPrefix}comment_id:${commentId}`;
+        if (env.INTEGRATIONS_KV) {
+          const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
+          if (seen) continue;
+          await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
+        }
+        const postId = String(v.post_id || '');
+        const convId = `comment-${commentId}`;
+        const tsIso = v.created_time ? new Date(Number(v.created_time) * 1000).toISOString() : undefined;
+        const postCtx = await fetchPostContext(cfg, postId, fetchImpl);
+        let aiAllowed = typeof generateAiReply === 'function';
+        if (aiAllowed) {
+          try {
+            const existing = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
+            if (existing && (existing.humanTakeover || existing.humanRequested || existing.aiEnabled === false || existing.customerBlocked || existing.outcome === 'agent_handoff')) aiAllowed = false;
+          } catch {}
+        }
+        let aiResult = null;
+        if (aiAllowed) {
+          try {
+            aiResult = await generateAiReply({
+              conversationId: convId, message: text, customerName,
+              customerExternalMessageId: commentId, timestamp: tsIso,
+              channel: 'comment', isTest: targetEnv === 'test',
+            });
+          } catch { aiResult = null; }
+        }
+        const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
+        if (!aiResult?.appended) {
+          await appendChatExchange(env, targetEnv, {
+            conversationId: convId, customerName, customerText: text,
+            customerExternalMessageId: commentId, timestamp: tsIso,
+            isTest: targetEnv === 'test',
+          }, request, fetchImpl);
+        }
+        let sendResult = null;
+        if (replyText) {
+          sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl);
+          if (sendResult.ok) aiReplied++;
+        }
+        try {
+          const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+          const c = store.items.find((x) => x.id === convId);
+          if (c) {
+            c.channel = 'comment'; c.channelLabel = 'কমেন্ট'; c.commentId = commentId;
+            c.postId = postId; c.pageId = cfg.pageId; c.customerName = customerName;
+            if (postCtx.postMessage) c.postMessage = postCtx.postMessage;
+            if (postCtx.postUrl) c.postUrl = postCtx.postUrl;
+            for (const m of c.messages || []) if (m.externalMessageId === commentId) m.channel = 'comment';
+            if (replyText) {
+              const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
+              if (botMsg) {
+                botMsg.channel = 'comment';
+                botMsg.commentDelivered = Boolean(sendResult?.ok);
+                if (sendResult?.messageId) botMsg.commentReplyId = sendResult.messageId;
+                if (sendResult && !sendResult.ok) botMsg.commentError = String(sendResult.error || '').slice(0, 200);
               }
             }
             await saveConversationsStore(env, targetEnv, store, fetchImpl);
