@@ -17,6 +17,9 @@ import {
   Check,
   Bot,
   Bell,
+  ChevronDown,
+  XCircle,
+  MinusCircle,
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
@@ -60,6 +63,10 @@ import {
   writeAiKeyStatusSnapshot,
   writeXadikHandshakeSnapshot,
 } from '../../lib/aiStatusSnapshot.ts';
+import {
+  resolveWhatsAppConnectionState,
+  type WhatsAppConfigStatusPayload,
+} from '../../lib/whatsappAutomationHelpers.ts';
 import { IntegrationSetupModal } from './integrations/IntegrationSetupModal.tsx';
 import { CustomCourierModal } from './integrations/CustomCourierModal.tsx';
 import { CustomIntegrationWizardModal } from './integrations/CustomIntegrationWizardModal.tsx';
@@ -274,6 +281,22 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const [testOutcome, setTestOutcome] = useState<IntegrationTestOutcome | null>(null);
   const [copiedWorkerUrl, setCopiedWorkerUrl] = useState<boolean>(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [waWebhookOpen, setWaWebhookOpen] = useState<boolean>(false);
+  const [waWebhooks, setWaWebhooks] = useState<
+    Array<{
+      id: string;
+      receivedAt: string;
+      type: string;
+      senderPhone?: string;
+      summary: string;
+      result?: 'success' | 'failed' | 'ignored';
+      rawPayload?: any;
+    }>
+  >([]);
+  const [waConfigStatus, setWaConfigStatus] = useState<WhatsAppConfigStatusPayload | null>(null);
+  const [waWebhookLoading, setWaWebhookLoading] = useState<boolean>(false);
+  const [waWebhookLoaded, setWaWebhookLoaded] = useState<boolean>(false);
+  const [waExpandedLogId, setWaExpandedLogId] = useState<string | null>(null);
 
   // Modals
   const [setupTargetId, setSetupTargetId] = useState<string | null>(null);
@@ -308,7 +331,28 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const lastXadikRemotePollRef = useRef<number>(0);
 
+  const loadWaWebhooksAndStatus = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setWaWebhookLoading(true);
+    try {
+      const res = await fetch('/api/whatsapp/messages', { cache: 'no-store' });
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && ct.includes('application/json')) {
+        const data = await res.json().catch(() => null);
+        if (data) {
+          setWaWebhooks(Array.isArray(data.webhooks) ? data.webhooks : []);
+          setWaConfigStatus(data.configStatus || null);
+        }
+      }
+    } catch {
+      // Keep existing state safely
+    } finally {
+      setWaWebhookLoaded(true);
+      if (showSpinner) setWaWebhookLoading(false);
+    }
+  }, []);
+
   const loadHub = useCallback(async () => {
+    void loadWaWebhooksAndStatus(false);
     try {
       setLoadError(null);
       const [data, metaStatusRes, xadikPub, aiKeys] = await Promise.all([
@@ -456,7 +500,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
       setLoading(false);
       setHubLoaded(true);
     }
-  }, [t]);
+  }, [t, loadWaWebhooksAndStatus]);
 
   useEffect(() => {
     loadHub();
@@ -1308,6 +1352,159 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
             </button>
           </div>
         </div>
+
+        {item.id === 'whatsapp' && (() => {
+          const fallbackCfg: WhatsAppConfigStatusPayload = {
+            isConfigured: Boolean(isConnected || isPartial),
+            isDisconnected,
+            hasAccessToken: Boolean(item.secretMeta?.accessToken?.configured),
+            hasPhoneNumberId: Boolean(item.publicConfig?.phoneNumberId),
+            lastTestOk: item.lastTestOk ?? null,
+            lastTestedAt: item.lastTestedAt ?? null,
+            lastActivityAt: item.lastActivityAt ?? null,
+          };
+          const waState = resolveWhatsAppConnectionState(waConfigStatus || fallbackCfg);
+          const showUnverifiedNotice =
+            (isConnected || isPartial) &&
+            (waWebhookLoaded || hubLoaded) &&
+            !waState.isVerified;
+
+          return (
+            <div className="space-y-2">
+              {showUnverifiedNotice && (
+                <div
+                  data-testid="whatsapp-card-unverified-notice"
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                  <span>{t('টোকেন যাচাই হয়নি', 'Token not verified')}</span>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="whatsapp-webhook-logs-toggle"
+                    aria-expanded={waWebhookOpen}
+                    onClick={() => {
+                      const nextOpen = !waWebhookOpen;
+                      setWaWebhookOpen(nextOpen);
+                      if (nextOpen) {
+                        void loadWaWebhooksAndStatus(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-[#0F766E] dark:hover:text-teal-300 cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${waWebhookOpen ? 'rotate-180' : ''}`}
+                    />
+                    <span>{t('Webhook লগ', 'Webhook Logs')}</span>
+                    {waWebhooks.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                        {waWebhooks.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {waWebhookOpen && (
+                    <button
+                      type="button"
+                      data-testid="whatsapp-webhook-logs-refresh"
+                      onClick={() => void loadWaWebhooksAndStatus(true)}
+                      disabled={waWebhookLoading}
+                      aria-label={t('রিফ্রেশ করুন', 'Refresh webhook logs')}
+                      className="p-1 rounded-md text-slate-500 hover:text-[#0F766E] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${waWebhookLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                </div>
+
+                {waWebhookOpen && (
+                  <div
+                    data-testid="whatsapp-webhook-logs-list"
+                    className="rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/60 p-2 max-h-48 overflow-y-auto space-y-1.5"
+                  >
+                    {waWebhookLoading && waWebhooks.length === 0 ? (
+                      <p className="text-[11px] font-medium text-slate-500 py-2 text-center">
+                        {t('লোড হচ্ছে...', 'Loading...')}
+                      </p>
+                    ) : waWebhooks.length === 0 ? (
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 py-2 text-center">
+                        {t('এখনো কোনো Webhook লগ নেই', 'No webhook logs yet')}
+                      </p>
+                    ) : (
+                      waWebhooks.slice(0, 20).map((log) => {
+                        const isExp = waExpandedLogId === log.id;
+                        const statusText =
+                          log.result === 'failed'
+                            ? t('ব্যর্থ', 'Failed')
+                            : log.result === 'ignored'
+                            ? t('উপেক্ষিত', 'Ignored')
+                            : t('সফল', 'Success');
+                        const statusCls =
+                          log.result === 'failed'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : log.result === 'ignored'
+                            ? 'bg-slate-100 text-slate-600 border-slate-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                        return (
+                          <div
+                            key={log.id}
+                            className="rounded-md bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-2.5 py-2 text-[11px] space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${statusCls}`}
+                              >
+                                {log.result === 'failed' ? (
+                                  <XCircle className="w-2.5 h-2.5" />
+                                ) : log.result === 'ignored' ? (
+                                  <MinusCircle className="w-2.5 h-2.5" />
+                                ) : (
+                                  <CheckCircle2 className="w-2.5 h-2.5" />
+                                )}
+                                {statusText}
+                              </span>
+                              <span className="text-[10px] text-slate-400 tabular-nums truncate">
+                                {formatConsistentDateTime(log.receivedAt, isBn) || '—'}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                {log.summary || log.type || 'webhook'}
+                              </p>
+                              {log.rawPayload && (
+                                <button
+                                  type="button"
+                                  onClick={() => setWaExpandedLogId(isExp ? null : log.id)}
+                                  className="text-[10px] font-bold text-[#0F766E] dark:text-teal-300 shrink-0 cursor-pointer"
+                                >
+                                  {isExp ? t('লুকান', 'Hide') : t('বিস্তারিত', 'Raw')}
+                                </button>
+                              )}
+                            </div>
+                            {log.senderPhone && (
+                              <p className="text-[10px] font-mono text-slate-500 truncate">
+                                {log.senderPhone}
+                              </p>
+                            )}
+                            {isExp && log.rawPayload && (
+                              <pre className="mt-1 p-1.5 rounded bg-slate-900 text-slate-100 text-[10px] font-mono overflow-x-auto max-h-28">
+                                {JSON.stringify(log.rawPayload, null, 2)}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   };

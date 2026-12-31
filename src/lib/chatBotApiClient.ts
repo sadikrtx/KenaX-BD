@@ -28,6 +28,7 @@ import {
   setUnifiedHumanTakeover,
   type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
+import { applyPersistentReadState } from './chatReadState';
 import {
   maxIsoTimestamp,
   persistMaxLastConfirmedAt,
@@ -721,9 +722,11 @@ export async function takeoverConversation(
 }
 
 export async function markConversationRead(
-  conversationId: string
+  conversationId: string,
+  convHint?: Partial<ChatBotConversation> | null,
+  staffName?: string
 ): Promise<ChatBotConversation | null> {
-  const localUpdated = markUnifiedConversationRead(conversationId);
+  const localUpdated = markUnifiedConversationRead(conversationId, convHint, staffName);
   try {
     const headers = await buildStaffAuthHeaders();
     const res = await backendFetch(
@@ -733,7 +736,9 @@ export async function markConversationRead(
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => ({}));
       calibrateFromResponse(res, data);
-      if (data?.conversation) return data.conversation;
+      if (data?.conversation) {
+        return applyPersistentReadState(data.conversation, localUpdated || convHint);
+      }
     }
   } catch {}
   return localUpdated;

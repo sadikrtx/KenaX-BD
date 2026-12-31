@@ -60,7 +60,6 @@ export interface IntegrationCatalogueItem {
   /** Optional sidebar tab id gated while connected */
   gatedSidebarTab?:
     | 'chat-bot'
-    | 'whatsapp-automation'
     | 'telegram-bot'
     | 'sms-gateway'
     | 'gmail-alerts';
@@ -1282,7 +1281,7 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
     ],
     autoVerifyTokenField: 'verifyToken',
     permissionsSectionKey: 'WhatsAppAutomation',
-    gatedSidebarTab: 'whatsapp-automation',
+    gatedSidebarTab: 'chat-bot',
     testMethodBn: 'Meta Graph API দিয়ে Phone Number ID যাচাই (কাস্টমারকে কোনো মেসেজ যায় না)',
     fields: [
       { key: 'phoneNumberId', labelBn: 'Phone Number ID', type: 'text', required: true, placeholder: 'যেমন: 1282711991587859' },

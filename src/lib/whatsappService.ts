@@ -4,6 +4,7 @@ import { IS_PRODUCTION_ENV } from './appEnv.ts';
 import { db, auth, isQuotaExceededError, markQuotaExceeded, isQuotaExceededFlag } from './firebase.ts';
 import { getStaffAuthBearerToken } from './passwordHash.ts';
 import { doc, getDoc, setDoc, onSnapshot, collection, query, orderBy, limit } from 'firebase/firestore';
+import { markWhatsAppPhoneSeenPersistently } from './chatReadState.ts';
 
 export const DEFAULT_WHATSAPP_TEMPLATES: Record<WhatsAppEventType, WhatsAppTemplate> = {
   user_registered: {
@@ -1421,6 +1422,22 @@ export async function markConversationAsRead(phone: string, staffMember?: string
     }
   });
 
+  let latestIncoming: WhatsAppMessageRecord | undefined;
+  inMemoryWhatsAppMessages.forEach((m) => {
+    if (
+      m.direction === 'incoming' &&
+      (isPhoneMatch(m.from, phone) || isPhoneMatch(m.to, phone))
+    ) {
+      if (
+        !latestIncoming ||
+        (Date.parse(m.timestamp || '') || 0) >= (Date.parse(latestIncoming.timestamp || '') || 0)
+      ) {
+        latestIncoming = m;
+      }
+    }
+  });
+  markWhatsAppPhoneSeenPersistently(phone, latestIncoming, staffMember);
+
   if (changed) {
     broadcastWhatsAppMessages();
   }
@@ -1471,6 +1488,20 @@ export async function markAllConversationsAsRead(staffMember?: string): Promise<
       targetMessageIds.push(id);
       changed = true;
     }
+  });
+
+  const latestByPhone = new Map<string, WhatsAppMessageRecord>();
+  inMemoryWhatsAppMessages.forEach((m) => {
+    if (m.direction !== 'incoming') return;
+    const p = normalizePhoneNumber(m.from || m.to || '');
+    if (!p) return;
+    const cur = latestByPhone.get(p);
+    if (!cur || (Date.parse(m.timestamp || '') || 0) >= (Date.parse(cur.timestamp || '') || 0)) {
+      latestByPhone.set(p, m);
+    }
+  });
+  latestByPhone.forEach((msg, phone) => {
+    markWhatsAppPhoneSeenPersistently(phone, msg, staffMember);
   });
 
   if (changed) {

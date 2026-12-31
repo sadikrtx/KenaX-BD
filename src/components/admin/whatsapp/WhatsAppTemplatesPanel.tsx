@@ -7,7 +7,6 @@ import {
   Smartphone,
   AlertCircle,
   CheckCircle2,
-  Info,
 } from 'lucide-react';
 import type {
   OrderStatusMappingKey,
@@ -244,17 +243,19 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
   const isActiveApproved = isTemplateApprovedForMeta(activeTemplate);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* SECTION 1: 9-STATUS -> TEMPLATE MAPPING TABLE */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <h2 className="text-sm font-bold text-slate-900">অর্ডার স্ট্যাটাস অনুযায়ী টেমপ্লেট</h2>
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200/90 dark:border-slate-800 p-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-[13.5px] font-bold text-slate-900 dark:text-white">
+            অর্ডার স্ট্যাটাস অনুযায়ী টেমপ্লেট
+          </h3>
           {canEdit && (
             <button
               type="button"
               onClick={() => onSaveSettings()}
               disabled={saving}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D9488] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer self-start sm:self-auto"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0D9488] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
             >
               {saveSuccess ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
               {saving ? 'সংরক্ষণ হচ্ছে...' : saveSuccess ? 'সংরক্ষিত' : 'ম্যাপিং সংরক্ষণ'}
@@ -262,23 +263,14 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
           )}
         </div>
 
-        {connectionState.isMetaCloudActive && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-[#FFF9EC] border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
-            <Info className="w-4 h-4 text-[#F2A007] shrink-0 mt-0.5" />
-            <span>
-              Meta Cloud API চালু আছে — ২৪ ঘণ্টার বাইরে অটো মেসেজ পাঠাতে শুধু <strong>Meta অনুমোদিত</strong> টেমপ্লেট নির্বাচন করা যাবে; <strong>খসড়া</strong> টেমপ্লেট অটো ম্যাপিংয়ে বন্ধ রাখা হয়েছে।
-            </span>
-          </div>
-        )}
-
         {mappingError && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2">
+          <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{mappingError}</span>
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {ORDER_STATUS_MAPPING_ROWS.map((row) => {
             const currentVal = statusMap[row.key] || 'none';
             const mappedTpl = currentVal !== 'none' ? allTemplates.find((t) => t.id === currentVal) : null;
@@ -288,20 +280,20 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
             return (
               <div
                 key={row.key}
-                className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-1.5"
+                className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 space-y-1.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold text-slate-800">{row.labelBn}</label>
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-100">{row.labelBn}</label>
                   <span
                     className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
                       currentVal === 'none'
-                        ? 'bg-slate-200/80 text-slate-600'
+                        ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                         : mappedUnapproved
                         ? 'bg-amber-100 text-amber-800'
-                        : 'bg-teal-50 text-[#0F766E]'
+                        : 'bg-teal-50 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300'
                     }`}
                   >
-                    {currentVal === 'none' ? 'পাঠাবে না' : mappedUnapproved ? 'খসড়া (ব্লকড)' : 'সক্রিয়'}
+                    {currentVal === 'none' ? 'পাঠাবে না' : mappedUnapproved ? 'খসড়া' : 'সক্রিয়'}
                   </span>
                 </div>
                 <select
@@ -310,7 +302,7 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                   onChange={(e) =>
                     handleStatusMapChange(row.key, e.target.value as WhatsAppEventType | 'none')
                   }
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-hidden focus:border-[#0F766E]"
+                  className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-hidden focus:border-[#0F766E]"
                 >
                   <option value="none">পাঠাবে না</option>
                   {allTemplates.map((tpl) => {
@@ -318,26 +310,21 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                     const blockedForMeta = connectionState.isMetaCloudActive && !approved;
                     return (
                       <option key={tpl.id} value={tpl.id} disabled={blockedForMeta}>
-                        {getTemplateTitleBn(tpl)} {approved ? '(Meta অনুমোদিত)' : '(খসড়া — বন্ধ)'}
+                        {getTemplateTitleBn(tpl)}
                       </option>
                     );
                   })}
                 </select>
-                {connectionState.isMetaCloudActive && allTemplates.some((tpl) => !isTemplateApprovedForMeta(tpl)) && (
-                  <p className="text-[11px] text-slate-500">
-                    খসড়া টেমপ্লেট Meta অনুমোদন ছাড়া সিলেক্ট করা যাবে না।
-                  </p>
-                )}
               </div>
             );
           })}
         </div>
 
-        {/* Preserved non-order legacy triggers (transparently shown, never silently guessed) */}
-        <div className="pt-3 border-t border-slate-100 space-y-2">
-          <p className="text-xs font-bold text-slate-700">অন্যান্য অটো অ্যালার্ট (অর্ডার স্ট্যাটাসের বাইরে)</p>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-            <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 cursor-pointer">
+        {/* Preserved non-order legacy triggers */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <p className="text-xs font-bold text-slate-700 dark:text-slate-300">অন্যান্য অটো অ্যালার্ট</p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={settings.autoSendToPinnedAdmin !== false}
@@ -349,7 +336,7 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
               />
               <span>পিন করা অ্যাডমিন অ্যালার্ট</span>
             </label>
-            <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 cursor-pointer">
+            <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={settings.autoSendOnRegistration !== false}
@@ -361,7 +348,7 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
               />
               <span>নতুন রেজিস্ট্রেশন স্বাগতম</span>
             </label>
-            <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 cursor-pointer">
+            <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={settings.autoSendOnPaymentUpdate !== false}
@@ -371,20 +358,22 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                 }
                 className="w-4 h-4 rounded border-slate-300 text-[#0F766E]"
               />
-              <span>স্টাফ পেমেন্ট নম্বর নিরাপত্তা অ্যালার্ট</span>
+              <span>পেমেন্ট নম্বর অ্যালার্ট</span>
             </label>
           </div>
         </div>
       </div>
 
-      {/* SECTION 2: CLEAN 3-PART TEMPLATE STUDIO (List + Chip Editor + Phone Preview) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* SECTION 2: CLEAN TEMPLATE STUDIO (List + Chip Editor + Phone Preview) */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
         {/* 1. Template List (all 15 stored templates) */}
-        <div className="lg:col-span-3 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100">
-            <h3 className="text-xs font-bold text-slate-900">টেমপ্লেট তালিকা ({allTemplates.length})</h3>
+        <div className="md:col-span-5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200/90 dark:border-slate-800 overflow-hidden">
+          <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800">
+            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+              টেমপ্লেট তালিকা ({allTemplates.length})
+            </h3>
           </div>
-          <div className="max-h-[420px] lg:max-h-[560px] overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-[360px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
             {allTemplates.map((tpl) => {
               const selected = tpl.id === activeTemplate.id;
               const approved = isTemplateApprovedForMeta(tpl);
@@ -393,11 +382,13 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
                   key={tpl.id}
                   type="button"
                   onClick={() => setSelectedId(tpl.id)}
-                  className={`w-full text-left px-3.5 py-3 space-y-1.5 transition-colors cursor-pointer ${
-                    selected ? 'bg-[#FFF9EC] border-l-4 border-l-[#0F766E]' : 'hover:bg-slate-50'
+                  className={`w-full text-left px-3 py-2.5 space-y-1 transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[#FFF9EC] dark:bg-teal-950/30 border-l-4 border-l-[#0F766E]'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                   }`}
                 >
-                  <p className="text-xs font-bold text-slate-900 leading-snug">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
                     {getTemplateTitleBn(tpl)}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -426,10 +417,12 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
           </div>
         </div>
 
-        {/* 2. Chip-Based Message Editor (ZERO raw {{ }} syntax anywhere!) */}
-        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <h3 className="text-sm font-bold text-slate-900">{getTemplateTitleBn(activeTemplate)}</h3>
+        {/* 2. Chip-Based Message Editor */}
+        <div className="md:col-span-7 bg-white dark:bg-slate-900 rounded-xl border border-slate-200/90 dark:border-slate-800 p-4 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              {getTemplateTitleBn(activeTemplate)}
+            </h3>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -554,8 +547,8 @@ export const WhatsAppTemplatesPanel: React.FC<WhatsAppTemplatesPanelProps> = ({
           )}
         </div>
 
-        {/* 3. Live Phone-Style Preview (Clearly Labelled "নমুনা" + Delivery Charge Reconciliation) */}
-        <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-3">
+        {/* 3. Live Phone-Style Preview */}
+        <div className="md:col-span-12 bg-white dark:bg-slate-900 rounded-xl border border-slate-200/90 dark:border-slate-800 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
               <Smartphone className="w-4 h-4 text-[#0F766E]" />

@@ -245,7 +245,6 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
       case 'courier-khata': return isBn ? 'কুরিয়ার খাতা' : 'Courier Khata';
       case 'courier-fraud': return isBn ? 'কুরিয়ার ফ্রড চেকার' : 'Courier Fraud Checker';
       case 'chat-bot': return isBn ? 'চ্যাট বট' : 'Chat Bot';
-      case 'whatsapp-automation': return isBn ? 'WhatsApp অটোমেশন' : 'WhatsApp Automation';
       case 'telegram-bot': return isBn ? 'Telegram বট' : 'Telegram Bot';
       case 'sms-gateway': return isBn ? 'এসএমএস ও অ্যালার্ট' : 'SMS Gateway & Alerts';
       case 'gmail-alerts': return isBn ? 'Gmail অ্যালার্ট' : 'Gmail Alerts & Templates';

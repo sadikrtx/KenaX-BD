@@ -420,15 +420,6 @@ export const ADMIN_NAV_SECTION_DEFS: CanonicalSectionDef[] = [
     icon: Zap,
     items: [
       {
-        id: 'whatsapp-automation',
-        labelBn: 'WhatsApp অটোমেশন',
-        labelEn: 'WhatsApp Automation',
-        searchKeywords: 'হোয়াটসঅ্যাপ অটোমেশন whatsapp automation inbox',
-        icon: MessageCircle,
-        requiredPermission: 'whatsapp.inbox',
-        gatedKey: 'whatsapp',
-      },
-      {
         id: 'telegram-bot',
         labelBn: 'Telegram বট',
         labelEn: 'Telegram Bot',

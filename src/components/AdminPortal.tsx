@@ -10,11 +10,16 @@ import { AdminMobileBottomNav } from './admin/AdminMobileBottomNav';
 import { AdminSectionSkeleton } from './admin/AdminSectionSkeleton';
 import { adminDataCache } from '../lib/adminCache';
 import { getCollectionTotalCount } from '../lib/firestorePagination';
-import { getEnvCollectionName } from '../utils/envHelper';
+import { getEnvCollectionName, isPreviewEnvironment } from '../utils/envHelper';
 import {
   CHATBOT_UNIFIED_UPDATED_EVENT,
   loadUnifiedBotConversations,
+  subscribeChatBotUnifiedSync,
 } from '../lib/chatBotUnifiedSync';
+import {
+  applyPersistentReadState,
+  subscribeSharedChatReadState,
+} from '../lib/chatReadState';
 import {
   clearAdminSessionHistoryTrail,
   ensureInitialHistoryId,
@@ -123,7 +128,6 @@ import {
 } from '../utils/settingsRelocation';
 const AdminIntegrationSettings = lazyWithRetry(() => import('./admin/AdminIntegrationSettings').then(m => ({ default: m.AdminIntegrationSettings })));
 const AdminSMSGateway = lazyWithRetry(() => import('./admin/AdminSMSGateway').then(m => ({ default: m.AdminSMSGateway })));
-const AdminWhatsAppAutomation = lazyWithRetry(() => import('./admin/AdminWhatsAppAutomation').then(m => ({ default: m.AdminWhatsAppAutomation })));
 const AdminTelegramBot = lazyWithRetry(() => import('./admin/AdminTelegramBot').then(m => ({ default: m.AdminTelegramBot })));
 const AdminChatBot = lazyWithRetry(() => import('./admin/AdminChatBot').then(m => ({ default: m.AdminChatBot })));
 const AdminDropshipping = lazyWithRetry(() => import('./admin/AdminDropshipping').then(m => ({ default: m.AdminDropshipping })));
@@ -249,8 +253,16 @@ import {
   hasDeliveryPermission,
   isAdminRoutePath,
   parseAdminTabFromLocation,
+  parseChatBotChannelFromLocation,
   resolveAdminTabAlias,
 } from '../utils/adminRoutingGuard';
+import {
+  groupMessagesIntoConversations,
+  subscribeToWhatsAppCustomNames,
+  subscribeToWhatsAppMessages,
+  subscribeToWhatsAppPinnedChats,
+} from '../lib/whatsappService';
+import { countUnreadUnifiedPlusWhatsApp } from '../lib/whatsappInboxBridge';
 import { recordAdminTabVisit } from '../utils/adminGlobalSearch';
 import { resolveAdminTabDataNeeds } from '../utils/adminListenerPermissions';
 
@@ -478,6 +490,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     if (isMergedPaymentsAdvanceTab(normalizedInitial)) return MERGED_PAYMENTS_ADVANCE_TAB_ID;
     return normalizedInitial && VALID_ADMIN_TABS.has(normalizedInitial) ? normalizedInitial : 'overview';
   });
+  const [chatBotInitialChannel, setChatBotInitialChannel] = useState<string | null>(() => {
+    try {
+      const fromUrl = parseChatBotChannelFromLocation(window.location.pathname, window.location.search);
+      if (fromUrl) return fromUrl;
+      const rawSaved = String(localStorage.getItem('kenax_admin_active_tab') || '').trim().toLowerCase();
+      if (rawSaved === 'whatsapp' || rawSaved === 'whatsapp-bot' || rawSaved === 'whatsapp-automation') {
+        return 'whatsapp';
+      }
+    } catch {}
+    return null;
+  });
   const [ordersInitialSearch, setOrdersInitialSearch] = useState<string>('');
   const [fraudInitialReport, setFraudInitialReport] = useState<CourierFraudReport | null>(null);
   const [pendingOpenOrderId, setPendingOpenOrderId] = useState<string | null>(() => {
@@ -667,29 +690,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       extraParams?: Record<string, string | null | undefined>;
     }
   ) => {
-    const targetSecuritySection = isMergedOrderSecurityTab(requestedTab)
-      ? resolveOrderSecurityTargetSection(requestedTab, options?.extraParams?.section)
+    const aliasedTab = resolveAdminTabAlias(requestedTab);
+    const isLegacyWaTab =
+      requestedTab === ('whatsapp-automation' as any) ||
+      requestedTab === ('whatsapp' as any) ||
+      requestedTab === ('whatsapp-bot' as any);
+    const effectiveRequestedTab = (aliasedTab || requestedTab) as AdminTab;
+    const targetSecuritySection = isMergedOrderSecurityTab(effectiveRequestedTab)
+      ? resolveOrderSecurityTargetSection(effectiveRequestedTab, options?.extraParams?.section)
       : null;
-    const targetSettingsSubTab = isRelocatedSettingsTab(requestedTab)
-      ? resolveSettingsSubTabFromRoute(requestedTab, options?.extraParams?.subtab)
+    const targetSettingsSubTab = isRelocatedSettingsTab(effectiveRequestedTab)
+      ? resolveSettingsSubTabFromRoute(effectiveRequestedTab, options?.extraParams?.subtab)
       : null;
-    const targetOffersCouponsSubTab = isMergedOffersCouponsTab(requestedTab)
-      ? resolveOffersCouponsSubTabFromRoute(requestedTab, options?.extraParams?.subtab)
+    const targetOffersCouponsSubTab = isMergedOffersCouponsTab(effectiveRequestedTab)
+      ? resolveOffersCouponsSubTabFromRoute(effectiveRequestedTab, options?.extraParams?.subtab)
       : null;
-    const targetPaymentsAdvanceSubTab = isMergedPaymentsAdvanceTab(requestedTab)
-      ? resolvePaymentsAdvanceSubTabFromRoute(requestedTab, options?.extraParams?.subtab)
+    const targetPaymentsAdvanceSubTab = isMergedPaymentsAdvanceTab(effectiveRequestedTab)
+      ? resolvePaymentsAdvanceSubTabFromRoute(effectiveRequestedTab, options?.extraParams?.subtab)
       : null;
-    const nextTab: AdminTab = isMergedOrderSecurityTab(requestedTab)
+    const nextTab: AdminTab = isMergedOrderSecurityTab(effectiveRequestedTab)
       ? MERGED_ORDER_SECURITY_TAB_ID
-      : isRelocatedSettingsTab(requestedTab)
+      : isRelocatedSettingsTab(effectiveRequestedTab)
         ? SETTINGS_MAIN_TAB_ID
-        : isLegacyCostsTab(requestedTab)
+        : isLegacyCostsTab(effectiveRequestedTab)
           ? ACCOUNTING_MAIN_TAB_ID
-          : isMergedOffersCouponsTab(requestedTab)
+          : isMergedOffersCouponsTab(effectiveRequestedTab)
             ? MERGED_OFFERS_COUPONS_TAB_ID
-            : isMergedPaymentsAdvanceTab(requestedTab)
+            : isMergedPaymentsAdvanceTab(effectiveRequestedTab)
               ? MERGED_PAYMENTS_ADVANCE_TAB_ID
-              : requestedTab;
+              : effectiveRequestedTab;
+    const requestedChatChannel = isLegacyWaTab
+      ? 'whatsapp'
+      : options?.extraParams?.channel ?? null;
 
     if (!options?.bypassDirtyCheck && currentTab === 'product-edit' && nextTab !== 'product-edit' && isProductEditorDirty) {
       setPendingTabNavigation(nextTab);
@@ -786,8 +818,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               ? (targetPaymentsAdvanceSubTab ?? options?.extraParams?.subtab ?? null)
               : null,
       ...clearedOrderListParams,
+      ...(requestedChatChannel ? { channel: requestedChatChannel } : {}),
       ...(options?.extraParams || {}),
     };
+    if (nextTab === 'chat-bot') {
+      setChatBotInitialChannel(requestedChatChannel);
+    }
 
     try {
       const nextUrl = buildAdminUrlWithDestination(window.location.href, {
@@ -847,6 +883,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           orderMode: (currentTab === 'orders' || currentTab === 'confirmed-orders') ? params.get('orderMode') : null,
           lpId: currentTab === 'landing-pages' ? params.get('lpId') : null,
           lpTab: currentTab === 'landing-pages' ? params.get('lpTab') : null,
+          channel: currentTab === 'chat-bot' ? (chatBotInitialChannel || params.get('channel')) : null,
           subtab:
             currentTab === SETTINGS_MAIN_TAB_ID
               ? (settingsSubTabOverride || params.get('subtab') || null)
@@ -940,6 +977,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setPendingOpenOrderId(
             nextTab === 'orders' || nextTab === 'confirmed-orders' ? params.get('orderId') : null
           );
+          if (nextTab === 'chat-bot') {
+            setChatBotInitialChannel(
+              parseChatBotChannelFromLocation(window.location.pathname, window.location.search)
+            );
+          }
           setCurrentTab((prev) => (prev === nextTab ? prev : nextTab));
         }
 
@@ -3774,7 +3816,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       roles: 'roles.view',
       'chat-bot': 'chatbot.ai',
       'telegram-bot': 'chatbot.telegram',
-      'whatsapp-automation': 'chatbot.whatsapp',
       'sms-gateway': 'chatbot.sms',
       'gmail-alerts': 'chatbot.email',
       'seo-settings': 'seo.manage',
@@ -3866,26 +3907,51 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const [chatUnreadCount, setChatUnreadCount] = useState<number>(() => {
     try {
-      return loadUnifiedBotConversations().filter((c) => !c.isTest && (c.unreadCount || 0) > 0).length;
+      return loadUnifiedBotConversations()
+        .map((c) => applyPersistentReadState(c))
+        .filter((c) => (isPreviewEnvironment() || !c.isTest) && (c.unreadCount || 0) > 0).length;
     } catch {
       return 0;
     }
   });
 
   useEffect(() => {
-    const syncUnread = () => {
+    let latestWaMessages: any[] = [];
+    let latestWaPinned: string[] = [];
+    let latestWaCustomNames: Record<string, string> = {};
+    const recomputeUnread = () => {
       try {
+        const waConvs = groupMessagesIntoConversations(
+          latestWaMessages,
+          latestWaCustomNames,
+          latestWaPinned
+        );
         setChatUnreadCount(
-          loadUnifiedBotConversations().filter((c) => !c.isTest && (c.unreadCount || 0) > 0).length
+          countUnreadUnifiedPlusWhatsApp(loadUnifiedBotConversations(), waConvs)
         );
       } catch {}
     };
-    syncUnread();
-    window.addEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncUnread);
-    window.addEventListener('storage', syncUnread);
+    recomputeUnread();
+    const unsubWaMsgs = subscribeToWhatsAppMessages((msgs) => {
+      latestWaMessages = msgs || [];
+      recomputeUnread();
+    });
+    const unsubWaPin = subscribeToWhatsAppPinnedChats((pinned) => {
+      latestWaPinned = pinned || [];
+      recomputeUnread();
+    });
+    const unsubWaNames = subscribeToWhatsAppCustomNames((names) => {
+      latestWaCustomNames = names || {};
+      recomputeUnread();
+    });
+    const unsubUnified = subscribeChatBotUnifiedSync(recomputeUnread);
+    const unsubReadState = subscribeSharedChatReadState(recomputeUnread);
     return () => {
-      window.removeEventListener(CHATBOT_UNIFIED_UPDATED_EVENT, syncUnread);
-      window.removeEventListener('storage', syncUnread);
+      unsubWaMsgs();
+      unsubWaPin();
+      unsubWaNames();
+      unsubUnified();
+      unsubReadState();
     };
   }, []);
 
@@ -5513,6 +5579,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               currentRole={activeRole}
               currentStaff={currentStaff}
               staffList={staffList}
+              initialChannel={chatBotInitialChannel}
               siteSettings={settings}
               onUpdateSettings={async (newSet) => {
                 await onUpdateSettings(newSet);
@@ -5594,17 +5661,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               orders={orders}
               products={products}
               staffMembers={staffList}
-              onRecordAudit={recordAuditLog}
-              onNavigateToIntegration={() => navigateAdminTab('integration-settings')}
-            />
-          )}
-
-          {currentTab === 'whatsapp-automation' && (
-            <AdminWhatsAppAutomation
-              currentRole={activeRole}
-              currentStaff={currentStaff}
-              orders={orders}
-              customers={customers}
               onRecordAudit={recordAuditLog}
               onNavigateToIntegration={() => navigateAdminTab('integration-settings')}
             />

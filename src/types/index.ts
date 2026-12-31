@@ -2113,6 +2113,8 @@ export interface SiteSettings {
   officialWhatsAppAgentNumber?: string;
   whatsappSuperAdminNumber?: string;
   chatBotRules?: ChatBotRule[];
+  chatBotQuickReplies?: ChatBotQuickReply[];
+  chatBotQuickRepliesInitialized?: boolean;
   homeTabs?: HomeTabCustomLabels;
   homeSliderSections?: HomeSliderSectionsSettings;
   homepageSections?: any[];
@@ -2699,6 +2701,15 @@ export interface ChatBotMessage {
   suggestedProducts?: ChatProductCardSnapshot[];
   productCards?: ChatProductCardSnapshot[];
   imageUrl?: string;
+  audioUrl?: string;
+  mediaUrl?: string;
+  mediaType?: string;
+  fileUrl?: string;
+  filename?: string;
+  audioTranscript?: string;
+  transcript?: string;
+  mediaCaption?: string;
+  messageType?: string;
   sourceBot?: string;
   sourceBotLabel?: string;
   answerSource?: string;
@@ -2817,6 +2828,7 @@ export interface ChatBotConversation {
   updatedAt: string;
   isRepeatIp?: boolean;
   isBlockedIp?: boolean;
+  isPinned?: boolean;
   unreadCount?: number;
   humanRequested?: boolean;
   humanRequestedAt?: string;
@@ -2839,6 +2851,19 @@ export interface ChatBotConversation {
   postTitle?: string;
   videoTitle?: string;
   isComment?: boolean;
+  lastSeenMessageId?: string;
+  lastSeenAt?: string;
+}
+
+export interface ChatBotQuickReply {
+  id: string;
+  title: string;
+  shortcut?: string;
+  message: string;
+  active: boolean;
+  order: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ChatBotCustomerMemory {

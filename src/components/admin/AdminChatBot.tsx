@@ -15,6 +15,7 @@ import type {
   ChatBotAutoHandoverConfig,
   ChatBotOrderFlowConfig,
   ChatBotProfileConfig,
+  ChatBotQuickReply,
   ChatBotRetentionConfig,
   ChatBotRule,
   ChatBotWorkingHoursConfig,
@@ -24,6 +25,12 @@ import type {
   SiteSettings,
   StaffUser,
 } from '../../types';
+import {
+  fetchSharedQuickRepliesFromDB,
+  resolveQuickRepliesWithOneTimeSeed,
+  saveQuickRepliesShared,
+  subscribeSharedQuickReplies,
+} from '../../lib/chatQuickReplies';
 import { normalizeAutoHandoverConfig } from '../../lib/chatAutoHandover';
 import { DEFAULT_CHATBOT_RULES } from '../../data/defaultChatBotRules';
 import {
@@ -82,8 +89,9 @@ function toBnBadgeDigits(value: number): string {
 
 export interface AdminChatBotProps {
   currentRole?: string;
-  currentStaff?: { id?: string; name?: string; email?: string; role?: string } | null;
+  currentStaff?: StaffUser | null;
   staffList?: StaffUser[];
+  initialChannel?: string | null;
   siteSettings: SiteSettings;
   onUpdateSettings: (next: SiteSettings) => Promise<void> | void;
   orders: Order[];
@@ -175,8 +183,10 @@ function defaultDateRange(): { from: string; to: string } {
 }
 
 export const AdminChatBot: React.FC<AdminChatBotProps> = ({
+  currentRole,
   currentStaff,
   staffList = [],
+  initialChannel = null,
   siteSettings,
   onUpdateSettings,
   orders,
@@ -192,6 +202,13 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<SubTabKey>('conversations');
   const [pendingTabSwitch, setPendingTabSwitch] = useState<SubTabKey | null>(null);
   const [openConversationId, setOpenConversationId] = useState<string | null>(null);
+  const [requestedRulesSection, setRequestedRulesSection] = useState<'quickReplies' | null>(null);
+
+  useEffect(() => {
+    if (initialChannel === 'whatsapp') {
+      setActiveSubTab('conversations');
+    }
+  }, [initialChannel]);
 
   const initialRange = useMemo(() => defaultDateRange(), []);
   const [dateFrom, setDateFrom] = useState(initialRange.from);
@@ -244,6 +261,39 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   const [savingFallback, setSavingFallback] = useState(false);
   const [savingOrderFlow, setSavingOrderFlow] = useState(false);
 
+  // Shared Quick Replies (/slash replies) — one-time seed, never re-seeds once initialized
+  const initialQrState = useMemo(() => resolveQuickRepliesWithOneTimeSeed(siteSettings), []);
+  const [quickReplies, setQuickReplies] = useState<ChatBotQuickReply[]>(initialQrState.replies);
+  const quickRepliesSeededRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (initialQrState.wasSeededNow && !quickRepliesSeededRef.current) {
+      quickRepliesSeededRef.current = true;
+      void saveQuickRepliesShared(initialQrState.replies, {
+        siteSettings,
+        onUpdateSettings,
+        updatedBy: currentStaff?.name || currentStaff?.email,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchSharedQuickRepliesFromDB().then((remote) => {
+      if (!active || !remote) return;
+      if (remote.initialized || remote.replies.length > 0) {
+        setQuickReplies(remote.replies);
+      }
+    });
+    const unsub = subscribeSharedQuickReplies((nextReplies) => {
+      if (active) setQuickReplies(nextReplies);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
   // Sync from incoming Firestore siteSettings only when user is NOT currently editing unsaved draft
   const hasUnsavedChanges = useMemo(
     () => JSON.stringify(draft) !== savedSnapshot,
@@ -266,6 +316,13 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     }
     if (typeof siteSettings.aiBotFallbackMessage === 'string' && siteSettings.aiBotFallbackMessage) {
       setFallbackMessage(siteSettings.aiBotFallbackMessage);
+    }
+    if (
+      Array.isArray(siteSettings.chatBotQuickReplies) &&
+      (siteSettings.chatBotQuickReplies.length > 0 || siteSettings.chatBotQuickRepliesInitialized)
+    ) {
+      const resolved = resolveQuickRepliesWithOneTimeSeed(siteSettings);
+      setQuickReplies(resolved.replies);
     }
   }, [siteSettings]);
 
@@ -825,6 +882,34 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     }
   };
 
+  const handleSaveQuickReplies = useCallback(
+    async (nextList: ChatBotQuickReply[]): Promise<boolean> => {
+      try {
+        const saved = await saveQuickRepliesShared(nextList, {
+          siteSettings,
+          onUpdateSettings,
+          updatedBy: currentStaff?.name || currentStaff?.email,
+        });
+        setQuickReplies(saved);
+        flashBanner('ok', 'কুইক রিপ্লাই তালিকা সংরক্ষিত হয়েছে');
+        return true;
+      } catch {
+        flashBanner('err', 'কুইক রিপ্লাই সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, currentStaff, flashBanner]
+  );
+
+  const openQuickReplySettings = useCallback(() => {
+    setRequestedRulesSection('quickReplies');
+    if (activeSubTab === 'settings' && hasUnsavedChanges) {
+      setPendingTabSwitch('rules');
+      return;
+    }
+    setActiveSubTab('rules');
+  }, [activeSubTab, hasUnsavedChanges]);
+
   const requestTabChange = (nextTab: SubTabKey) => {
     if (nextTab === activeSubTab) return;
     if (activeSubTab === 'settings' && hasUnsavedChanges) {
@@ -934,6 +1019,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             activeBrain={activeBrain}
             retention={retention}
             siteSettings={siteSettings}
+            initialChannel={initialChannel}
             initialOpenConversationId={openConversationId}
             currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
             currentStaffId={currentStaff?.id}
@@ -941,6 +1027,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             currentStaff={currentStaff}
             staffList={staffList}
             products={products}
+            orders={orders}
+            quickReplies={quickReplies}
+            onOpenQuickReplySettings={openQuickReplySettings}
             onRetentionUpdated={(nextRet) =>
               setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
             }
@@ -1068,7 +1157,14 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               orderFlow={orderFlow}
               siteSettings={siteSettings}
               products={products}
+              orders={orders}
+              currentStaff={currentStaff}
+              currentRole={currentRole}
               activeBrain={activeBrain}
+              quickReplies={quickReplies}
+              onSaveQuickReplies={handleSaveQuickReplies}
+              focusSection={requestedRulesSection}
+              onFocusSectionHandled={() => setRequestedRulesSection(null)}
               onUpdateRules={handleUpdateRules}
               onUpdateOrderFlow={handleUpdateOrderFlow}
               onSaveOrderFlow={handleSaveOrderFlow}

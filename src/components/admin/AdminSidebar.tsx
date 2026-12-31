@@ -78,7 +78,6 @@ export type AdminTab =
   | 'logs'
   | 'chat-bot'
   | 'telegram-bot'
-  | 'whatsapp-automation'
   | 'sms-gateway'
   | 'gmail-alerts'
   | 'seo-settings'
@@ -139,7 +138,6 @@ export const VALID_ADMIN_TABS: ReadonlySet<string> = new Set<AdminTab>([
   'logs',
   'chat-bot',
   'telegram-bot',
-  'whatsapp-automation',
   'sms-gateway',
   'gmail-alerts',
   'seo-settings',

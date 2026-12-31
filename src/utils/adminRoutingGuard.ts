@@ -153,9 +153,9 @@ export const ADMIN_TAB_ROUTE_ALIASES: Record<string, string> = {
   telegram: 'telegram-bot',
   'telegram-bot': 'telegram-bot',
   'telegram-alerts': 'telegram-bot',
-  whatsapp: 'whatsapp-automation',
-  'whatsapp-bot': 'whatsapp-automation',
-  'whatsapp-automation': 'whatsapp-automation',
+  whatsapp: 'chat-bot',
+  'whatsapp-bot': 'chat-bot',
+  'whatsapp-automation': 'chat-bot',
   gmail: 'gmail-alerts',
   'gmail-alerts': 'gmail-alerts',
   'email-alerts': 'gmail-alerts',
@@ -168,6 +168,40 @@ export function resolveAdminTabAlias(rawTab?: string | null): string {
   const normalized = String(rawTab || '').trim().toLowerCase();
   if (!normalized) return '';
   return ADMIN_TAB_ROUTE_ALIASES[normalized] || normalized;
+}
+
+export function isLegacyWhatsAppAdminRoute(
+  pathname: string = '',
+  search: string = ''
+): boolean {
+  try {
+    const params = new URLSearchParams(search || '');
+    const queryTab = String(params.get('tab') || '').trim().toLowerCase();
+    if (queryTab === 'whatsapp' || queryTab === 'whatsapp-bot' || queryTab === 'whatsapp-automation') {
+      return true;
+    }
+  } catch {}
+  const clean = String(pathname || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (clean.startsWith('/admin/')) {
+    const slug = clean.slice('/admin/'.length).split('/')[0] || '';
+    return slug === 'whatsapp' || slug === 'whatsapp-bot' || slug === 'whatsapp-automation';
+  }
+  return false;
+}
+
+export function parseChatBotChannelFromLocation(
+  pathname: string = '',
+  search: string = ''
+): string | null {
+  if (isLegacyWhatsAppAdminRoute(pathname, search)) {
+    return 'whatsapp';
+  }
+  try {
+    const params = new URLSearchParams(search || '');
+    const rawChannel = String(params.get('channel') || '').trim().toLowerCase();
+    if (rawChannel) return rawChannel;
+  } catch {}
+  return null;
 }
 
 export function isAdminRoutePath(pathname?: string | null): boolean {

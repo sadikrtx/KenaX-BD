@@ -4,11 +4,13 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Edit3,
   FlaskConical,
   ListChecks,
   Loader2,
   MessageSquare,
+  MessageCircle,
   Plus,
   RotateCcw,
   Search,
@@ -18,17 +20,28 @@ import {
   Smartphone,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
   ChatBotOrderFlowConfig,
+  ChatBotQuickReply,
   ChatBotRule,
   ChatBotRuleStat,
   ChatBotSessionMemory,
   Order,
   Product,
   SiteSettings,
+  StaffUser,
+  WhatsAppSettings,
 } from '../../../types';
+import {
+  QUICK_REPLY_PLACEHOLDERS,
+  normalizeQuickReplyShortcut,
+  resolveQuickRepliesWithOneTimeSeed,
+  saveQuickRepliesShared,
+  validateQuickReplyDraft,
+} from '../../../lib/chatQuickReplies';
 import {
   DEFAULT_ORDER_FLOW_CONFIG,
   detectMismatchedDiscountRules,
@@ -38,8 +51,21 @@ import {
 import { evaluateChatBotRules, formatRuleTemplate } from '../../../lib/chatBotRuleMatcher';
 import { recordBotOrderLink, sendRealChatBotMessage } from '../../../lib/chatBotApiClient';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
+import {
+  DEFAULT_WHATSAPP_TEMPLATES,
+  getWhatsAppSettingsFromDB,
+  saveWhatsAppSettingsToDB,
+  subscribeToWhatsAppMessages,
+} from '../../../lib/whatsappService';
+import {
+  buildInitialStatusTemplateMap,
+  resolveWhatsAppConnectionState,
+  type WhatsAppConfigStatusPayload,
+} from '../../../lib/whatsappAutomationHelpers';
+import { WhatsAppTemplatesPanel } from '../whatsapp/WhatsAppTemplatesPanel';
+import { WhatsAppQuickSenderPanel } from '../whatsapp/WhatsAppQuickSenderPanel';
 
-type SectionKey = 'rules' | 'orderFlow' | 'tester';
+type SectionKey = 'rules' | 'quickReplies' | 'orderFlow' | 'tester' | 'whatsapp';
 
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 function toBn(val: number | string): string {
@@ -70,7 +96,14 @@ interface ChatBotRuleMatrixPanelProps {
   orderFlow: ChatBotOrderFlowConfig;
   siteSettings: SiteSettings;
   products: Product[];
+  orders?: Order[];
+  currentStaff?: StaffUser | null;
+  currentRole?: string;
   activeBrain: AiBrainConfig | null;
+  quickReplies?: ChatBotQuickReply[];
+  onSaveQuickReplies?: (nextList: ChatBotQuickReply[]) => Promise<boolean | void> | void;
+  focusSection?: 'quickReplies' | null;
+  onFocusSectionHandled?: () => void;
   onUpdateRules: (nextRules: ChatBotRule[]) => Promise<boolean | void> | void;
   onUpdateOrderFlow: (nextFlow: ChatBotOrderFlowConfig) => void;
   onSaveOrderFlow?: (nextFlow?: ChatBotOrderFlowConfig) => Promise<boolean | void> | void;
@@ -205,7 +238,14 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
   orderFlow,
   siteSettings,
   products,
+  orders = [],
+  currentStaff = null,
+  currentRole = 'admin',
   activeBrain,
+  quickReplies: propQuickReplies,
+  onSaveQuickReplies,
+  focusSection = null,
+  onFocusSectionHandled,
   onUpdateRules,
   onUpdateOrderFlow,
   onSaveOrderFlow,
@@ -213,19 +253,124 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
   onCreateTestOrder,
   onRefreshOverview,
 }) => {
-  // All 3 primary sections collapsed by default on initial render (desktop + mobile)
+  // All sections collapsed by default on initial render (desktop + mobile)
   const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
     rules: false,
+    quickReplies: false,
     orderFlow: false,
     tester: false,
+    whatsapp: false,
   });
   const [activeDesktopSection, setActiveDesktopSection] = useState<SectionKey>('rules');
 
   const sectionElementsRef = useRef<Record<SectionKey, HTMLElement | null>>({
     rules: null,
+    quickReplies: null,
     orderFlow: null,
     tester: null,
+    whatsapp: null,
   });
+
+  // Quick Replies (/slash) fallback state when rendered standalone
+  const [localQuickReplies, setLocalQuickReplies] = useState<ChatBotQuickReply[]>(
+    () => resolveQuickRepliesWithOneTimeSeed(siteSettings).replies
+  );
+  const quickRepliesList = propQuickReplies ?? localQuickReplies;
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [editingQr, setEditingQr] = useState<ChatBotQuickReply | null>(null);
+  const [qrTitle, setQrTitle] = useState('');
+  const [qrShortcut, setQrShortcut] = useState('');
+  const [qrMessage, setQrMessage] = useState('');
+  const [qrActive, setQrActive] = useState(true);
+  const [qrError, setQrError] = useState('');
+  const [savingQrModal, setSavingQrModal] = useState(false);
+  const [confirmDeleteQrId, setConfirmDeleteQrId] = useState<string | null>(null);
+  const qrMessageRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (focusSection === 'quickReplies') {
+      setOpenSections((prev) => ({ ...prev, quickReplies: true }));
+      setActiveDesktopSection('quickReplies');
+      window.setTimeout(() => {
+        sectionElementsRef.current.quickReplies?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+        onFocusSectionHandled?.();
+      }, 80);
+    }
+  }, [focusSection, onFocusSectionHandled]);
+
+  // WhatsApp Templates & 1-Click Order Sender state (preserves all 15 stored templates & status mappings)
+  const [waSettings, setWaSettings] = useState<WhatsAppSettings>(() => ({
+    enabled: true,
+    businessNumber: '',
+    senderName: siteSettings?.storeName || 'KenaX BD',
+    provider: 'cloud_api',
+    autoSendOnNewOrder: true,
+    autoSendOnShipped: true,
+    autoSendOnDelivered: true,
+    autoSendOnPayment: true,
+    autoSendOnStatusChange: true,
+    autoSendToPinnedAdmin: true,
+    autoSendOnRegistration: true,
+    autoSendOnPaymentUpdate: true,
+    templates: { ...DEFAULT_WHATSAPP_TEMPLATES },
+  }));
+  const [waConfigStatus, setWaConfigStatus] = useState<WhatsAppConfigStatusPayload | undefined>(undefined);
+  const [waSaving, setWaSaving] = useState(false);
+  const [waSaveSuccess, setWaSaveSuccess] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getWhatsAppSettingsFromDB().then((loaded) => {
+      if (!active || !loaded) return;
+      const migrated = buildInitialStatusTemplateMap(loaded);
+      setWaSettings({
+        ...loaded,
+        templates: {
+          ...DEFAULT_WHATSAPP_TEMPLATES,
+          ...(loaded.templates || {}),
+        },
+        statusTemplateMap: migrated.statusTemplateMap,
+      });
+    });
+    const unsubWa = subscribeToWhatsAppMessages((_msgs, _webhooks, cfg) => {
+      if (active && cfg) setWaConfigStatus(cfg);
+    });
+    return () => {
+      active = false;
+      unsubWa();
+    };
+  }, []);
+
+  const waConnectionState = useMemo(
+    () => resolveWhatsAppConnectionState(waConfigStatus),
+    [waConfigStatus]
+  );
+
+  const canEditWhatsApp = Boolean(
+    currentRole === 'super_admin' ||
+      currentRole === 'admin' ||
+      !currentStaff?.permissions ||
+      currentStaff.permissions.includes('chatbot.whatsapp') ||
+      currentStaff.permissions.includes('whatsapp.inbox') ||
+      currentStaff.permissions.includes('chatbot.ai') ||
+      currentStaff.permissions.includes('settings.view')
+  );
+
+  const handleSaveWaSettings = async (overrideNext?: WhatsAppSettings) => {
+    const target = overrideNext || waSettings;
+    setWaSaving(true);
+    try {
+      await saveWhatsAppSettingsToDB(target);
+      setWaSettings(target);
+      setWaSaveSuccess(true);
+      window.setTimeout(() => setWaSaveSuccess(false), 2200);
+    } finally {
+      setWaSaving(false);
+    }
+  };
 
   // Rules filter & edit modal state
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -299,10 +444,149 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     }, 60);
   };
 
-  const allExpanded = openSections.rules && openSections.orderFlow && openSections.tester;
+  const allExpanded =
+    openSections.rules &&
+    openSections.quickReplies &&
+    openSections.orderFlow &&
+    openSections.tester &&
+    openSections.whatsapp;
   const toggleAllSections = () => {
     const target = !allExpanded;
-    setOpenSections({ rules: target, orderFlow: target, tester: target });
+    setOpenSections({
+      rules: target,
+      quickReplies: target,
+      orderFlow: target,
+      tester: target,
+      whatsapp: target,
+    });
+  };
+
+  const persistQuickRepliesList = async (nextList: ChatBotQuickReply[]): Promise<boolean> => {
+    const ordered = nextList.map((item, idx) => ({ ...item, order: idx }));
+    setLocalQuickReplies(ordered);
+    if (onSaveQuickReplies) {
+      const res = await onSaveQuickReplies(ordered);
+      return res !== false;
+    }
+    await saveQuickRepliesShared(ordered, {
+      siteSettings,
+      updatedBy: currentStaff?.name || currentStaff?.email,
+    });
+    return true;
+  };
+
+  const openNewQrModal = () => {
+    setEditingQr(null);
+    setQrTitle('');
+    setQrShortcut('');
+    setQrMessage('');
+    setQrActive(true);
+    setQrError('');
+    setQrModalOpen(true);
+  };
+
+  const openEditQrModal = (item: ChatBotQuickReply) => {
+    setEditingQr(item);
+    setQrTitle(item.title);
+    setQrShortcut(item.shortcut || '');
+    setQrMessage(item.message);
+    setQrActive(item.active !== false);
+    setQrError('');
+    setQrModalOpen(true);
+  };
+
+  const insertTokenIntoQrMessage = (token: string) => {
+    const el = qrMessageRef.current;
+    if (!el) {
+      setQrMessage((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${token}`);
+      return;
+    }
+    const start = el.selectionStart ?? qrMessage.length;
+    const end = el.selectionEnd ?? qrMessage.length;
+    const nextVal = qrMessage.slice(0, start) + token + qrMessage.slice(end);
+    setQrMessage(nextVal);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + token.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleSaveQrModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const check = validateQuickReplyDraft(
+      {
+        id: editingQr?.id,
+        title: qrTitle,
+        shortcut: qrShortcut,
+        message: qrMessage,
+      },
+      quickRepliesList
+    );
+    if (check.ok === false) {
+      setQrError(check.error);
+      return;
+    }
+    setSavingQrModal(true);
+    setQrError('');
+    try {
+      const nowIso = new Date().toISOString();
+      const nextList: ChatBotQuickReply[] = editingQr
+        ? quickRepliesList.map((item) =>
+            item.id === editingQr.id
+              ? {
+                  ...item,
+                  title: qrTitle.trim(),
+                  ...(check.normalizedShortcut ? { shortcut: check.normalizedShortcut } : {}),
+                  shortcut: check.normalizedShortcut || undefined,
+                  message: qrMessage.trim(),
+                  active: qrActive,
+                  updatedAt: nowIso,
+                }
+              : item
+          )
+        : [
+            ...quickRepliesList,
+            {
+              id: `qr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              title: qrTitle.trim(),
+              ...(check.normalizedShortcut ? { shortcut: check.normalizedShortcut } : {}),
+              message: qrMessage.trim(),
+              active: qrActive,
+              order: quickRepliesList.length,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          ];
+      const ok = await persistQuickRepliesList(nextList);
+      if (ok) {
+        setQrModalOpen(false);
+      }
+    } finally {
+      setSavingQrModal(false);
+    }
+  };
+
+  const handleToggleQrActive = async (id: string) => {
+    const nextList = quickRepliesList.map((item) =>
+      item.id === id ? { ...item, active: item.active === false ? true : false } : item
+    );
+    await persistQuickRepliesList(nextList);
+  };
+
+  const handleMoveQr = async (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= quickRepliesList.length) return;
+    const copy = [...quickRepliesList];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(targetIdx, 0, moved);
+    await persistQuickRepliesList(copy);
+  };
+
+  const handleDeleteQr = async (id: string) => {
+    const nextList = quickRepliesList.filter((item) => item.id !== id);
+    await persistQuickRepliesList(nextList);
+    setConfirmDeleteQrId(null);
   };
 
   const enabledRulesCount = useMemo(
@@ -1091,6 +1375,24 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
 
           <button
             type="button"
+            onClick={() => navigateDesktopSection('quickReplies')}
+            className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              activeDesktopSection === 'quickReplies'
+                ? 'bg-[#CCFBF1]/60 dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <Zap className="w-4 h-4 shrink-0" />
+              <span className="truncate">কুইক রিপ্লাই ( / )</span>
+            </span>
+            <span className="text-[12px] opacity-80 tabular-nums shrink-0">
+              {toBn(quickRepliesList.length)}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigateDesktopSection('orderFlow')}
             className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
               activeDesktopSection === 'orderFlow'
@@ -1119,6 +1421,22 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
               <span className="truncate">লাইভ টেস্টার</span>
             </span>
             <span className="text-[12px] opacity-80 shrink-0">টেস্ট</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateDesktopSection('whatsapp')}
+            className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              activeDesktopSection === 'whatsapp'
+                ? 'bg-[#CCFBF1]/60 dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span className="truncate">WhatsApp টেমপ্লেট ও অর্ডার</span>
+            </span>
+            <span className="text-[12px] opacity-80 tabular-nums shrink-0">১৫</span>
           </button>
 
           <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800 px-1">
@@ -1395,6 +1713,193 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
             )}
           </section>
 
+          {/* SECTION 1.5: STAFF SLASH QUICK REPLIES ( / ) */}
+          <section
+            ref={(el) => {
+              sectionElementsRef.current.quickReplies = el;
+            }}
+            data-testid="rules-quick-replies-section"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.05)] overflow-hidden"
+          >
+            <button
+              type="button"
+              aria-expanded={openSections.quickReplies}
+              onClick={() => toggleSection('quickReplies')}
+              className="w-full px-4 sm:px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <Zap className="w-[18px] h-[18px]" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[15px] font-bold text-[#0F172A] dark:text-white leading-snug">
+                    কুইক রিপ্লাই ( / )
+                  </span>
+                  <span className="block text-[12px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                    {toBn(quickRepliesList.filter((r) => r.active !== false).length)}টি সক্রিয় · মোট{' '}
+                    {toBn(quickRepliesList.length)}টি
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${
+                  openSections.quickReplies ? 'rotate-180 text-[#0F766E]' : ''
+                }`}
+              />
+            </button>
+
+            {openSections.quickReplies && (
+              <div className="px-4 sm:px-5 pb-5 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-medium text-slate-600 dark:text-slate-300">
+                    রিপ্লাই বক্সে / লিখে দ্রুত উত্তর বেছে নিন
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="quick-reply-add-btn"
+                    onClick={openNewQrModal}
+                    className="h-9 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>নতুন কুইক রিপ্লাই</span>
+                  </button>
+                </div>
+
+                {quickRepliesList.length === 0 ? (
+                  <div className="py-8 px-4 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="text-[13px] font-semibold text-slate-700 dark:text-slate-300">
+                      কোনো কুইক রিপ্লাই নেই
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openNewQrModal}
+                      className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>যোগ করুন</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {quickRepliesList.map((qr, idx) => {
+                      const isActive = qr.active !== false;
+                      const shortcut = normalizeQuickReplyShortcut(qr.shortcut);
+                      return (
+                        <div
+                          key={qr.id}
+                          data-testid={`quick-reply-row-${qr.id}`}
+                          className="rounded-xl border border-[#E5EAF1] dark:border-slate-800 bg-[#F8FAFC]/65 dark:bg-slate-950/60 p-3.5 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[13.5px] font-bold text-[#0F172A] dark:text-white truncate">
+                                  {qr.title}
+                                </span>
+                                {shortcut && (
+                                  <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 text-[11.5px] font-mono font-semibold text-[#0F766E] dark:text-teal-300">
+                                    {shortcut}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[12.5px] text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-2 leading-relaxed">
+                                {qr.message}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isActive}
+                                aria-label={`${qr.title} সক্রিয়/নিষ্ক্রিয়`}
+                                onClick={() => void handleToggleQrActive(qr.id)}
+                                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer mr-1 ${
+                                  isActive
+                                    ? 'bg-[#0F766E] border-[#0F766E]'
+                                    : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                    isActive ? 'translate-x-4' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => void handleMoveQr(idx, -1)}
+                                aria-label="উপরে নিন"
+                                title="উপরে নিন"
+                                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 hover:text-[#0F766E] disabled:opacity-35 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === quickRepliesList.length - 1}
+                                onClick={() => void handleMoveQr(idx, 1)}
+                                aria-label="নিচে নিন"
+                                title="নিচে নিন"
+                                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 hover:text-[#0F766E] disabled:opacity-35 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditQrModal(qr)}
+                                aria-label="সম্পাদনা"
+                                title="সম্পাদনা"
+                                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 hover:text-[#0F766E] flex items-center justify-center cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteQrId(qr.id)}
+                                aria-label="মুছে ফেলুন"
+                                title="মুছে ফেলুন"
+                                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {confirmDeleteQrId === qr.id && (
+                            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                              <span className="text-[12px] font-semibold text-rose-600">
+                                মুছে ফেলবেন?
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteQrId(null)}
+                                  className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-semibold text-slate-600 cursor-pointer"
+                                >
+                                  বাতিল
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteQr(qr.id)}
+                                  className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11.5px] font-semibold cursor-pointer"
+                                >
+                                  হ্যাঁ, মুছুন
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
           {/* SECTION 2: ORDER FLOW TEMPLATES (5-STEP VERTICAL STEPPER) */}
           <section
             ref={(el) => {
@@ -1607,6 +2112,78 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
             )}
           </section>
 
+          {/* SECTION 4 (Collapsed by default): WHATSAPP TEMPLATES & 1-CLICK ORDER SENDER */}
+          <section
+            ref={(el) => {
+              sectionElementsRef.current.whatsapp = el;
+            }}
+            data-testid="rules-whatsapp-section"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.05)] overflow-hidden"
+          >
+            <button
+              type="button"
+              aria-expanded={openSections.whatsapp}
+              onClick={() => toggleSection('whatsapp')}
+              className="w-full px-4 sm:px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-emerald-500/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <MessageCircle className="w-[18px] h-[18px]" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[15px] font-bold text-[#0F172A] dark:text-white leading-snug">
+                    WhatsApp টেমপ্লেট ও অর্ডার পাঠানো
+                  </span>
+                  <span className="block text-[12px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                    ১৫টি টেমপ্লেট · ১-ক্লিক অর্ডার মেসেজ
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${
+                  openSections.whatsapp ? 'rotate-180 text-[#0F766E]' : ''
+                }`}
+              />
+            </button>
+
+            {openSections.whatsapp && (
+              <div className="border-t border-[#EEF2F7] dark:border-slate-800 p-4 sm:p-5 space-y-5">
+                <div className="space-y-2.5">
+                  <h2 className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                    টেমপ্লেট ম্যাপিং
+                  </h2>
+                  <WhatsAppTemplatesPanel
+                    settings={waSettings}
+                    connectionState={waConnectionState}
+                    canEdit={canEditWhatsApp}
+                    saving={waSaving}
+                    saveSuccess={waSaveSuccess}
+                    onSettingsChange={(next) => setWaSettings(next)}
+                    onSaveSettings={handleSaveWaSettings}
+                  />
+                </div>
+
+                <div className="pt-4 border-t border-[#EEF2F7] dark:border-slate-800 space-y-2.5">
+                  <h2 className="text-[14px] font-bold text-[#0F172A] dark:text-white">
+                    ১-ক্লিক অর্ডার পাঠানো
+                  </h2>
+                  <WhatsAppQuickSenderPanel
+                    orders={orders}
+                    settings={waSettings}
+                    connectionState={waConnectionState}
+                    currentStaff={currentStaff}
+                    canEdit={canEditWhatsApp}
+                    onRefresh={() => {
+                      void getWhatsAppSettingsFromDB().then((loaded) => {
+                        if (loaded) setWaSettings(loaded);
+                      });
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* Mobile/Tablet inline Tester Accordion (< lg) */}
           <div className="lg:hidden">{testerPanelJSX}</div>
         </div>
@@ -1734,6 +2311,146 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                   className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {savingRuleModal && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>সংরক্ষণ করুন</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Staff Quick Reply (/) Modal */}
+      {qrModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Zap className="w-4 h-4 text-[#0F766E]" />
+                <h3 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                  {editingQr ? 'কুইক রিপ্লাই সম্পাদনা' : 'নতুন কুইক রিপ্লাই'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveQrModal(e)} className="p-5 space-y-3.5">
+              {qrError && (
+                <div
+                  role="alert"
+                  className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[12.5px] font-semibold text-rose-700 dark:text-rose-300"
+                >
+                  {qrError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    শিরোনাম *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={qrTitle}
+                    onChange={(e) => {
+                      setQrTitle(e.target.value);
+                      if (qrError) setQrError('');
+                    }}
+                    placeholder="যেমন: ডেলিভারি তথ্য"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13.5px] text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    শর্টকাট (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="text"
+                    value={qrShortcut}
+                    onChange={(e) => {
+                      setQrShortcut(e.target.value);
+                      if (qrError) setQrError('');
+                    }}
+                    placeholder="/delivery"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13.5px] font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
+                  মেসেজ *
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_REPLY_PLACEHOLDERS.map((chip) => (
+                    <button
+                      key={chip.token}
+                      type="button"
+                      onClick={() => insertTokenIntoQrMessage(chip.token)}
+                      className="h-7 px-2 rounded-lg bg-[#FFF9EC] border border-[#F2A007]/45 text-[11px] font-semibold text-amber-950 hover:bg-amber-100/80 cursor-pointer"
+                    >
+                      + {chip.label} ({chip.token})
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  ref={qrMessageRef}
+                  rows={4}
+                  required
+                  value={qrMessage}
+                  onChange={(e) => {
+                    setQrMessage(e.target.value);
+                    if (qrError) setQrError('');
+                  }}
+                  placeholder="গ্রাহককে পাঠানোর উত্তর লিখুন..."
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13.5px] text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer select-none">
+                <span className="text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
+                  সক্রিয় রাখুন
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={qrActive}
+                  onClick={() => setQrActive((prev) => !prev)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    qrActive
+                      ? 'bg-[#0F766E] border-[#0F766E]'
+                      : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                      qrActive ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </label>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(false)}
+                  className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingQrModal}
+                  className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {savingQrModal && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>সংরক্ষণ করুন</span>
                 </button>
               </div>
