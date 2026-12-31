@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v12-pic-trigger-v1-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v13-authfix-v1-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -608,6 +608,30 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
   // (auth result included) so diagnostics names the blocker instead of
   // leaving staff to guess. Frontend polls every ~6s, so results land on
   // the next cycle. Admin-auth only; then fall through (return null).
+  // Same background pic-backfill + comment poll on the other authenticated
+  // admin chatbot GETs (overview/knowledge), TEST only, so one failing load
+  // path cannot starve profile-pic/comment sync. Auth failure reason (never
+  // token values) is recorded for diagnostics. No voice backfill here.
+  if (request.method === 'GET' && targetEnv !== 'production' && (pathname === '/api/admin/chatbot/overview' || pathname === '/api/admin/chatbot/knowledge')) {
+    const runLightTrigger = async () => {
+      try {
+        const auth = await authorizeAdminRequest(request, env, fetchImpl);
+        if (auth?.ok) {
+          try { await backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }); } catch {}
+          try { await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false }); } catch {}
+        } else {
+          await saveMessengerMetaDebug(env, kvPrefix, { lastAdminAuthFailure: { at: new Date().toISOString(), path: pathname, reason: String(auth?.reason || 'unauthorized').slice(0, 80) } });
+        }
+      } catch {}
+    };
+    if (!inboxTriggerInFlight.has(targetEnv)) {
+      const triggerPromise = runLightTrigger().catch(() => {}).finally(() => { inboxTriggerInFlight.delete(targetEnv); });
+      inboxTriggerInFlight.set(targetEnv, triggerPromise);
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(triggerPromise);
+      else await triggerPromise;
+    }
+    return null;
+  }
   if (request.method === 'GET' && (pathname === '/api/admin/chatbot/conversations' || pathname.startsWith('/api/admin/chatbot/conversations/') || pathname === '/api/admin/integrations/summary')) {
     const runInboxTrigger = async () => {
       const triggerDebug = { at: new Date().toISOString(), pathname, authOk: false, authReason: '', stages: {} };
@@ -747,7 +771,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const cfg = await loadMessengerConfig(env, kvPrefix);
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       const poll = cfg?.meta?.lastCommentPoll || null;
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastProfilePicBackfill: cfg?.meta?.lastProfilePicBackfill || null, lastInboxTrigger: cfg?.meta?.lastInboxTrigger || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastProfilePicBackfill: cfg?.meta?.lastProfilePicBackfill || null, lastInboxTrigger: cfg?.meta?.lastInboxTrigger || null, lastAdminAuthFailure: cfg?.meta?.lastAdminAuthFailure || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
     }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');

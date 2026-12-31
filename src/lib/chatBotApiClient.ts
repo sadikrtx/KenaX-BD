@@ -186,11 +186,39 @@ const backendFetch = async (
       : null;
   const headers = ensureUtf8JsonHeaders(init);
   try {
-    const res = await fetch(url, {
-      ...init,
-      ...(headers ? { headers } : {}),
-      ...(controller && !init?.signal ? { signal: controller.signal } : {}),
-    });
+    const doFetch = (hdrs: Headers | undefined) =>
+      fetch(url, {
+        ...init,
+        ...(hdrs ? { headers: hdrs } : {}),
+        ...(controller && !init?.signal ? { signal: controller.signal } : {}),
+      });
+    let res = await doFetch(headers);
+    // Stale/not-yet-hydrated bearer recovery: an admin GET the Worker
+    // rejects with 401 retries ONCE with a force-refreshed Firebase ID
+    // token (buildStaffAuthHeaders also waits for auth hydration). This is
+    // what lets the knowledge panel recover by itself instead of showing
+    // data-not-loaded until a manual retry. Idempotent GET/HEAD only —
+    // writes never replay blindly.
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (
+      res.status === 401 &&
+      (method === 'GET' || method === 'HEAD') &&
+      input.startsWith('/api/admin/')
+    ) {
+      try {
+        const fresh = await buildStaffAuthHeaders({}, true);
+        const freshAuth = fresh['Authorization'] || '';
+        const sentAuth = headers?.get('Authorization') || '';
+        if (freshAuth && freshAuth !== sentAuth) {
+          try { await res.body?.cancel(); } catch {}
+          const retryHeaders = new Headers(headers || init?.headers || {});
+          retryHeaders.set('Authorization', freshAuth);
+          res = await doFetch(retryHeaders);
+        }
+      } catch {
+        // Keep the original 401 response for the caller to surface.
+      }
+    }
     calibrateFromResponse(res);
     return res;
   } catch (err: any) {

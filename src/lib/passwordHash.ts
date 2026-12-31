@@ -57,9 +57,32 @@ export async function getStaffAuthBearerToken(
   forceRefresh = false
 ): Promise<string | null> {
   try {
+    // Wait for Firebase Auth persistence hydration before deciding there is
+    // no signed-in user: on a fresh page load `currentUser` is still null
+    // for a moment, and giving up here sent admin API calls with no (or a
+    // stale server) bearer, so the Worker answered 401 — knowledge never
+    // loaded and the inbox poll/profile-pic backfill never triggered.
+    // Bounded so a genuinely signed-out session is not blocked for long;
+    // after the first resolution authStateReady() settles immediately.
+    if (firebaseAuth && !firebaseAuth.currentUser) {
+      const authStateReady = (firebaseAuth as any).authStateReady;
+      if (typeof authStateReady === 'function') {
+        await Promise.race([
+          authStateReady.call(firebaseAuth),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ]).catch(() => {});
+      }
+    }
     if (firebaseAuth?.currentUser) {
-      const idToken = await firebaseAuth.currentUser.getIdToken(forceRefresh);
-      if (idToken) return idToken;
+      try {
+        const idToken = await firebaseAuth.currentUser.getIdToken(forceRefresh);
+        if (idToken) return idToken;
+      } catch {
+        if (!forceRefresh) {
+          const refreshed = await firebaseAuth.currentUser.getIdToken(true);
+          if (refreshed) return refreshed;
+        }
+      }
     }
   } catch {
     // Fall through to local dev server-signed token if Firebase Auth is not signed in
