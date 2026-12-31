@@ -7,18 +7,11 @@
  * /production/api/messenger/webhook (production, only when configured there).
  * Incoming messages land in the same chatbot_conversations inbox with
  * channel:'messenger'. Staff replies go back through the Graph Send API.
- * Same webhook also receives Page feed comments (field:'feed') -> inbox
- * channel:'comment' label 'কমেন্ট', AI/staff reply via Graph comment reply.
  */
 import { appendChatExchange, loadConversationsStore, saveConversationsStore } from './chatbot-stores.js';
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-// New Pages experience: profile id (61597775714321) differs from Page id
-// (1536268566237188) used by token/webhook config. Accept both as same Page.
-const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
-function pageIds(cfg){ return [cfg?.pageId, ...(PAGE_ID_ALIASES[cfg?.pageId]||[])].filter(Boolean).map(String); }
-function isOurPage(cfg,id){ return !id || pageIds(cfg).includes(String(id)); }
 
 function b64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s); }
 function unb64(v) { const s = atob(v); const o = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i); return o; }
@@ -70,41 +63,7 @@ export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = f
   } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
 }
 
-export async function sendCommentReply(env, kvPrefix, commentId, text, fetchImpl = fetch) {
-  const cfg = await loadMessengerConfig(env, kvPrefix);
-  if (!cfg?.pageAccessToken || !commentId || !text) return { ok: false, error: 'messenger_not_configured' };
-  try {
-    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(commentId)}/comments`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.pageAccessToken}` },
-      body: JSON.stringify({ message: String(text).slice(0, 2000) }),
-    });
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)) };
-    return { ok: true, messageId: String(data?.id || '') };
-  } catch { return { ok: false, error: 'graph_unreachable' }; }
-}
-
-async function fetchMessengerProfile(cfg, psid, fetchImpl) {
-  try {
-    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(psid)}?fields=name,first_name,last_name,profile_pic`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok || !data) return null;
-    const name = String(data.name || [data.first_name, data.last_name].filter(Boolean).join(' ') || '').trim();
-    return name ? { name, profilePic: String(data.profile_pic || '') } : null;
-  } catch { return null; }
-}
-
-async function fetchPostContext(cfg, postId, fetchImpl) {
-  if (!postId) return {};
-  try {
-    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(postId)}?fields=message,permalink_url`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok || !data) return {};
-    return { postMessage: String(data.message || '').slice(0, 300), postUrl: String(data.permalink_url || '') };
-  } catch { return {}; }
-}
-
-export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply }) {
+export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
   if (pathname === '/api/messenger/webhook' && request.method === 'GET') {
@@ -126,172 +85,36 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const body = parsed.ok ? parsed.data || {} : {};
     if (body.object !== 'page') return jsonResponse({ ok: true, ignored: true }, 200, request);
     let stored = 0;
-    let aiReplied = 0;
-    const debug = { at: new Date().toISOString(), object: body.object||'', entries: (Array.isArray(body.entry)?body.entry:[]).map(e=>({id:String(e.id||''), messaging:Array.isArray(e.messaging)?e.messaging.length:0, changes:(Array.isArray(e.changes)?e.changes:[]).map(c=>c.field+':'+(c.value?.item||'')+':'+(c.value?.verb||''))})), skipped: [] };
     for (const entry of Array.isArray(body.entry) ? body.entry : []) {
       for (const ev of Array.isArray(entry.messaging) ? entry.messaging : []) {
         const psid = String(ev.sender?.id || '');
         const mid = String(ev.message?.mid || '');
-        const atts = (Array.isArray(ev.message?.attachments) ? ev.message.attachments : [])
-          .map(a => ({ type: String(a?.type || 'file'), url: String(a?.payload?.url || '') })).filter(a => a.url);
-        const attLabel = atts.some(a=>a.type==='audio') ? '[ভয়েস বার্তা]' : atts.some(a=>a.type==='image') ? '[ছবি]' : atts.length ? '[ফাইল]' : '';
-        const text = String(ev.message?.text || '').trim() || attLabel;
-        // Echo = Page's own (staff/AI) message coming back — never reply to it.
+        const text = String(ev.message?.text || '').trim();
         if (!psid || !text || ev.message?.is_echo) continue;
-        if (pageIds(cfg).includes(psid) || !isOurPage(cfg, entry.id)) continue;
+        if (cfg.pageId && String(entry.id || '') && String(entry.id) !== cfg.pageId) continue;
         const dedupeKey = `${kvPrefix}messenger_mid:${mid || psid + ':' + (ev.timestamp || '')}`;
-        if (env.INTEGRATIONS_KV) {
+        if (mid && env.INTEGRATIONS_KV) {
           const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
           if (seen) continue;
           await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
         }
         const convId = `messenger-${psid}`;
-        let customerName = 'Messenger ক্রেতা';
-        let customerProfilePic = '';
-        try {
-          const existingConv = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
-          if (existingConv?.customerName && existingConv.customerName !== 'Messenger ক্রেতা') customerName = existingConv.customerName;
-          customerProfilePic = String(existingConv?.customerProfilePic || '');
-        } catch {}
-        if (customerName === 'Messenger ক্রেতা') {
-          const profile = await fetchMessengerProfile(cfg, psid, fetchImpl);
-          if (profile?.name) { customerName = profile.name; customerProfilePic = profile.profilePic || customerProfilePic; }
-        }
-        const tsIso = ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined;
-        // Human handoff / takeover / blocked => AI stays silent, staff only.
-        let aiAllowed = typeof generateAiReply === 'function';
-        if (aiAllowed) {
-          try {
-            const existing = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
-            if (existing && (existing.humanTakeover || existing.humanRequested || existing.aiEnabled === false || existing.customerBlocked || existing.outcome === 'agent_handoff')) aiAllowed = false;
-          } catch {}
-        }
-        let aiResult = null;
-        if (aiAllowed) {
-          try {
-            aiResult = await generateAiReply({
-              conversationId: convId, message: text, customerName,
-              customerExternalMessageId: mid || undefined, timestamp: tsIso,
-              channel: 'messenger', isTest: targetEnv === 'test',
-            });
-          } catch { aiResult = null; }
-        }
-        const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
-        // Respond handler appends customer+bot exchange itself; only append
-        // here when it did not (AI off / handoff / generation failure).
-        if (!aiResult?.appended) {
-          await appendChatExchange(env, targetEnv, {
-            conversationId: convId,
-            customerName,
-            customerText: text,
-            customerExternalMessageId: mid || undefined,
-            timestamp: tsIso,
-            isTest: targetEnv === 'test',
-          }, request, fetchImpl);
-        }
-        let sendResult = null;
-        if (replyText) {
-          sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
-          if (sendResult.ok) aiReplied++;
-        }
+        const conv = await appendChatExchange(env, targetEnv, {
+          conversationId: convId,
+          customerName: 'Messenger ক্রেতা',
+          customerText: text,
+          customerExternalMessageId: mid || undefined,
+          timestamp: ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined,
+          isTest: targetEnv === 'test',
+        }, request, fetchImpl);
         // Tag channel + PSID so inbox shows Messenger label and staff reply routes back.
         try {
           const store = await loadConversationsStore(env, targetEnv, fetchImpl);
           const c = store.items.find((x) => x.id === convId);
           if (c) {
-            c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) c.customerProfilePic = customerProfilePic;
-            for (const m of c.messages || []) {
-              if (mid && m.externalMessageId === mid) { m.channel = 'messenger';
-                if (atts.length) { m.attachments = atts;
-                  const img = atts.find(a=>a.type==='image'); if (img) m.imageUrl = img.url;
-                  const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url; } }
-            }
-            if (replyText) {
-              const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
-              if (botMsg) {
-                botMsg.channel = 'messenger';
-                botMsg.messengerDelivered = Boolean(sendResult?.ok);
-                if (sendResult?.messageId) botMsg.messengerMessageId = sendResult.messageId;
-                if (sendResult && !sendResult.ok) botMsg.messengerError = String(sendResult.error || '').slice(0, 200);
-              }
-            }
-            await saveConversationsStore(env, targetEnv, store, fetchImpl);
-          }
-        } catch {}
-        stored++;
-      }
-    }
-    // ---- Page feed comments (same webhook, field:'feed') ----
-    for (const entry of Array.isArray(body.entry) ? body.entry : []) {
-      if (!isOurPage(cfg, entry.id)) { debug.skipped.push('entry_id_mismatch:'+String(entry.id||'')); continue; }
-      for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
-        if (change.field !== 'feed') continue;
-        const v = change.value || {};
-        if (v.item !== 'comment' || (v.verb && v.verb !== 'add')) continue;
-        const commentId = String(v.comment_id || '');
-        const text = String(v.message || '').trim();
-        const fromId = String(v.from?.id || '');
-        const customerName = String(v.from?.name || '').trim() || 'Facebook ক্রেতা';
-        // Ignore Page's own comments (incl. our AI/staff replies echoing back).
-        if (!commentId || !text || pageIds(cfg).includes(fromId)) { debug.skipped.push('comment_skip:'+(commentId?'own_or_empty':'no_id')); continue; }
-        const dedupeKey = `${kvPrefix}comment_id:${commentId}`;
-        if (env.INTEGRATIONS_KV) {
-          const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
-          if (seen) continue;
-          await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
-        }
-        const postId = String(v.post_id || '');
-        const convId = `comment-${commentId}`;
-        const tsIso = v.created_time ? new Date(Number(v.created_time) * 1000).toISOString() : undefined;
-        const postCtx = await fetchPostContext(cfg, postId, fetchImpl);
-        let aiAllowed = typeof generateAiReply === 'function';
-        if (aiAllowed) {
-          try {
-            const existing = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
-            if (existing && (existing.humanTakeover || existing.humanRequested || existing.aiEnabled === false || existing.customerBlocked || existing.outcome === 'agent_handoff')) aiAllowed = false;
-          } catch {}
-        }
-        let aiResult = null;
-        if (aiAllowed) {
-          try {
-            aiResult = await generateAiReply({
-              conversationId: convId, message: text, customerName,
-              customerExternalMessageId: commentId, timestamp: tsIso,
-              channel: 'comment', isTest: targetEnv === 'test',
-            });
-          } catch { aiResult = null; }
-        }
-        const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
-        if (!aiResult?.appended) {
-          await appendChatExchange(env, targetEnv, {
-            conversationId: convId, customerName, customerText: text,
-            customerExternalMessageId: commentId, timestamp: tsIso,
-            isTest: targetEnv === 'test',
-          }, request, fetchImpl);
-        }
-        let sendResult = null;
-        if (replyText) {
-          sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl);
-          if (sendResult.ok) aiReplied++;
-        }
-        try {
-          const store = await loadConversationsStore(env, targetEnv, fetchImpl);
-          const c = store.items.find((x) => x.id === convId);
-          if (c) {
-            c.channel = 'comment'; c.channelLabel = 'কমেন্ট'; c.commentId = commentId;
-            c.postId = postId; c.pageId = cfg.pageId; c.customerName = customerName;
-            if (postCtx.postMessage) c.postMessage = postCtx.postMessage;
-            if (postCtx.postUrl) c.postUrl = postCtx.postUrl;
-            for (const m of c.messages || []) if (m.externalMessageId === commentId) m.channel = 'comment';
-            if (replyText) {
-              const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
-              if (botMsg) {
-                botMsg.channel = 'comment';
-                botMsg.commentDelivered = Boolean(sendResult?.ok);
-                if (sendResult?.messageId) botMsg.commentReplyId = sendResult.messageId;
-                if (sendResult && !sendResult.ok) botMsg.commentError = String(sendResult.error || '').slice(0, 200);
-              }
-            }
+            c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId;
+            const m = (c.messages || []).find((x) => x.externalMessageId === mid);
+            if (m) m.channel = 'messenger';
             await saveConversationsStore(env, targetEnv, store, fetchImpl);
           }
         } catch {}
@@ -299,69 +122,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       }
     }
     try {
-      debug.stored = stored; debug.aiReplied = aiReplied;
-      const meta = { ...cfg.meta, lastWebhookAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastWebhookDebug: debug };
+      const meta = { ...cfg.meta, lastWebhookAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
     } catch {}
-    return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
-  }
-
-
-  // ---- WhatsApp Cloud API webhook (same inbox, channel:'whatsapp') ----
-  if (pathname === '/api/whatsapp/webhook' && request.method === 'GET') {
-    const cfg = await loadMessengerConfig(env, kvPrefix);
-    const expected = String(env?.WHATSAPP_VERIFY_TOKEN || cfg?.verifyToken || '');
-    if (url.searchParams.get('hub.mode') === 'subscribe' && expected && url.searchParams.get('hub.verify_token') === expected)
-      return new Response(url.searchParams.get('hub.challenge') || '', { status: 200, headers: { 'Content-Type': 'text/plain' } });
-    return new Response('verification_failed', { status: 403 });
-  }
-  if (pathname === '/api/whatsapp/webhook' && request.method === 'POST') {
-    const parsed = await safeReadJson(request);
-    const body = parsed.ok ? parsed.data || {} : {};
-    if (body.object !== 'whatsapp_business_account') return jsonResponse({ ok: true, ignored: true }, 200, request);
-    let stored = 0, aiReplied = 0;
-    for (const entry of Array.isArray(body.entry) ? body.entry : []) {
-      for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
-        if (change.field !== 'messages') continue;
-        const v = change.value || {};
-        const phoneNumberId = String(v.metadata?.phone_number_id || env?.WHATSAPP_PHONE_NUMBER_ID || '');
-        const contactName = String(v.contacts?.[0]?.profile?.name || '').trim();
-        for (const msg of Array.isArray(v.messages) ? v.messages : []) {
-          const from = String(msg.from || ''); if (!from) continue;
-          const mid = String(msg.id || '');
-          const dedupeKey = `${kvPrefix}whatsapp_mid:${mid || from + ':' + (msg.timestamp || '')}`;
-          if (env.INTEGRATIONS_KV) { const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(()=>null); if (seen) continue; await env.INTEGRATIONS_KV.put(dedupeKey,'1',{expirationTtl:604800}).catch(()=>{}); }
-          const media = msg.image || msg.audio || msg.voice || msg.video || msg.document || null;
-          const mediaType = msg.image ? 'image' : (msg.audio || msg.voice) ? 'audio' : msg.video ? 'video' : media ? 'file' : '';
-          const text = String(msg.text?.body || media?.caption || '').trim() || (mediaType==='audio' ? '[ভয়েস বার্তা]' : mediaType==='image' ? '[ছবি]' : '[ফাইল]');
-          const convId = `whatsapp-${from}`;
-          const customerName = contactName || 'WhatsApp ক্রেতা';
-          const tsIso = msg.timestamp ? new Date(Number(msg.timestamp)*1000).toISOString() : undefined;
-          let aiAllowed = typeof generateAiReply === 'function';
-          try { const ex = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find(x=>x.id===convId);
-            if (ex && (ex.humanTakeover || ex.humanRequested || ex.aiEnabled===false || ex.customerBlocked || ex.outcome==='agent_handoff')) aiAllowed=false; } catch {}
-          let aiResult = null;
-          if (aiAllowed) { try { aiResult = await generateAiReply({ conversationId: convId, message: text, customerName, customerExternalMessageId: mid||undefined, timestamp: tsIso, channel: 'whatsapp', isTest: targetEnv==='test' }); } catch {} }
-          const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
-          if (!aiResult?.appended) await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: mid||undefined, timestamp: tsIso, isTest: targetEnv==='test' }, request, fetchImpl);
-          let sendResult = null;
-          const waToken = String(env?.WHATSAPP_ACCESS_TOKEN || '');
-          if (replyText && waToken && phoneNumberId) {
-            try { const r = await fetchImpl(`${GRAPH}/${encodeURIComponent(phoneNumberId)}/messages`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${waToken}`}, body: JSON.stringify({ messaging_product:'whatsapp', to: from, type:'text', text:{ body: replyText.slice(0,4000) } }) });
-              const d = await r.json().catch(()=>null); sendResult = r.ok ? { ok:true, messageId:String(d?.messages?.[0]?.id||'') } : { ok:false, error:String(d?.error?.message||r.status) };
-              if (sendResult.ok) aiReplied++; } catch { sendResult = { ok:false, error:'graph_unreachable' }; }
-          }
-          try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const c = store.items.find(x=>x.id===convId);
-            if (c) { c.channel='whatsapp'; c.channelLabel='WhatsApp'; c.whatsappFrom=from; c.customerPhone=from; if (contactName) c.customerName=contactName;
-              for (const m of c.messages||[]) if (mid && m.externalMessageId===mid) { m.channel='whatsapp'; if (media?.id) m.attachments=[{type:mediaType, mediaId:String(media.id)}]; }
-              if (replyText) { const b=[...(c.messages||[])].reverse().find(x=>x.sender==='bot'&&x.text===replyText.normalize('NFC'));
-                if (b) { b.channel='whatsapp'; b.whatsappDelivered=Boolean(sendResult?.ok); if (sendResult&&!sendResult.ok) b.whatsappError=String(sendResult.error||'').slice(0,200); } }
-              await saveConversationsStore(env, targetEnv, store, fetchImpl); } } catch {}
-          stored++;
-        }
-      }
-    }
-    return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
+    return jsonResponse({ ok: true, stored }, 200, request);
   }
 
   const connectMatch = pathname.match(/^\/api\/admin\/integrations\/messenger\/(connect|replace-key|test|reconnect|disconnect)$/);
@@ -381,7 +145,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     let pageAccessToken = String(sec.pageAccessToken || sec.accessToken || '').trim();
     if (!pageAccessToken || pageAccessToken.includes('•')) pageAccessToken = prev?.pageAccessToken || '';
     let verifyToken = String(sec.verifyToken || pc.verifyToken || '').trim();
-    if (!verifyToken || verifyToken.includes('•') || verifyToken === 'kenax-messenger-2026') verifyToken = prev?.verifyToken || verifyToken;
+    if (!verifyToken || verifyToken.includes('•')) verifyToken = prev?.verifyToken || '';
     if (!/^\d{5,}$/.test(pageId)) return jsonResponse({ ok: false, tested: true, error: 'সঠিক Facebook Page ID দিন।', result: { ok: false, status: 'error', messageBn: 'সঠিক Facebook Page ID দিন।' } }, 400, request);
     if (pageAccessToken.length < 20 || /\s/.test(pageAccessToken)) return jsonResponse({ ok: false, tested: true, error: 'সঠিক Page Access Token দিন।', result: { ok: false, status: 'error', messageBn: 'সঠিক Page Access Token দিন।' } }, 400, request);
     if (verifyToken.length < 8 || /\s/.test(verifyToken)) return jsonResponse({ ok: false, tested: true, error: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন — Meta webhook-এ একই token বসাতে হবে।', result: { ok: false, status: 'error', messageBn: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন।' } }, 400, request);
@@ -413,20 +177,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       pageName = String(data.name || '');
     } catch { return jsonResponse({ ok: false, tested: true, error: 'Meta Graph-এ পৌঁছানো যায়নি।', result: { ok: false, status: 'error', messageBn: 'Meta Graph-এ পৌঁছানো যায়নি।' } }, 502, request); }
     const now = new Date().toISOString();
-    const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, pageId, pageName, webhookUrl, last4: pageAccessToken.slice(-4), verifyTokenLast4: verifyToken.slice(-4), lastTestedAt: now, updatedAt: now, lastWebhookAt: prev?.meta?.lastWebhookAt || null };
+    const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, pageId, pageName, webhookUrl, last4: pageAccessToken.slice(-4), lastTestedAt: now, updatedAt: now, lastWebhookAt: prev?.meta?.lastWebhookAt || null, lastWebhookDebug: prev?.meta?.lastWebhookDebug || null };
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_secret', await encryptSecret(JSON.stringify({ pageId, pageAccessToken, verifyToken }), env.INTEGRATIONS_ENCRYPTION_KEY));
-    // Guarantee Page-level webhook subscription for messages + feed comments
-    // (UI subscription alone proved unreliable for feed). Best-effort.
-    let subscribedFields = '';
-    try {
-      const subResp = await fetchImpl(`${GRAPH}/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=messages,feed`, { method: 'POST', headers: { Authorization: `Bearer ${pageAccessToken}` } });
-      const subData = await subResp.json().catch(() => null);
-      subscribedFields = subResp.ok && subData?.success ? 'messages,feed' : ('failed:' + String(subData?.error?.message || subResp.status).slice(0,120));
-    } catch (e) { subscribedFields = 'failed:' + String(e?.message||e).slice(0,120); }
-    meta.subscribedFields = subscribedFields;
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
-    await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
-    return jsonResponse({ ok: true, tested: true, configured: true, status: 'connected', last4: meta.last4, publicConfig: { pageId, pageName, webhookUrl }, result: { ok: true, status: 'connected', messageBn: `Messenger যাচাইকৃত ও সংযুক্ত (${pageName || pageId})। Meta app-এ webhook URL বসান: ${webhookUrl}`, extraMetrics: { configured: true, pageId, pageName, webhookUrl } } }, 200, request);
+    return jsonResponse({ ok: true, tested: true, configured: true, status: 'connected', last4: meta.last4, publicConfig: { pageId, pageName, webhookUrl }, result: { ok: true, status: 'connected', messageBn: `Messenger যাচাইকৃত ও সংযুক্ত (${pageName || pageId})। Meta app-এ webhook URL বসান: ${webhookUrl}`, extraMetrics: { configured: true, pageId, pageName, webhookUrl, subscribedFields } } }, 200, request);
   }
 
   return null;
@@ -441,8 +195,8 @@ export async function messengerSummaryEntry(env, targetEnv) {
     status: connected ? 'connected' : (meta?.status || 'not_configured'),
     disconnected: !connected,
     publicConfig: { pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '' },
-    secretMeta: meta?.configured ? { pageAccessToken: { configured: true, last4: meta.last4 || '', updatedAt: meta.updatedAt }, verifyToken: { configured: true, last4: meta.verifyTokenLast4 || '', updatedAt: meta.updatedAt } } : {},
-    extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null, subscribedFields: meta?.subscribedFields || '', lastWebhookDebug: meta?.lastWebhookDebug || null },
+    secretMeta: meta?.configured ? { pageAccessToken: { configured: true, last4: meta.last4 || '', updatedAt: meta.updatedAt } } : {},
+    extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null },
     updatedAt: meta?.updatedAt || null,
   };
 }

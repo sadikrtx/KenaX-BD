@@ -2520,10 +2520,12 @@ export async function handleAiAndChatRoutes({
         if (!text && !body.imageUrl) {
           return jsonResponse({ ok: false, error: 'empty_reply', message: 'Reply text is required.' }, 400, request, env);
         }
+        const cleanStaffName = String(body.staffName || auth.name || '').trim().slice(0, 60);
         const msg = {
-          id: `m-s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          id: String(body.messageId || '').trim().slice(0, 80) || `m-s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
           sender: 'staff',
-          staffName: String(auth.email || 'Staff').split('@')[0],
+          staffName: cleanStaffName && !cleanStaffName.includes('@') ? cleanStaffName : String(auth.email || 'Staff').split('@')[0],
+          staffId: String(body.staffId || auth.staffId || auth.uid || '').trim().slice(0, 80) || undefined,
           sourceBot: 'human',
           sourceBotLabel: 'Human',
           text: text || '[Image]',
@@ -2536,6 +2538,8 @@ export async function handleAiAndChatRoutes({
         conv.lastMessageAt = now;
         conv.updatedAt = now;
         conv.humanTakeover = true;
+        conv.takenOverBy = msg.staffName;
+        conv.lastStaffName = msg.staffName;
         conv.unreadCount = 0;
         await saveConversationsStore(env, bucket, store, fetchImpl);
         let messengerSend = null;
