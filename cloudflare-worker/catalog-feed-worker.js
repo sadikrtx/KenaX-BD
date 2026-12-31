@@ -127,8 +127,9 @@ function getProductRawImages(product) {
   if (Array.isArray(product.images) && product.images.length > 0) {
     return product.images.map((img) => String(img ?? '').trim());
   }
-  if (product.image && String(product.image).trim()) {
-    return [String(product.image).trim()];
+  const single = product.image || product.imageUrl || product.featuredImage;
+  if (single && String(typeof single==='object' ? (single.url||single.src||single.imageUrl||'') : single).trim()) {
+    return [String(typeof single==='object' ? (single.url||single.src||single.imageUrl||'') : single).trim()];
   }
   return [];
 }
@@ -357,7 +358,8 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
     if (!Number.isInteger(idx) || idx < 0 || idx > 50) {
       return new Response('Not found', { status: 404, headers: CORS_HEADERS });
     }
-    const projectId = (env && env.FIREBASE_PROJECT_ID) || DEFAULT_PROJECT_ID;
+    const envParam = url.searchParams.get('env');
+    const projectId = envParam === 'test' ? 'gen-lang-client-0077501500' : envParam === 'production' ? 'kenaxbd' : ((env && env.FIREBASE_PROJECT_ID) || DEFAULT_PROJECT_ID);
     const databaseId = (env && env.FIRESTORE_DATABASE_ID) || DEFAULT_DATABASE_ID;
     const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       projectId

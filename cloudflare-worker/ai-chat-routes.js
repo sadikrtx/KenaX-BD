@@ -1246,7 +1246,7 @@ async function loadMessengerGrounding(env, bucket, fetchImpl = fetch) {
 
 
 // Product cards for chat (storefront + admin inbox render same snapshots).
-function toChatProductCard(p) {
+function toChatProductCard(p, bucket) {
   if (!p || typeof p !== 'object') return null;
   const id = String(p.id || p.productId || p.slug || '').trim();
   const name = String(p.name || p.title || '').trim();
@@ -1254,11 +1254,15 @@ function toChatProductCard(p) {
   if (/test/i.test(`${name} ${p.sku || ''}`)) return null;
   const price = Math.round(Number(p.discountPrice || p.price || 0)) || 0;
   const orig = Math.round(Number(p.originalPrice || p.compareAtPrice || (p.discountPrice ? p.price : 0) || 0)) || 0;
-  const image = [p.image, p.featuredImage, Array.isArray(p.images) ? p.images[0] : ''].find((x) => typeof x === 'string' && x.trim()) || '';
+  const rawImage = [p.image, p.imageUrl, p.featuredImage, Array.isArray(p.images) ? p.images[0] : ''].map((x)=> x && typeof x==='object' ? (x.url||x.src||x.imageUrl||'') : x).find((x) => typeof x === 'string' && x.trim()) || '';
+  // Product photos are often base64 data URIs in Firestore; the storefront
+  // strips those before calling the Worker and XADIK drops them, leaving
+  // ছবি নেই. Serve the photo through the Worker's catalog-image route.
+  const image = /^https?:\/\//i.test(rawImage.trim()) ? rawImage.trim() : (id ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(id)}/0?env=${bucket === 'production' ? 'production' : 'test'}` : '');
   const out = p.manualOutOfStock === true || p.outOfStock === true || p.inStock === false;
-  return { id: id || name, name: name || id, price, ...(orig > price ? { originalPrice: orig } : {}), ...(image ? { image } : {}), ...(p.slug ? { slug: String(p.slug) } : {}), inStock: !out };
+  return { id: id || name, name: name || id, price, ...(orig > price ? { originalPrice: orig } : {}), ...(image ? { image, imageUrl: image } : {}), ...(p.slug ? { slug: String(p.slug) } : {}), inStock: !out };
 }
-function buildChatProductCards(productsList, question, replyText, resolvedProduct) {
+function buildChatProductCards(productsList, question, replyText, resolvedProduct, bucket) {
   const list = Array.isArray(productsList) ? productsList : [];
   if (!list.length) return [];
   const q = String(question || '');
@@ -1271,7 +1275,7 @@ function buildChatProductCards(productsList, question, replyText, resolvedProduc
     picked = list.filter((p)=>{const n=String(p?.name||'').toLowerCase(); return n.length>=4 && hay.includes(n);}).slice(0,6);
   }
   const seen=new Set(), out=[];
-  for (const p of picked) { const c=toChatProductCard(p); if(!c||seen.has(c.id)) continue; seen.add(c.id); out.push(c); }
+  for (const p of picked) { const c=toChatProductCard(p, bucket); if(!c||seen.has(c.id)) continue; seen.add(c.id); out.push(c); }
   return out.slice(0,6);
 }
 
@@ -4024,7 +4028,7 @@ export async function handleAiAndChatRoutes({
 
     const answerSourceLabel = ANSWER_SOURCE_LABELS[answerSource] || answerSource;
     const replyText = responsePayload.ok ? responsePayload.reply : '';
-    const productCards = responsePayload.ok ? buildChatProductCards(productsList, question, replyText, resolvedProduct) : [];
+    const productCards = responsePayload.ok ? buildChatProductCards(productsList, question, replyText, resolvedProduct, bucket) : [];
     if (productCards.length) { responsePayload.productCards = productCards; responsePayload.suggestedProducts = productCards; }
     const phoneToStore =
       !isOtherCustomerProbe
