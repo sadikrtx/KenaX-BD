@@ -29,7 +29,11 @@ import {
   isGenericCustomerName,
   resolveConversationChannel,
 } from './chatBotChannelHelpers.ts';
-import { normalizeAiEngineMeta } from './chatBotDisplayLabels.ts';
+import {
+  getCachedStaffMessageAuthor,
+  normalizeAiEngineMeta,
+  rememberStaffMessageAuthor,
+} from './chatBotDisplayLabels.ts';
 
 export function isGenericStaffFallback(v?: string | null): boolean {
   const s = String(v || '').trim().toLowerCase();
@@ -839,6 +843,14 @@ export function addUnifiedStaffReply(
     readStatus: 'read' as const,
     timestamp: nowIso,
   };
+  rememberStaffMessageAuthor({
+    messageId: nextMsg.id,
+    externalMessageId: nextMsg.externalMessageId,
+    conversationId: convId,
+    text: nextMsg.text,
+    staffId: options?.staffId,
+    staffName: isMerchantXadik ? staffName || 'XADIK' : staffName,
+  });
   let updatedPrimary: ChatBotConversation | null = null;
   const nextList = list.map((c, i) => {
     if (!isThreadMatchedBySelector(c, selector)) return c;
@@ -846,13 +858,17 @@ export function addUnifiedStaffReply(
     const mergedMessages = isPrimary
       ? dedupeConversationMessages([...(c.messages || []), nextMsg]).slice(-80)
       : dedupeConversationMessages(c.messages || []).slice(-80);
+    const preferredTakenOverBy = pickPreferredStaffName(
+      isMerchantXadik ? staffName || 'XADIK' : staffName,
+      c.takenOverBy
+    );
     const nextConv: ChatBotConversation = {
       ...c,
       humanTakeover: true,
       humanRequested: false,
       aiEnabled: false,
       unreadCount: 0,
-      takenOverBy: isMerchantXadik ? staffName || 'XADIK' : staffName,
+      takenOverBy: preferredTakenOverBy || staffName,
       takenOverAt: c.takenOverAt || nowIso,
       messages: mergedMessages,
       updatedAt: nowIso,
@@ -957,9 +973,18 @@ export function setUnifiedHumanTakeover(
   if (firstIdx < 0) return null;
   const nowIso = getCalibratedNowIso();
   let updatedPrimary: ChatBotConversation | null = null;
+  if (takeover) {
+    rememberStaffMessageAuthor({
+      conversationId: resolvedConvId,
+      staffName,
+    });
+  }
   const nextList = list.map((c, i) => {
     if (!isThreadMatchedBySelector(c, selector)) return c;
     const nextOutcome = !takeover && c.outcome === 'agent_handoff' ? 'inquiry' : c.outcome;
+    const nextTakenOverBy = takeover
+      ? pickPreferredStaffName(staffName, c.takenOverBy) || staffName
+      : undefined;
     const nextConv: ChatBotConversation = {
       ...c,
       humanTakeover: takeover,
@@ -967,8 +992,8 @@ export function setUnifiedHumanTakeover(
       aiEnabled: !takeover,
       outcome: nextOutcome,
       unreadCount: takeover ? 0 : c.unreadCount,
-      takenOverBy: takeover ? staffName : undefined,
-      takenOverAt: takeover ? c.takenOverAt || nowIso : undefined,
+      takenOverBy: nextTakenOverBy,
+      takenOverAt: takeover ? (c.humanTakeover && c.takenOverAt ? c.takenOverAt : nowIso) : undefined,
       updatedAt: nowIso,
     };
     if (i === firstIdx) updatedPrimary = nextConv;
@@ -1636,10 +1661,57 @@ export function filterAndSearchConversations(
 
 function mergeMessagesPreservingFullText(
   prevMsgs: ChatBotMessage[] = [],
-  nextMsgs: ChatBotMessage[] = []
+  nextMsgs: ChatBotMessage[] = [],
+  convId?: string
 ): ChatBotMessage[] {
-  if (!prevMsgs.length) return dedupeMessagesList(nextMsgs);
-  if (!nextMsgs.length) return dedupeMessagesList(prevMsgs);
+  const enrichStaffMsg = (msg: ChatBotMessage, fallback?: ChatBotMessage): ChatBotMessage => {
+    const isStaff =
+      msg.sender === 'staff' ||
+      msg.senderType === 'staff' ||
+      fallback?.sender === 'staff' ||
+      fallback?.senderType === 'staff';
+    if (!isStaff) {
+      return {
+        ...msg,
+        staffName: pickPreferredStaffName(msg.staffName, fallback?.staffName),
+        staffId: msg.staffId || fallback?.staffId,
+        aiEngine: msg.aiEngine || fallback?.aiEngine,
+        aiEngineLabel: msg.aiEngineLabel || fallback?.aiEngineLabel,
+      };
+    }
+    const cachedAuthor = getCachedStaffMessageAuthor({
+      messageId: msg.id || fallback?.id,
+      externalMessageId: msg.externalMessageId || fallback?.externalMessageId,
+      conversationId: convId,
+      text: msg.text || fallback?.text,
+      staffId: msg.staffId || fallback?.staffId,
+      staffName: msg.staffName || fallback?.staffName,
+    });
+    const bestStaffName = pickPreferredStaffName(
+      msg.staffName,
+      fallback?.staffName,
+      cachedAuthor
+    );
+    if (bestStaffName && !isGenericStaffFallback(bestStaffName)) {
+      rememberStaffMessageAuthor({
+        messageId: msg.id,
+        externalMessageId: msg.externalMessageId,
+        conversationId: convId,
+        text: msg.text || fallback?.text,
+        staffId: msg.staffId || fallback?.staffId,
+        staffName: bestStaffName,
+      });
+    }
+    return {
+      ...msg,
+      staffName: bestStaffName,
+      staffId: msg.staffId || fallback?.staffId,
+      senderType: msg.senderType || fallback?.senderType || 'staff',
+    };
+  };
+
+  if (!prevMsgs.length) return dedupeMessagesList(nextMsgs.map((nm) => enrichStaffMsg(nm)));
+  if (!nextMsgs.length) return dedupeMessagesList(prevMsgs.map((pm) => enrichStaffMsg(pm)));
   const prevById = new Map<string, ChatBotMessage>();
   for (const m of prevMsgs) {
     if (m?.id) prevById.set(m.id, m);
@@ -1653,40 +1725,47 @@ function mergeMessagesPreservingFullText(
       const keepPrevText =
         prevText.length > nextText.length &&
         (nextText.length === 0 || prevText.normalize('NFC').includes(nextText.normalize('NFC')));
-      return {
-        ...pm,
-        ...nm,
-        text: keepPrevText ? prevText : nextText,
-        timestamp:
-          nm.timestamp && !Number.isNaN(Date.parse(nm.timestamp))
-            ? nm.timestamp
-            : pm.timestamp || nm.timestamp,
-        sourceBot: nm.sourceBot || pm.sourceBot,
-        sourceBotLabel: nm.sourceBotLabel || pm.sourceBotLabel,
-      };
+      return enrichStaffMsg(
+        {
+          ...pm,
+          ...nm,
+          text: keepPrevText ? prevText : nextText,
+          timestamp:
+            nm.timestamp && !Number.isNaN(Date.parse(nm.timestamp))
+              ? nm.timestamp
+              : pm.timestamp || nm.timestamp,
+          sourceBot: nm.sourceBot || pm.sourceBot,
+          sourceBotLabel: nm.sourceBotLabel || pm.sourceBotLabel,
+        },
+        pm
+      );
     }
-    // Check if an identical sender message exists locally with fuller Bangla text
+    // Check if an identical sender message exists locally with fuller Bangla text or richer staff metadata
     const nextText = String(nm.text || '').normalize('NFC').trim();
     if (nextText) {
       const fullerMatch = prevMsgs.find((pmItem) => {
         if (pmItem.sender !== nm.sender) return false;
         const pNorm = String(pmItem.text || '').normalize('NFC').trim();
-        if (pNorm.length <= nextText.length || !pNorm.includes(nextText)) return false;
+        if (pNorm !== nextText && (pNorm.length <= nextText.length || !pNorm.includes(nextText))) return false;
         const tDiff = Math.abs(
           new Date(pmItem.timestamp || 0).getTime() - new Date(nm.timestamp || 0).getTime()
         );
-        return Number.isFinite(tDiff) && tDiff <= 120_000;
+        return Number.isFinite(tDiff) && tDiff <= 12_000_000;
       });
       if (fullerMatch) {
-        return {
-          ...nm,
-          text: fullerMatch.text,
-          sourceBot: nm.sourceBot || fullerMatch.sourceBot,
-          sourceBotLabel: nm.sourceBotLabel || fullerMatch.sourceBotLabel,
-        };
+        const keepFuller = String(fullerMatch.text || '').length > nextText.length;
+        return enrichStaffMsg(
+          {
+            ...nm,
+            text: keepFuller ? fullerMatch.text : nm.text,
+            sourceBot: nm.sourceBot || fullerMatch.sourceBot,
+            sourceBotLabel: nm.sourceBotLabel || fullerMatch.sourceBotLabel,
+          },
+          fullerMatch
+        );
       }
     }
-    return nm;
+    return enrichStaffMsg(nm);
   });
   return dedupeMessagesList([...result, ...prevMsgs]);
 }
@@ -1722,15 +1801,27 @@ export function mergeConversationsWithUnified(
     if (!item?.id) continue;
     const prev = map.get(item.id);
     if (!prev) {
+      const seededMessages = mergeMessagesPreservingFullText([], item.messages || [], item.id);
+      const seededStaffNames = seededMessages
+        .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+        .map((m) => m.staffName)
+        .reverse();
       map.set(item.id, {
         ...item,
-        messages: mergeMessagesPreservingFullText([], item.messages || []),
+        takenOverBy: item.humanTakeover
+          ? pickPreferredStaffName(item.takenOverBy, ...seededStaffNames)
+          : item.takenOverBy,
+        messages: seededMessages,
       });
       continue;
     }
     const prevUpdMs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
     const itemUpdMs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
-    const mergedMessages = mergeMessagesPreservingFullText(prev.messages || [], item.messages || []);
+    const mergedMessages = mergeMessagesPreservingFullText(
+      prev.messages || [],
+      item.messages || [],
+      item.id
+    );
     const fallbackCombined =
       (prev.messages?.length || 0) > mergedMessages.length
         ? dedupeMessagesList([...(item.messages || []), ...(prev.messages || [])])
@@ -1750,18 +1841,32 @@ export function mergeConversationsWithUnified(
       latestMerchantReplyMs > 0 &&
       latestMerchantReplyMs >= itemUpdMs - 2_000;
     const preferLocalHumanState = prevUpdMs > itemUpdMs || hasUnrefutedMerchantTakeover;
+    const effectiveHumanTakeover = preferLocalHumanState
+      ? Boolean(prev.humanTakeover)
+      : Boolean(item.humanTakeover);
+    const staffMsgNames = fallbackCombined
+      .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+      .map((m) => m.staffName)
+      .reverse();
     map.set(item.id, {
       ...prev,
       ...item,
       messages: fallbackCombined,
       sourceBot: item.sourceBot || prev.sourceBot,
       sourceBotLabel: item.sourceBotLabel || prev.sourceBotLabel,
-      humanTakeover: preferLocalHumanState ? Boolean(prev.humanTakeover) : Boolean(item.humanTakeover),
+      humanTakeover: effectiveHumanTakeover,
       humanRequested: preferLocalHumanState
         ? Boolean(prev.humanRequested)
         : (item.humanRequested ?? prev.humanRequested ?? false),
       aiEnabled: preferLocalHumanState ? prev.aiEnabled : item.aiEnabled,
-      takenOverBy: preferLocalHumanState ? prev.takenOverBy : item.takenOverBy,
+      takenOverBy: effectiveHumanTakeover
+        ? pickPreferredStaffName(
+            preferLocalHumanState ? prev.takenOverBy : item.takenOverBy,
+            prev.takenOverBy,
+            item.takenOverBy,
+            ...staffMsgNames
+          )
+        : undefined,
       takenOverAt: preferLocalHumanState ? prev.takenOverAt : item.takenOverAt,
       unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
       customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,

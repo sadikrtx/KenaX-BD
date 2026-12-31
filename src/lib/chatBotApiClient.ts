@@ -21,6 +21,7 @@ import {
   markUnifiedConversationRead,
   mergeConversationsWithUnified,
   mergeDuplicateCustomerMemories,
+  pickPreferredStaffName,
   purgeUnifiedBotTestConversations,
   reconcileUnifiedConversationFromServer,
   setUnifiedCustomerBlocked,
@@ -635,7 +636,23 @@ export async function sendStaffHumanReply(
       }
       if (data?.conversation) {
         const reconciled = reconcileUnifiedConversationFromServer(data.conversation);
-        return reconciled || localUpdated || data.conversation;
+        const target = reconciled || localUpdated || data.conversation;
+        if (options?.staffName && target) {
+          return {
+            ...target,
+            takenOverBy: pickPreferredStaffName(options.staffName, target.takenOverBy) || options.staffName,
+            messages: (target.messages || []).map((m: any) =>
+              m?.id === msgId || m?.externalMessageId === msgId
+                ? {
+                    ...m,
+                    staffName: pickPreferredStaffName(m.staffName, options.staffName) || options.staffName,
+                    staffId: m.staffId || options.staffId,
+                  }
+                : m
+            ),
+          };
+        }
+        return target;
       }
     } else if (!localUpdated) {
       const data = await res.json().catch(() => ({}));

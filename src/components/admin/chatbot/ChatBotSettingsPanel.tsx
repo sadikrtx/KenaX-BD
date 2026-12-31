@@ -9,10 +9,12 @@ import {
   Loader2,
   RotateCcw,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
+  ChatBotAutoHandoverConfig,
   ChatBotProfileConfig,
   ChatBotProfileTemplateTabs,
   ChatBotWorkingHoursConfig,
@@ -20,6 +22,18 @@ import type {
   SiteSettings,
 } from '../../../types';
 import { resolveStoreProfileChannels } from '../../../lib/chatBotBrainEngine';
+import { normalizeAutoHandoverConfig } from '../../../lib/chatAutoHandover';
+import {
+  getStaffChatSoundEnabled,
+  installChatAudioUnlock,
+  playMessengerNotificationSound,
+  setStaffChatSoundEnabled,
+  subscribeStaffChatSoundPref,
+} from '../../../lib/chatNotificationSound';
+import {
+  getStaffChatSoundPrefFromDB,
+  saveStaffChatSoundPrefToDB,
+} from '../../../lib/firebase';
 import {
   AI_ENGINE_LIST,
   DEFAULT_ENGINE_TEMPLATE_TABS,
@@ -39,6 +53,7 @@ export interface ChatBotSettingsDraft {
   aiBotWelcomeMessage: string;
   aiBotPrompt: string;
   aiBotWorkingHours: ChatBotWorkingHoursConfig;
+  aiBotAutoHandover: ChatBotAutoHandoverConfig;
   aiBotActiveBrainId: string;
   aiBotProfiles: Record<string, ChatBotProfileConfig>;
 }
@@ -48,6 +63,7 @@ interface ChatBotSettingsPanelProps {
   aiKeyStatuses?: Record<string, AiProviderKeyStatus>;
   siteSettings: SiteSettings;
   products?: Product[];
+  currentStaff?: { id?: string; name?: string; email?: string; role?: string } | null;
   draft: ChatBotSettingsDraft;
   onChangeDraft: (updater: (prev: ChatBotSettingsDraft) => ChatBotSettingsDraft) => void;
   hasUnsavedChanges: boolean;
@@ -212,6 +228,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   aiKeyStatuses = {},
   siteSettings,
   products = [],
+  currentStaff,
   draft,
   onChangeDraft,
   hasUnsavedChanges,
@@ -231,8 +248,48 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
 }) => {
   const storeChannels = useMemo(() => resolveStoreProfileChannels(siteSettings), [siteSettings]);
 
+  const staffSoundPrefKey = useMemo(
+    () => currentStaff?.id || currentStaff?.email || currentStaff?.name || 'default',
+    [currentStaff?.id, currentStaff?.email, currentStaff?.name]
+  );
+  const [staffSoundEnabled, setStaffSoundEnabled] = useState<boolean>(() =>
+    getStaffChatSoundEnabled(staffSoundPrefKey)
+  );
+
+  useEffect(() => {
+    installChatAudioUnlock();
+  }, []);
+
+  useEffect(() => {
+    const localVal = getStaffChatSoundEnabled(staffSoundPrefKey);
+    setStaffSoundEnabled(localVal);
+    const unsub = subscribeStaffChatSoundPref(staffSoundPrefKey, setStaffSoundEnabled);
+    if (!currentStaff?.id) return unsub;
+    let cancelled = false;
+    void getStaffChatSoundPrefFromDB(currentStaff.id).then((dbVal) => {
+      if (cancelled || dbVal === null) return;
+      setStaffSoundEnabled(dbVal);
+      setStaffChatSoundEnabled(staffSoundPrefKey, dbVal);
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [staffSoundPrefKey, currentStaff?.id]);
+
+  const handleToggleStaffSound = (next: boolean) => {
+    setStaffSoundEnabled(next);
+    setStaffChatSoundEnabled(staffSoundPrefKey, next);
+    if (currentStaff?.id) {
+      void saveStaffChatSoundPrefToDB(currentStaff.id, next);
+    }
+    if (next) {
+      playMessengerNotificationSound('admin');
+    }
+  };
+
   // SINGLE open accordion state across the entire tab — ALL closed by default!
-  // Values: null | `engine:<brainId>` | 'store' | 'danger'
+  // Values: null | `engine:<brainId>` | 'handover' | 'store' | 'danger'
   const [openAccordion, setOpenAccordion] = useState<string | null>(null);
 
   // Per-engine drafts kept safely in state until Save / Cancel (never lost when switching rows)
@@ -1294,7 +1351,132 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           </CollapsiblePanel>
         </section>
 
-        {/* 4. দোকানের তথ্য — Closed accordion row, plain definition list */}
+        {/* 4. শব্দ ও AI হ্যান্ডওভার — Collapsed by default, clean Bangla label + controls */}
+        <section
+          ref={(el) => {
+            sectionRefs.current.handover = el;
+          }}
+          className={cardCls}
+        >
+          <button
+            id="chatbot-handover-trigger"
+            type="button"
+            aria-expanded={openAccordion === 'handover'}
+            aria-controls="chatbot-handover-panel"
+            data-testid="chatbot-handover-trigger"
+            onClick={() => toggleAccordion('handover')}
+            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
+          >
+            <span className="text-[15px] font-medium text-[#1F2937] dark:text-white leading-[1.4]">
+              শব্দ ও AI হ্যান্ডওভার
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-[#6B7280] shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
+                openAccordion === 'handover' ? 'rotate-180 text-[#0F766E]' : ''
+              }`}
+            />
+          </button>
+
+          <CollapsiblePanel
+            open={openAccordion === 'handover'}
+            panelId="chatbot-handover-panel"
+            labelledBy="chatbot-handover-trigger"
+          >
+            {(() => {
+              const handoverCfg = normalizeAutoHandoverConfig(draft.aiBotAutoHandover);
+              const updateHandover = (patch: Partial<ChatBotAutoHandoverConfig>) => {
+                setJustSaved(false);
+                setSaveError(null);
+                onChangeDraft((prev) => ({
+                  ...prev,
+                  aiBotAutoHandover: normalizeAutoHandoverConfig({
+                    ...normalizeAutoHandoverConfig(prev.aiBotAutoHandover),
+                    ...patch,
+                  }),
+                }));
+              };
+              return (
+                <div className="border-t border-[#E7E2D9] dark:border-slate-800 px-4 sm:px-5 divide-y divide-[#E7E2D9] dark:divide-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-3 py-3.5 min-h-[52px]">
+                    <label
+                      htmlFor="chatbot-staff-sound-switch"
+                      className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
+                    >
+                      নতুন মেসেজের শব্দ
+                    </label>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="chatbot-test-sound-btn"
+                        onClick={() => playMessengerNotificationSound('admin')}
+                        className="min-h-[36px] px-3 rounded-[9px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-[#FAF8F4] dark:hover:bg-slate-800 text-[13px] font-medium text-[#0F766E] dark:text-teal-400 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                      >
+                        <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>শব্দ পরীক্ষা</span>
+                      </button>
+                      <button
+                        id="chatbot-staff-sound-switch"
+                        type="button"
+                        role="switch"
+                        aria-checked={staffSoundEnabled}
+                        aria-label="নতুন মেসেজের শব্দ"
+                        data-testid="chatbot-staff-sound-switch"
+                        onClick={() => handleToggleStaffSound(!staffSoundEnabled)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#111827] ${
+                          staffSoundEnabled
+                            ? 'bg-[#0F766E] border-[#0F766E]'
+                            : 'bg-[#D1D5DB] dark:bg-slate-700 border-[#C5CBD3] dark:border-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 motion-reduce:transition-none ${
+                            staffSoundEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  <CleanSwitch
+                    id="chatbot-auto-handover-switch"
+                    label="অটো AI হ্যান্ডওভার"
+                    checked={handoverCfg.enabled}
+                    onChange={(enabled) => updateHandover({ enabled })}
+                  />
+
+                  <div className="py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <label
+                      htmlFor="chatbot-handover-minutes"
+                      className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5]"
+                    >
+                      AI-তে ফেরত যাওয়ার সময় (মিনিট)
+                    </label>
+                    <input
+                      id="chatbot-handover-minutes"
+                      type="number"
+                      min={1}
+                      max={60}
+                      step={1}
+                      disabled={!handoverCfg.enabled}
+                      data-testid="chatbot-handover-minutes-input"
+                      value={handoverCfg.timeoutMinutes}
+                      onChange={(e) => {
+                        const num = Number(e.target.value);
+                        if (!Number.isFinite(num)) return;
+                        updateHandover({
+                          timeoutMinutes: Math.max(1, Math.min(60, Math.round(num))),
+                        });
+                      }}
+                      className={`${inputCls} sm:w-28 tabular-nums`}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+          </CollapsiblePanel>
+        </section>
+
+        {/* 5. দোকানের তথ্য — Closed accordion row, plain definition list */}
         <section
           ref={(el) => {
             sectionRefs.current.store = el;

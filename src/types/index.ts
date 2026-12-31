@@ -2104,6 +2104,7 @@ export interface SiteSettings {
   aiBotOrderFlow?: ChatBotOrderFlowConfig;
   aiBotActiveBrainId?: string;
   aiBotProfiles?: Record<string, ChatBotProfileConfig>;
+  aiBotAutoHandover?: ChatBotAutoHandoverConfig;
   aiBotPromptLastSavedAt?: string;
   aiAssistantSettings?: AiAssistantSetupConfig;
   chatWidgetAppearance?: ChatWidgetAppearanceConfig;
@@ -2645,6 +2646,11 @@ export interface ChatBotWorkingHoursConfig {
   startTime: string; // "09:00"
   endTime: string; // "23:00"
   offHoursMessage: string;
+}
+
+export interface ChatBotAutoHandoverConfig {
+  enabled: boolean;
+  timeoutMinutes: number;
 }
 
 export interface ChatBotOrderFlowConfig {

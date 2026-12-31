@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type {
   AiBrainConfig,
+  ChatBotAutoHandoverConfig,
   ChatBotOrderFlowConfig,
   ChatBotProfileConfig,
   ChatBotRetentionConfig,
@@ -21,7 +22,9 @@ import type {
   OrderStatus,
   Product,
   SiteSettings,
+  StaffUser,
 } from '../../types';
+import { normalizeAutoHandoverConfig } from '../../lib/chatAutoHandover';
 import { DEFAULT_CHATBOT_RULES } from '../../data/defaultChatBotRules';
 import {
   DEFAULT_FALLBACK_MESSAGE,
@@ -80,6 +83,7 @@ function toBnBadgeDigits(value: number): string {
 export interface AdminChatBotProps {
   currentRole?: string;
   currentStaff?: { id?: string; name?: string; email?: string; role?: string } | null;
+  staffList?: StaffUser[];
   siteSettings: SiteSettings;
   onUpdateSettings: (next: SiteSettings) => Promise<void> | void;
   orders: Order[];
@@ -114,6 +118,7 @@ interface SettingsDraft {
   aiBotWelcomeMessage: string;
   aiBotPrompt: string;
   aiBotWorkingHours: ChatBotWorkingHoursConfig;
+  aiBotAutoHandover: ChatBotAutoHandoverConfig;
   aiBotActiveBrainId: string;
   aiBotProfiles: Record<string, ChatBotProfileConfig>;
 }
@@ -134,6 +139,7 @@ function buildSettingsDraft(siteSettings: SiteSettings): SettingsDraft {
       ...DEFAULT_WORKING_HOURS_CONFIG,
       ...(siteSettings.aiBotWorkingHours || {}),
     },
+    aiBotAutoHandover: normalizeAutoHandoverConfig(siteSettings.aiBotAutoHandover),
     aiBotActiveBrainId:
       siteSettings.aiBotActiveBrainId ||
       (siteSettings.aiBotEnabled === false ? 'brain-off' : 'brain-kenax-default'),
@@ -170,6 +176,7 @@ function defaultDateRange(): { from: string; to: string } {
 
 export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   currentStaff,
+  staffList = [],
   siteSettings,
   onUpdateSettings,
   orders,
@@ -646,6 +653,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         aiBotWelcomeMessage: nextWelcome,
         aiBotPrompt: nextPersona,
         aiBotWorkingHours: draft.aiBotWorkingHours,
+        aiBotAutoHandover: normalizeAutoHandoverConfig(draft.aiBotAutoHandover),
         aiBotActiveBrainId: draft.aiBotActiveBrainId,
         aiBotProfiles: draft.aiBotProfiles,
         aiBotPromptLastSavedAt: nowIso,
@@ -678,6 +686,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         systemPrompt: compiledSystemPrompt,
         language: nextLanguage,
         aiBotWorkingHours: draft.aiBotWorkingHours,
+        aiBotAutoHandover: normalizeAutoHandoverConfig(draft.aiBotAutoHandover),
         aiBotActiveBrainId: draft.aiBotActiveBrainId,
         aiBotProfiles: draft.aiBotProfiles,
         profileTemplates: nextTemplates,
@@ -924,9 +933,13 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             brains={brains}
             activeBrain={activeBrain}
             retention={retention}
+            siteSettings={siteSettings}
             initialOpenConversationId={openConversationId}
             currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
             currentStaffId={currentStaff?.id}
+            currentStaffEmail={currentStaff?.email}
+            currentStaff={currentStaff}
+            staffList={staffList}
             products={products}
             onRetentionUpdated={(nextRet) =>
               setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
@@ -950,6 +963,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                   aiKeyStatuses={aiKeyStatuses}
                   siteSettings={siteSettings}
                   products={products}
+                  currentStaff={currentStaff}
                   draft={draft}
                   onChangeDraft={(updater) => setDraft((prev) => updater(prev))}
                   hasUnsavedChanges={hasUnsavedChanges}

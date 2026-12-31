@@ -6955,6 +6955,38 @@ export function subscribeToStaffOrderSeenState(
   });
 }
 
+export async function getStaffChatSoundPrefFromDB(staffId: string): Promise<boolean | null> {
+  if (!staffId || !auth?.currentUser) return null;
+  try {
+    const snap = await getDoc(doc(db, 'staffPreferences', staffId));
+    if (!snap.exists()) return null;
+    const raw = snap.data()?.chatSoundEnabled;
+    return typeof raw === 'boolean' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveStaffChatSoundPrefToDB(
+  staffId: string,
+  enabled: boolean
+): Promise<void> {
+  if (!staffId || !auth?.currentUser) return;
+  try {
+    await setDoc(
+      doc(db, 'staffPreferences', staffId),
+      {
+        staffId,
+        chatSoundEnabled: Boolean(enabled),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Gracefully keep localStorage copy if offline or non-Firebase-Auth local dev
+  }
+}
+
 // ----------------------------------------------------
 // Customer Internal Staff Notes (Staff-Only Collection)
 // ----------------------------------------------------

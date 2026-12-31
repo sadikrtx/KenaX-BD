@@ -5512,6 +5512,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <AdminChatBot
               currentRole={activeRole}
               currentStaff={currentStaff}
+              staffList={staffList}
               siteSettings={settings}
               onUpdateSettings={async (newSet) => {
                 await onUpdateSettings(newSet);

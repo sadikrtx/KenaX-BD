@@ -18,6 +18,8 @@ import {
   Copy,
   Loader2,
   ShieldCheck,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { WhatsAppIcon as SiWhatsapp, TelegramIcon as SiTelegram, MessengerIcon as SiMessenger } from './common/BrandSocialIcons';
 import { CustomerRecord, SiteSettings, Order, Product } from '../types';
@@ -110,6 +112,18 @@ import {
   toProductCardSnapshots,
 } from '../lib/chatBotProductCards';
 import { normalizeAiEngineMeta } from '../lib/chatBotDisplayLabels';
+import {
+  getCustomerChatSoundEnabled,
+  installChatAudioUnlock,
+  normalizeSoundDedupeText,
+  playMessengerNotificationSound,
+  pruneSeenIdSet,
+  setCustomerChatSoundEnabled,
+} from '../lib/chatNotificationSound';
+import {
+  normalizeAutoHandoverConfig,
+  resolveAutoAiHandoverState,
+} from '../lib/chatAutoHandover';
 
 interface CustomerFloatingChatProps {
   currentCustomer: CustomerRecord | null;
@@ -575,8 +589,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const botName = configuredBotName;
   const widgetHeaderTitle = configuredBotName;
   const widgetHeaderSubtitle = undefined;
-  const widgetSoundEnabled = widgetAppearance?.soundEnabled !== false;
   const widgetUnreadEnabled = widgetAppearance?.unreadBadge !== false;
+  const [customerSoundEnabled, setCustomerSoundEnabled] = useState<boolean>(() =>
+    getCustomerChatSoundEnabled()
+  );
 
   // Use sessionStorage (per-tab visitor session) so new customer sessions never merge into old threads
   const [serverConversationId, setServerConversationIdState] = useState<string | undefined>(() => {
@@ -609,6 +625,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     name: botName,
   });
   const seenStaffMsgIdsRef = useRef<Set<string>>(new Set());
+  const mountSoundCutoffMsRef = useRef<number>(Date.now());
+  const seenIncomingReplyKeysRef = useRef<Set<string> | null>(null);
   const lastCustomerSendRef = useRef<{ text: string; atMs: number } | null>(null);
   const msgSeqRef = useRef<number>(1);
   const nextMsgSeq = () => ++msgSeqRef.current;
@@ -628,23 +646,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     return sortChatBotMessagesChronologically(deduped);
   };
 
-  const playReplyChime = () => {
-    if (!widgetSoundEnabled || typeof window === 'undefined') return;
-    try {
-      const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(660, ctx.currentTime);
-      gain.gain.setValueAtTime(0.04, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.2);
-    } catch {}
+  useEffect(() => {
+    installChatAudioUnlock();
+  }, []);
+
+  const handleToggleCustomerSound = () => {
+    const next = !customerSoundEnabled;
+    setCustomerSoundEnabled(next);
+    setCustomerChatSoundEnabled(next);
+    if (next) {
+      playMessengerNotificationSound('customer');
+    }
   };
 
   useEffect(() => {
@@ -844,7 +856,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         if (activeChatModal === 'none' && widgetUnreadEnabled) {
           setHasUnread(true);
         }
-        playReplyChime();
       }
     };
 
@@ -988,7 +999,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     widgetCustomerPhone,
     activeChatModal,
     widgetUnreadEnabled,
-    widgetSoundEnabled,
     isXadikActive,
     xadikWidgetState.widgetId,
     activeEngineMeta.brainId,
@@ -1143,6 +1153,47 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       },
     ];
   });
+
+  // Play Messenger notification chime ONCE for any genuine new bot/staff message after mount
+  useEffect(() => {
+    if (seenIncomingReplyKeysRef.current === null) {
+      const seed = new Set<string>();
+      for (const m of aiMessages) {
+        if (!m || m.sender === 'customer') continue;
+        if (m.id) seed.add(`id:${m.id}`);
+        const norm = normalizeSoundDedupeText(m.text);
+        if (norm) seed.add(`txt:${m.sender}:${norm}`);
+      }
+      seenIncomingReplyKeysRef.current = seed;
+      return;
+    }
+
+    const seen = seenIncomingReplyKeysRef.current;
+    let shouldPlay = false;
+    const recencyCutoffMs = mountSoundCutoffMsRef.current - 5_000;
+
+    for (const m of aiMessages) {
+      if (!m || m.sender === 'customer' || m.id?.startsWith('welcome-')) continue;
+      const idKey = m.id ? `id:${m.id}` : '';
+      const norm = normalizeSoundDedupeText(m.text);
+      const txtKey = norm ? `txt:${m.sender}:${norm}` : '';
+      const alreadySeen = (idKey && seen.has(idKey)) || (txtKey && seen.has(txtKey));
+
+      if (idKey) seen.add(idKey);
+      if (txtKey) seen.add(txtKey);
+
+      if (!alreadySeen) {
+        const msgMs = Date.parse(m.rawTimestamp || '') || Date.now();
+        if (msgMs >= recencyCutoffMs) {
+          shouldPlay = true;
+        }
+      }
+    }
+    pruneSeenIdSet(seen, 600);
+    if (shouldPlay && customerSoundEnabled) {
+      playMessengerNotificationSound('customer');
+    }
+  }, [aiMessages, customerSoundEnabled]);
 
   // Sync un-interacted welcome bubble text when active engine / XADIK state changes
   useEffect(() => {
@@ -2014,12 +2065,28 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       setIsAiThinking(false);
     }, 28_000);
 
-    // If staff/merchant has taken over this conversation, pause AI auto-reply and forward message to Inbox
+    // If staff/merchant has taken over this conversation (and auto handover timeout has NOT expired), pause AI auto-reply
     const rawCheckPhone = currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || '';
     const activeUnifiedConv =
       (serverConversationId ? getUnifiedConversationById(serverConversationId) : null) ||
       (rawCheckPhone ? getUnifiedConversationByPhone(rawCheckPhone) : null);
-    if (isHumanTakeoverActive || activeUnifiedConv?.humanTakeover) {
+    const localHandoverState = resolveAutoAiHandoverState(
+      activeUnifiedConv || { humanTakeover: isHumanTakeoverActive },
+      siteSettings.aiBotAutoHandover,
+      calibratedNowMs,
+      { aiGloballyEnabled: siteSettings.aiBotEnabled !== false && !xadikWidgetState.botOff }
+    );
+    const effectiveHumanPaused =
+      (isHumanTakeoverActive || Boolean(activeUnifiedConv?.humanTakeover)) &&
+      !localHandoverState.expired;
+    if ((isHumanTakeoverActive || activeUnifiedConv?.humanTakeover) && localHandoverState.expired) {
+      const expiredId = activeUnifiedConv?.id || serverConversationId;
+      setIsHumanTakeoverActive(false);
+      if (expiredId) {
+        setUnifiedHumanTakeover(expiredId, false, 'Staff', rawCheckPhone || undefined);
+      }
+    }
+    if (effectiveHumanPaused) {
       const targetId = activeUnifiedConv?.id || serverConversationId;
       const savedId = recordStorefrontChatExchange({
         conversationId: targetId,
@@ -2296,6 +2363,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               provider: effectiveProviderKey,
               aiBotActiveBrainId: activeEngineMeta.brainId,
               aiBotShowExactStock: siteSettings.aiBotShowExactStock,
+              aiBotAutoHandover: normalizeAutoHandoverConfig(siteSettings.aiBotAutoHandover),
               whatsappNumber: officialAgentNumber,
               officialWhatsAppAgentNumber: officialAgentNumber,
               whatsappSuperAdminNumber: superAdminNumber,
@@ -2416,6 +2484,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 maxTokens: siteSettings.aiAssistantSettings?.maxTokens,
                 aiBotName: botName,
                 aiBotActiveBrainId: activeEngineMeta.brainId,
+                aiBotAutoHandover: normalizeAutoHandoverConfig(siteSettings.aiBotAutoHandover),
               },
               productsList: enrichedProducts.slice(0, 25).map((p: any) => {
                 const pickWorkerImg = (raw: any): string | undefined => {
@@ -3826,6 +3895,27 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {/* Customer Notification Sound Toggle */}
+                  <button
+                    type="button"
+                    onClick={handleToggleCustomerSound}
+                    aria-pressed={customerSoundEnabled}
+                    data-testid="customer-chat-sound-toggle"
+                    title={customerSoundEnabled ? 'মেসেজ সাউন্ড: চালু' : 'মেসেজ সাউন্ড: বন্ধ'}
+                    aria-label={customerSoundEnabled ? 'সাউন্ড বন্ধ করুন' : 'সাউন্ড চালু করুন'}
+                    className={`p-2 rounded-xl border transition-colors flex items-center justify-center cursor-pointer ${
+                      customerSoundEnabled
+                        ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[#0F766E] dark:text-teal-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+                    }`}
+                  >
+                    {customerSoundEnabled ? (
+                      <Volume2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <VolumeX className="w-4 h-4 shrink-0" />
+                    )}
+                  </button>
+
                   {/* Customer Support Channels Dropdown (Call Icon with Border Lighting) */}
                   <div className="relative group/callbtn" ref={supportMenuRef}>
                     {/* Glowing Border Lighting Aura */}

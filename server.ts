@@ -12,6 +12,7 @@ import nodemailer from "nodemailer";
 import { searchCatalogHierarchicalMatrix } from "./src/lib/chatBotRuleMatcher.ts";
 import { mountChatBotAndAiBrainRoutes } from "./src/server/chatBotRoutes.ts";
 import { chatBotStore } from "./src/db/chatBotStore.ts";
+import { resolveAutoAiHandoverState } from "./src/lib/chatAutoHandover.ts";
 import { mountIntegrationRoutes } from "./src/server/integrationRoutes.ts";
 import { mountCodCollectionRoutes } from "./src/server/codCollectionRoutes.ts";
 import { registerTelegramAutomationRoutes } from "./src/server/telegramRoutes.ts";
@@ -5318,26 +5319,35 @@ async function sendOrderWhatsAppNotification(order: any, appEnv: AppEnv = 'test'
         (reqConvId ? chatBotStore.getConversation(reqConvId).conversation : null) ||
         (checkPhoneForTakeover ? chatBotStore.getConversation(`cust-${checkPhoneForTakeover}`).conversation : null);
       if (existingStoreConv?.humanTakeover) {
-        const nowPauseIso = new Date().toISOString();
-        const updatedConv = chatBotStore.appendConversationTurn({
-          conversationId: existingStoreConv.id,
-          visitorIp: reqClientIp,
-          botId: activeBotId,
-          botName: activeBotName,
-          customerMessage: { id: `u-${Date.now()}`, sender: 'customer', text: userText, timestamp: nowPauseIso },
-          customerPhone: checkPhoneForTakeover || existingStoreConv.customerPhone,
-          customerName: orderContext?.customerName || existingStoreConv.customerName,
-          isTest: isTestTurn,
+        const handoverCfg = botSettings?.aiBotAutoHandover || chatBotStore.getAutoHandoverConfig();
+        const handoverState = resolveAutoAiHandoverState(existingStoreConv, handoverCfg, Date.now(), {
+          aiGloballyEnabled: botSettings?.aiBotEnabled !== false,
         });
-        return res.json({
-          reply: '',
-          humanTakeover: true,
-          conversationId: updatedConv.id,
-          botId: activeBotId,
-          botName: activeBotName,
-          source: 'human-takeover-paused',
-          serverTime: nowPauseIso,
-        });
+        if (handoverState.expired) {
+          chatBotStore.releaseHumanTakeover(existingStoreConv.id);
+          existingStoreConv.humanTakeover = false;
+        } else {
+          const nowPauseIso = new Date().toISOString();
+          const updatedConv = chatBotStore.appendConversationTurn({
+            conversationId: existingStoreConv.id,
+            visitorIp: reqClientIp,
+            botId: activeBotId,
+            botName: activeBotName,
+            customerMessage: { id: `u-${Date.now()}`, sender: 'customer', text: userText, timestamp: nowPauseIso },
+            customerPhone: checkPhoneForTakeover || existingStoreConv.customerPhone,
+            customerName: orderContext?.customerName || existingStoreConv.customerName,
+            isTest: isTestTurn,
+          });
+          return res.json({
+            reply: '',
+            humanTakeover: true,
+            conversationId: updatedConv.id,
+            botId: activeBotId,
+            botName: activeBotName,
+            source: 'human-takeover-paused',
+            serverTime: nowPauseIso,
+          });
+        }
       }
 
       const guardrailCheck = detectGuardrailProbe(userText);

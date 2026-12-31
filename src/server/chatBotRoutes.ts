@@ -19,6 +19,7 @@ import {
 } from '../lib/chatBotBrainEngine.ts';
 import { evaluateChatBotRules } from '../lib/chatBotRuleMatcher.ts';
 import { normalizeAiEngineMeta } from '../lib/chatBotDisplayLabels.ts';
+import { resolveAutoAiHandoverState } from '../lib/chatAutoHandover.ts';
 import { getProductTotalStock } from '../utils/stockUtils.ts';
 import { DEFAULT_CHATBOT_RULES } from '../data/defaultChatBotRules.ts';
 import type {
@@ -579,25 +580,34 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         timestamp: nowIso,
       };
 
-      // 1. Human Takeover Pause (§6): while a human staff is handling, bot stays paused
+      // 1. Human Takeover Pause (§6): while a human staff is handling (and auto handover timeout hasn't expired), bot stays paused
       if (existingConv && existingConv.humanTakeover) {
-        const updatedConv = store.appendConversationTurn({
-          conversationId: existingConv.id,
-          visitorIp,
-          botId: brainId,
-          botName,
-          customerMessage: customerMsg,
-          isTest,
+        const handoverCfg = botSettings.aiBotAutoHandover || store.getAutoHandoverConfig();
+        const handoverState = resolveAutoAiHandoverState(existingConv, handoverCfg, Date.now(), {
+          aiGloballyEnabled: botSettings.aiBotEnabled !== false,
         });
-        return res.json({
-          reply: '',
-          humanTakeover: true,
-          conversationId: updatedConv.id,
-          botId: brainId,
-          botName,
-          sessionMemory: updatedConv.sessionMemory,
-          source: 'human-takeover-paused',
-        });
+        if (handoverState.expired) {
+          store.releaseHumanTakeover(existingConv.id);
+          existingConv.humanTakeover = false;
+        } else {
+          const updatedConv = store.appendConversationTurn({
+            conversationId: existingConv.id,
+            visitorIp,
+            botId: brainId,
+            botName,
+            customerMessage: customerMsg,
+            isTest,
+          });
+          return res.json({
+            reply: '',
+            humanTakeover: true,
+            conversationId: updatedConv.id,
+            botId: brainId,
+            botName,
+            sessionMemory: updatedConv.sessionMemory,
+            source: 'human-takeover-paused',
+          });
+        }
       }
 
       // Build merged session memory (Layer 1: §5a)
@@ -1031,10 +1041,22 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   // Lightweight polling for storefront widget to display live human takeover replies (§6)
   app.get('/api/chatbot/conversation/:id/poll', (req, res) => {
     try {
-      const { conversation } = store.getConversation(req.params.id);
+      let { conversation } = store.getConversation(req.params.id);
       const serverTime = new Date().toISOString();
       if (!conversation) {
         return res.json({ found: false, exists: false, humanTakeover: false, messages: [], serverTime });
+      }
+      if (conversation.humanTakeover) {
+        const blockedIps = getBlockedIpsSet();
+        const isIpBlocked = Boolean(conversation.visitorIp && blockedIps.has(conversation.visitorIp));
+        const handoverState = resolveAutoAiHandoverState(
+          isIpBlocked ? { ...conversation, isBlockedIp: true } : conversation,
+          store.getAutoHandoverConfig(),
+          Date.now()
+        );
+        if (handoverState.expired) {
+          conversation = store.releaseHumanTakeover(conversation.id) || conversation;
+        }
       }
       res.json({
         found: true,
@@ -1822,6 +1844,25 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       res.json({ ok: true, removedCount });
     } catch (err: any) {
       res.status(500).json({ error: 'সব চ্যাট মুছতে ব্যর্থ', details: err.message });
+    }
+  });
+
+  // Update chatbot settings (incl. Auto AI Handover timeout)
+  app.put('/api/admin/chatbot/settings', requireAuthenticatedStaff, (req, res) => {
+    try {
+      const body = req.body || {};
+      const autoHandover = body.aiBotAutoHandover
+        ? store.updateAutoHandoverConfig(body.aiBotAutoHandover)
+        : store.getAutoHandoverConfig();
+      res.json({
+        ok: true,
+        settings: {
+          ...body,
+          aiBotAutoHandover: autoHandover,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'সেটিংস সংরক্ষণ ব্যর্থ', details: err.message });
     }
   });
 

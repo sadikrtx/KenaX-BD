@@ -17,6 +17,11 @@ import type {
   ChatBotUnansweredItem,
 } from '../types/index.ts';
 import { DEFAULT_RETENTION_CONFIG, normalizeBdPhone } from '../lib/chatBotBrainEngine.ts';
+import {
+  DEFAULT_AUTO_HANDOVER_CONFIG,
+  normalizeAutoHandoverConfig,
+  type ChatBotAutoHandoverConfig,
+} from '../lib/chatAutoHandover.ts';
 
 // ============================================================================
 // SERVER-SIDE PERSISTENT STORE FOR AI BRAINS & CHAT BOT DATA
@@ -35,6 +40,7 @@ interface ChatBotPersistentState {
   savedQAs: ChatBotSavedQA[];
   ruleStats: Record<string, ChatBotRuleStat>;
   retention: ChatBotRetentionConfig;
+  autoHandover?: ChatBotAutoHandoverConfig;
   dailyAggregates: ChatBotDailyAggregate[];
   deletedConversationIds: string[];
   storageStartedAt: string;
@@ -352,6 +358,7 @@ export class ChatBotServerStore {
       savedQAs: [],
       ruleStats: {},
       retention: { ...DEFAULT_RETENTION_CONFIG },
+      autoHandover: { ...DEFAULT_AUTO_HANDOVER_CONFIG },
       dailyAggregates: [],
       deletedConversationIds: [],
       storageStartedAt: new Date().toISOString(),
@@ -365,12 +372,30 @@ export class ChatBotServerStore {
       savedQAs: Array.isArray(loaded.savedQAs) ? loaded.savedQAs : [],
       ruleStats: loaded.ruleStats && typeof loaded.ruleStats === 'object' ? loaded.ruleStats : {},
       retention: { ...DEFAULT_RETENTION_CONFIG, ...(loaded.retention || {}) },
+      autoHandover: normalizeAutoHandoverConfig(loaded.autoHandover),
       dailyAggregates: Array.isArray(loaded.dailyAggregates) ? loaded.dailyAggregates : [],
       deletedConversationIds: Array.isArray(loaded.deletedConversationIds)
         ? loaded.deletedConversationIds
         : [],
       storageStartedAt: loaded.storageStartedAt || fallback.storageStartedAt,
     };
+  }
+
+  public getAutoHandoverConfig(): ChatBotAutoHandoverConfig {
+    return normalizeAutoHandoverConfig(this.readState().autoHandover);
+  }
+
+  public updateAutoHandoverConfig(
+    next: Partial<ChatBotAutoHandoverConfig> | null | undefined
+  ): ChatBotAutoHandoverConfig {
+    const state = this.readState();
+    const normalized = normalizeAutoHandoverConfig({
+      ...(state.autoHandover || DEFAULT_AUTO_HANDOVER_CONFIG),
+      ...(next || {}),
+    });
+    state.autoHandover = normalized;
+    this.writeState(state);
+    return normalized;
   }
 
   private writeState(state: ChatBotPersistentState) {
@@ -805,12 +830,13 @@ export class ChatBotServerStore {
 
     const now = new Date().toISOString();
     for (const s of siblings) {
+      const wasHuman = Boolean(s.humanTakeover);
       s.humanTakeover = true;
       s.humanRequested = false;
       (s as any).aiEnabled = false;
       s.unreadCount = 0;
       s.takenOverBy = staffName || 'Staff';
-      s.takenOverAt = s.takenOverAt || now;
+      s.takenOverAt = !wasHuman || !s.takenOverAt ? now : s.takenOverAt;
       s.updatedAt = now;
     }
     this.writeState(state);

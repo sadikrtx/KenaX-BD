@@ -26,6 +26,9 @@ import {
   Globe,
   LayoutGrid,
   MessageSquareText,
+  Volume2,
+  VolumeX,
+  Clock,
 } from 'lucide-react';
 import {
   SiInstagram,
@@ -39,6 +42,8 @@ import type {
   ChatBotMessage,
   ChatBotRetentionConfig,
   Product,
+  SiteSettings,
+  StaffUser,
 } from '../../../types';
 import {
   blockConversationCustomer,
@@ -98,8 +103,11 @@ import {
   resolveXadikDisplayBotName,
 } from '../../../lib/aiStatusSnapshot';
 import {
+  registerStaffDirectoryEntries,
+  rememberStaffMessageAuthor,
   resolveAdminInboxAiLabel,
-  resolveDisplayStaffName,
+  resolveAdminInboxStaffName,
+  type StaffDirectoryEntryLike,
 } from '../../../lib/chatBotDisplayLabels';
 import {
   CHANNEL_META,
@@ -110,15 +118,37 @@ import {
   resolveCustomerDisplayName,
   type InboxChannelKey,
 } from '../../../lib/chatBotChannelHelpers';
+import {
+  formatHandoverCountdownBn,
+  normalizeAutoHandoverConfig,
+  resolveAutoAiHandoverState,
+} from '../../../lib/chatAutoHandover';
+import {
+  getStaffChatSoundEnabled,
+  installChatAudioUnlock,
+  normalizeSoundDedupeText,
+  playMessengerNotificationSound,
+  pruneSeenIdSet,
+  setStaffChatSoundEnabled,
+  subscribeStaffChatSoundPref,
+} from '../../../lib/chatNotificationSound';
+import {
+  getStaffChatSoundPrefFromDB,
+  saveStaffChatSoundPrefToDB,
+} from '../../../lib/firebase';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
   activeBrain?: AiBrainConfig | null;
   retention: ChatBotRetentionConfig;
+  siteSettings?: SiteSettings;
   products?: Product[];
   initialOpenConversationId?: string | null;
   currentStaffName?: string;
   currentStaffId?: string;
+  currentStaffEmail?: string;
+  currentStaff?: StaffDirectoryEntryLike | null;
+  staffList?: StaffUser[];
   onRetentionUpdated: (next: ChatBotRetentionConfig) => void;
   onBlockIp?: (ip: string, reason: string) => Promise<void>;
   onNavigateToCustomers?: () => void;
@@ -252,7 +282,9 @@ function renderRichMessageText(text: string): React.ReactNode {
 }
 
 function getPreviewLine(
-  conv: ChatBotConversation
+  conv: ChatBotConversation,
+  staffDirectory: StaffDirectoryEntryLike[] = [],
+  currentStaff?: StaffDirectoryEntryLike | null
 ): { prefix: string; text: string } {
   const last: ChatBotMessage | undefined = conv.messages?.[conv.messages.length - 1];
   if (!last) return { prefix: '', text: 'কোনো মেসেজ নেই' };
@@ -268,7 +300,7 @@ function getPreviewLine(
     anyLast.eventType === 'merchant_reply' ||
     last.sourceBot === 'xadik_human';
   if (isStaffMsg) {
-    const resolvedStaff = resolveDisplayStaffName(last.staffName, last.sourceBotLabel);
+    const resolvedStaff = resolveAdminInboxStaffName(last, conv, staffDirectory, currentStaff);
     return { prefix: `${resolvedStaff}: `, text: cleanText };
   }
   const isAiMsg = last.senderType === 'ai' || last.sender === 'bot';
@@ -282,10 +314,14 @@ function getPreviewLine(
 export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps> = ({
   brains,
   activeBrain,
+  siteSettings,
   products = [],
   initialOpenConversationId,
   currentStaffName = 'Admin',
   currentStaffId,
+  currentStaffEmail,
+  currentStaff,
+  staffList = [],
   onBlockIp,
   onRefreshOverview,
   onCreateOrderFromChat,
@@ -396,6 +432,22 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmDeleteConv, setConfirmDeleteConv] = useState<ChatBotConversation | null>(null);
 
+  const staffSoundPrefKey = useMemo(
+    () => currentStaffId || currentStaffEmail || currentStaffName || 'default',
+    [currentStaffId, currentStaffEmail, currentStaffName]
+  );
+  const [staffSoundEnabled, setStaffSoundEnabled] = useState<boolean>(() =>
+    getStaffChatSoundEnabled(currentStaffId || currentStaffEmail || currentStaffName || 'default')
+  );
+  const staffSoundEnabledRef = useRef<boolean>(staffSoundEnabled);
+  staffSoundEnabledRef.current = staffSoundEnabled;
+
+  const autoHandoverConfig = useMemo(
+    () => normalizeAutoHandoverConfig(siteSettings?.aiBotAutoHandover),
+    [siteSettings?.aiBotAutoHandover]
+  );
+  const [handoverNowMs, setHandoverNowMs] = useState<number>(() => getCalibratedNowMs());
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -404,8 +456,102 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const requestSeqRef = useRef(0);
   const syncInFlightRef = useRef(false);
   const didInitialAutoSelectRef = useRef(false);
+  const mountTimeMsRef = useRef<number>(Date.now());
+  const hasHydratedServerOnceRef = useRef<boolean>(false);
+  const autoReleasingIdsRef = useRef<Set<string>>(new Set());
+  const seenCustomerMsgKeysRef = useRef<Set<string>>(
+    (() => {
+      const seed = new Set<string>();
+      for (const c of initialHydration.items) {
+        for (const m of c.messages || []) {
+          if (m.sender !== 'customer') continue;
+          if (m.id) seed.add(`id:${c.id}::${m.id}`);
+          const normText = normalizeSoundDedupeText(m.text);
+          if (normText) seed.add(`txt:${c.id}::${normText}`);
+        }
+      }
+      return seed;
+    })()
+  );
   const selectedConvMetaRef = useRef<{ id: string; mergedIds: string[]; phone: string } | null>(
     null
+  );
+
+  useEffect(() => {
+    installChatAudioUnlock();
+  }, []);
+
+  useEffect(() => {
+    const entries: StaffDirectoryEntryLike[] = [...(staffList || [])];
+    if (currentStaff) entries.unshift(currentStaff);
+    else if (currentStaffName) {
+      entries.unshift({ id: currentStaffId, email: currentStaffEmail, name: currentStaffName });
+    }
+    registerStaffDirectoryEntries(entries);
+  }, [staffList, currentStaff, currentStaffId, currentStaffEmail, currentStaffName]);
+
+  useEffect(() => {
+    const localVal = getStaffChatSoundEnabled(staffSoundPrefKey);
+    setStaffSoundEnabled(localVal);
+    const unsub = subscribeStaffChatSoundPref(staffSoundPrefKey, setStaffSoundEnabled);
+    if (!currentStaffId) return unsub;
+    let cancelled = false;
+    void getStaffChatSoundPrefFromDB(currentStaffId).then((dbVal) => {
+      if (cancelled || dbVal === null) return;
+      setStaffSoundEnabled(dbVal);
+      setStaffChatSoundEnabled(staffSoundPrefKey, dbVal);
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [staffSoundPrefKey, currentStaffId]);
+
+  const handleToggleStaffSound = () => {
+    const next = !staffSoundEnabled;
+    setStaffSoundEnabled(next);
+    setStaffChatSoundEnabled(staffSoundPrefKey, next);
+    if (currentStaffId) {
+      void saveStaffChatSoundPrefToDB(currentStaffId, next);
+    }
+    if (next) {
+      playMessengerNotificationSound('admin');
+    }
+  };
+
+  const detectAndNotifyNewCustomerMessages = useCallback(
+    (conversations: ChatBotConversation[], allowPlaySound: boolean) => {
+      let shouldChime = false;
+      const seen = seenCustomerMsgKeysRef.current;
+      const recencyCutoffMs = mountTimeMsRef.current - 120_000;
+
+      for (const conv of conversations) {
+        for (const msg of conv.messages || []) {
+          if (!msg || msg.sender !== 'customer') continue;
+          const idKey = msg.id ? `id:${conv.id}::${msg.id}` : '';
+          const normTxt = normalizeSoundDedupeText(msg.text);
+          const txtKey = normTxt ? `txt:${conv.id}::${normTxt}` : '';
+
+          const alreadySeen =
+            (idKey && seen.has(idKey)) || (txtKey && seen.has(txtKey));
+
+          if (idKey) seen.add(idKey);
+          if (txtKey) seen.add(txtKey);
+
+          if (!alreadySeen && allowPlaySound) {
+            const msgMs = Date.parse(msg.timestamp || conv.updatedAt || '') || Date.now();
+            if (msgMs >= recencyCutoffMs) {
+              shouldChime = true;
+            }
+          }
+        }
+      }
+      pruneSeenIdSet(seen, 900);
+      if (shouldChime && staffSoundEnabledRef.current) {
+        playMessengerNotificationSound('admin');
+      }
+    },
+    []
   );
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
@@ -440,6 +586,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
       if (seq !== requestSeqRef.current) return;
       const list = mergeDuplicateCustomerThreads(res.items || []);
+      const allowSoundThisPass = hasHydratedServerOnceRef.current;
+      hasHydratedServerOnceRef.current = true;
+      detectAndNotifyNewCustomerMessages(list, allowSoundThisPass);
       const freshIds = new Set(list.map((c) => c.id));
       setAllConvsById((prev) => {
         const fresh = new Map<string, ChatBotConversation>();
@@ -572,6 +721,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   useEffect(() => {
     const onUpdated = () => {
+      // Allow sound immediately on live unified updates even before initial server poll finished
+      hasHydratedServerOnceRef.current = true;
       void loadList({ silent: true });
     };
     const onSyncStatus = (ev: Event) => {
@@ -586,6 +737,73 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       window.removeEventListener(XADIK_SYNC_STATUS_EVENT, onSyncStatus);
     };
   }, [loadList, xadikSnap?.widgetId]);
+
+  // Gentle live inbox poll (all channels) so new customer messages chime & countdown stays synced
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadList({ silent: true });
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [loadList]);
+
+  const aiGloballyEnabled =
+    siteSettings?.aiBotEnabled !== false && !activeEngineMeta.isOff;
+
+  // Live 1s countdown ticker whenever any unblocked conversation is in active human takeover
+  const hasAnyHumanTakeover = useMemo(
+    () =>
+      allConversations.some(
+        (c) => Boolean(c.humanTakeover) && !c.customerBlocked && !c.isBlockedIp
+      ),
+    [allConversations]
+  );
+
+  useEffect(() => {
+    if (!hasAnyHumanTakeover || !autoHandoverConfig.enabled || !aiGloballyEnabled) return;
+    setHandoverNowMs(getCalibratedNowMs());
+    const timer = window.setInterval(() => {
+      setHandoverNowMs(getCalibratedNowMs());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyHumanTakeover, autoHandoverConfig.enabled, aiGloballyEnabled]);
+
+  // Auto AI Handover sweep across ALL unblocked channels when inactivity timeout expires
+  useEffect(() => {
+    if (!autoHandoverConfig.enabled || !aiGloballyEnabled) return;
+    for (const conv of allConversations) {
+      if (!conv.humanTakeover || conv.customerBlocked || conv.isBlockedIp) continue;
+      if (autoReleasingIdsRef.current.has(conv.id)) continue;
+      const state = resolveAutoAiHandoverState(conv, autoHandoverConfig, handoverNowMs, {
+        aiGloballyEnabled,
+      });
+      if (!state.expired) continue;
+
+      autoReleasingIdsRef.current.add(conv.id);
+      const customerLabel = resolveCustomerDisplayName(conv);
+      setUnifiedHumanTakeover(conv.id, false, currentStaffName, conv.customerPhone);
+      setAllConvsById((prev) => {
+        const cur = prev.get(conv.id);
+        if (!cur || !cur.humanTakeover) return prev;
+        const next = new Map(prev);
+        next.set(conv.id, {
+          ...cur,
+          humanTakeover: false,
+          humanRequested: false,
+          aiEnabled: true,
+          takenOverBy: undefined,
+          takenOverAt: undefined,
+        });
+        return next;
+      });
+      showToast('ok', `অটো AI হ্যান্ডওভার: ${customerLabel} চ্যাটে AI পুনরায় চালু হয়েছে`);
+      void releaseConversationToBot(conv.id, conv.mergedIds).finally(() => {
+        window.setTimeout(() => {
+          autoReleasingIdsRef.current.delete(conv.id);
+        }, 4000);
+      });
+    }
+  }, [allConversations, autoHandoverConfig, handoverNowMs, aiGloballyEnabled, currentStaffName, showToast]);
 
   const handleRetryXadikSync = async () => {
     if (syncInFlightRef.current || syncBusy) return;
@@ -945,18 +1163,41 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
         if (updated) {
           const reconciled = reconcileUnifiedConversationFromServer(updated) || updated;
+          rememberStaffMessageAuthor({
+            messageId: msgId,
+            conversationId: targetConvId,
+            text,
+            staffId: currentStaffId,
+            staffEmail: currentStaffEmail,
+            staffName: currentStaffName,
+          });
           setAllConvsById((prev) => {
             const cur = prev.get(reconciled.id) || prev.get(targetConvId);
+            const mergedMsgs = dedupeConversationMessages([
+              ...(cur?.messages || []),
+              ...(reconciled.messages || []),
+            ]).map((m) =>
+              m?.id === msgId || m?.externalMessageId === msgId
+                ? {
+                    ...m,
+                    staffName: pickPreferredStaffName(m.staffName, currentStaffName) || currentStaffName,
+                    staffId: m.staffId || currentStaffId,
+                  }
+                : m
+            );
+            const bestTakenOverBy = pickPreferredStaffName(
+              currentStaffName,
+              reconciled.takenOverBy,
+              cur?.takenOverBy
+            );
             const next = new Map(prev);
             next.set(reconciled.id, {
               ...(cur || reconciled),
               ...reconciled,
+              takenOverBy: bestTakenOverBy || currentStaffName,
               humanTakeover: true,
               aiEnabled: false,
-              messages: dedupeConversationMessages([
-                ...(cur?.messages || []),
-                ...(reconciled.messages || []),
-              ]),
+              messages: mergedMsgs,
             });
             return next;
           });
@@ -974,6 +1215,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     setShowActionMenu(false);
     const targetId = activeConv.id;
     const targetMergedIds = activeConv.mergedIds;
+    rememberStaffMessageAuthor({
+      conversationId: targetId,
+      staffId: currentStaffId,
+      staffEmail: currentStaffEmail,
+      staffName: currentStaffName,
+    });
     const localUpdated = setUnifiedHumanTakeover(
       targetId,
       true,
@@ -997,9 +1244,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         setAllConvsById((prev) => {
           const next = new Map(prev);
           const cur = prev.get(targetId) || prev.get(serverUpdated.id);
+          const bestTakenOverBy = pickPreferredStaffName(
+            currentStaffName,
+            cur?.takenOverBy,
+            serverUpdated.takenOverBy
+          );
           next.set(targetId, {
             ...(cur || serverUpdated),
             ...serverUpdated,
+            takenOverBy: bestTakenOverBy || currentStaffName,
             humanTakeover: true,
             aiEnabled: false,
           });
@@ -1169,15 +1422,45 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void loadList()}
-              title="রিফ্রেশ"
-              aria-label="রিফ্রেশ করুন"
-              className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors shrink-0"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleToggleStaffSound}
+                aria-pressed={staffSoundEnabled}
+                data-testid="admin-chat-sound-toggle"
+                title={
+                  staffSoundEnabled
+                    ? 'মেসেজ সাউন্ড: চালু (আপনার জন্য)'
+                    : 'মেসেজ সাউন্ড: বন্ধ (আপনার জন্য)'
+                }
+                aria-label={
+                  staffSoundEnabled
+                    ? 'নতুন মেসেজ সাউন্ড বন্ধ করুন'
+                    : 'নতুন মেসেজ সাউন্ড চালু করুন'
+                }
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                  staffSoundEnabled
+                    ? 'border-[#0F766E]/30 bg-[#F0FDFA] dark:bg-teal-950/30 text-[#0F766E] dark:text-teal-300 hover:bg-[#CCFBF1]/60'
+                    : 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#94A3B8] dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-slate-700'
+                }`}
+              >
+                {staffSoundEnabled ? (
+                  <Volume2 className="w-4 h-4" strokeWidth={1.8} />
+                ) : (
+                  <VolumeX className="w-4 h-4" strokeWidth={1.8} />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void loadList()}
+                title="রিফ্রেশ"
+                aria-label="রিফ্রেশ করুন"
+                className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors shrink-0"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
+              </button>
+            </div>
           </div>
 
           {/* Search Input */}
@@ -1291,7 +1574,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               items.map((conv) => {
                 const isSelected = activeConv?.id === conv.id;
                 const isUnread = (conv.unreadCount || 0) > 0;
-                const preview = getPreviewLine(conv);
+                const preview = getPreviewLine(conv, staffList, currentStaff);
                 const convChannel = resolveConversationChannel(conv);
                 const displayName = resolveCustomerDisplayName(conv);
                 const commentCtx = getCommentContextLabel(conv);
@@ -1688,30 +1971,84 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 </div>
               </div>
 
-              {/* Human Takeover Active Strip */}
-              {activeConv.humanTakeover && (() => {
-                const latestStaffNames = [...(activeConv.messages || [])]
-                  .reverse()
-                  .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
-                  .map((m) => m.staffName);
-                const bannerStaff = pickPreferredStaffName(
-                  activeConv.takenOverBy,
-                  ...latestStaffNames
+              {/* Handler Status Banner (Human + Countdown OR AI Active) across ALL channels */}
+              {(() => {
+                const handoverState = resolveAutoAiHandoverState(
+                  activeConv,
+                  autoHandoverConfig,
+                  handoverNowMs,
+                  { aiGloballyEnabled }
                 );
+                if (activeConv.humanTakeover) {
+                  const latestStaffMsg = [...(activeConv.messages || [])]
+                    .reverse()
+                    .find((m) => m.sender === 'staff' || m.senderType === 'staff');
+                  const bannerStaffName = resolveAdminInboxStaffName(
+                    latestStaffMsg,
+                    activeConv,
+                    staffList,
+                    currentStaff
+                  );
+                  return (
+                    <div
+                      data-testid="inbox-handler-banner"
+                      className="px-4 sm:px-5 py-2 bg-[#FFF1F4] dark:bg-[#B23A55]/15 border-b border-[#F3D2DA] dark:border-[#B23A55]/30 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7D2238] dark:text-[#F48AA4]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1.5 font-semibold">
+                          <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>মানব সাপোর্ট চালু · {bannerStaffName}</span>
+                        </span>
+                        {handoverState.isTimerActive ? (
+                          <span
+                            data-testid="inbox-handover-countdown"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/85 dark:bg-slate-900/80 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[11px] font-semibold text-[#9F1239] dark:text-[#F48AA4] tabular-nums"
+                          >
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>অটো AI: {formatHandoverCountdownBn(handoverState.remainingMs)}</span>
+                          </span>
+                        ) : handoverState.waitingForCustomer ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900/70 border border-[#E5B8C4]/70 dark:border-[#B23A55]/30 text-[11px] font-medium text-[#7D2238] dark:text-[#F48AA4]">
+                            গ্রাহকের উত্তরের অপেক্ষায়
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-[#7D2238]/80 dark:text-[#F48AA4]/80">
+                            AI অটো-রিপ্লাই বন্ধ
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleReleaseToBot}
+                        className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[#B23A55] text-[11.5px] font-semibold hover:bg-[#FFF8FA] cursor-pointer shrink-0"
+                      >
+                        AI চালু করুন
+                      </button>
+                    </div>
+                  );
+                }
+
+                const aiBannerLabel =
+                  resolvedActiveBrain?.name ||
+                  getSourceBotBadgeLabel(
+                    activeConv.sourceBot || activeEngineMeta.key,
+                    xadikDisplayBotName
+                  );
                 return (
-                  <div className="px-4 sm:px-5 py-2 bg-[#FFF1F4] dark:bg-[#B23A55]/15 border-b border-[#F3D2DA] dark:border-[#B23A55]/30 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7D2238] dark:text-[#F48AA4]">
-                    <span className="flex items-center gap-1.5 font-medium">
-                      <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        মানব সাপোর্ট চালু ({resolveDisplayStaffName(bannerStaff)}) — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ আছে
-                      </span>
+                  <div
+                    data-testid="inbox-handler-banner"
+                    className="px-4 sm:px-5 py-2 bg-[#F0FDFA] dark:bg-teal-950/25 border-b border-[#CCFBF1] dark:border-teal-900/40 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#0F766E] dark:text-teal-300"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium min-w-0 truncate">
+                      <Bot className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">AI সক্রিয় ({aiBannerLabel})</span>
                     </span>
                     <button
                       type="button"
-                      onClick={handleReleaseToBot}
-                      className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[#B23A55] text-[11.5px] font-semibold hover:bg-[#FFF8FA] cursor-pointer"
+                      onClick={() => void handleTakeOver()}
+                      className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#99F6E4] dark:border-teal-800 text-[#0F766E] dark:text-teal-300 text-[11.5px] font-semibold hover:bg-[#F0FDFA] cursor-pointer shrink-0"
                     >
-                      AI চালু করুন
+                      নিজে হ্যান্ডল করুন
                     </button>
                   </div>
                 );
@@ -1734,7 +2071,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     String(msg.sourceBotLabel || '').includes('মানুষ · XADIK');
                   const isStaff = msg.senderType === 'staff' || msg.sender === 'staff' || isXadikMerchantHuman;
                   const msgLabel = isStaff
-                    ? resolveDisplayStaffName(msg.staffName, msg.sourceBotLabel)
+                    ? resolveAdminInboxStaffName(msg, activeConv, staffList, currentStaff)
                     : resolveAdminInboxAiLabel(msg, activeConv);
                   return (
                     <div
