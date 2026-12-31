@@ -422,7 +422,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             const hasReplyAfter = msgs.slice(i + 1).some(x => x.sender === 'bot' || x.sender === 'staff');
             const aiOff = c.humanTakeover || c.humanRequested || c.aiEnabled === false || c.customerBlocked;
             if (m.transcript && !hasReplyAfter && !m.voiceAiReplied && !aiOff
-                && Number(m.voiceAiAttempts || 0) < 5 && replyDone < 1
+                && Number(m.voiceAiAttempts || 0) < 20 && replyDone < 1
                 && typeof generateAiReply === 'function') {
               replyDone++; vdebug.attempted++;
               m.voiceAiAttempts = Number(m.voiceAiAttempts || 0) + 1; changed = true;
@@ -432,26 +432,42 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               let ai = null;
               try { ai = await generateAiReply({ conversationId: c.id, message: m.transcript, customerName: c.customerName || 'Messenger ক্রেতা', customerExternalMessageId: m.externalMessageId || undefined, channel: c.channel || 'messenger', isTest: targetEnv === 'test' }); }
               catch (e) { vdebug.errors.push('ai_reply:' + String(e?.message || e).slice(0, 160)); }
-              if (ai?.ok && ai.reply) {
+              // Unknown-question fallback comes back ok=false with reply text
+              // (non-tester) — that IS the reply to send, not a failure.
+              // Previously it was discarded, so old voice never got a reply.
+              const replyText = String(ai?.reply || '').trim()
+                || (/[\\u0980-\\u09FF]/.test(m.transcript)
+                  ? 'দুঃখিত, এই তথ্যটি আমার কাছে নিশ্চিতভাবে নেই। অনুগ্রহ করে একজন প্রতিনিধির সাথে কথা বলুন — আমাদের টিম দ্রুত আপনাকে সহায়তা করবে।'
+                  : "I'm sorry, I don't have confirmed information for this yet. Please connect with a human support agent — our team will assist you shortly.");
+              if (replyText) {
                 vdebug.aiReplied++;
                 if ((c.channel === 'messenger' || c.messengerPsid) && c.messengerPsid) {
-                  const sent = await sendMessengerText(env, kvPrefix, c.messengerPsid, ai.reply, fetchImpl);
+                  const sent = await sendMessengerText(env, kvPrefix, c.messengerPsid, replyText, fetchImpl);
                   if (!sent?.ok) vdebug.errors.push('messenger_send:' + String(sent?.error || 'failed').slice(0, 160));
                 }
-                // Reload fresh (bot message now appended) and mark delivered
-                // on the fresh copy only — never save the stale snapshot.
-                try { const fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
-                  const fc = (fresh.items || []).find(x => x.id === c.id);
+                // Ensure bot reply exists in inbox (respond handler does not
+                // append fallback), duplicate-safe via hasReplyAfter check on
+                // the fresh store + voiceAiReplied flag.
+                try { let fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
+                  let fc = (fresh.items || []).find(x => x.id === c.id);
+                  const fmsgs = fc?.messages || [];
+                  const fIdx = fmsgs.findIndex(x => x.audioUrl && ((m.externalMessageId && x.externalMessageId === m.externalMessageId) || (m.id && x.id === m.id) || x.timestamp === m.timestamp));
+                  const botAfter = fIdx >= 0 && fmsgs.slice(fIdx + 1).some(x => x.sender === 'bot' || x.sender === 'staff');
+                  if (!botAfter) {
+                    await appendChatExchange(env, targetEnv, { conversationId: c.id, customerName: c.customerName || 'Messenger ক্রেতা', customerText: m.transcript, customerExternalMessageId: m.externalMessageId || undefined, botReplyText: replyText, sourceBot: 'xadik_ai', sourceBotLabel: 'XADIK AI', botName: 'XADIK AI', channel: c.channel || 'messenger', isTest: targetEnv === 'test' }, request, fetchImpl);
+                    fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
+                    fc = (fresh.items || []).find(x => x.id === c.id);
+                  }
                   const fm = fc && (fc.messages || []).find(x => x.audioUrl && ((m.externalMessageId && x.externalMessageId === m.externalMessageId) || (m.id && x.id === m.id) || x.timestamp === m.timestamp));
                   if (fm) { fm.voiceAiReplied = true; if (!fm.transcript) { fm.transcript = m.transcript; fm.text = '[ভয়েস বার্তা]\n' + m.transcript; } await saveConversationsStore(env, targetEnv, fresh, fetchImpl); }
                 } catch (e) { vdebug.errors.push('mark_replied:' + String(e?.message || e).slice(0, 160)); }
-              } else if (ai) vdebug.errors.push('ai_reply:' + String(ai?.error || 'empty').slice(0, 160));
+              }
               break outer; // one reply per load; next load handles any other
             }
           }
         }
         if (changed) await saveConversationsStore(env, targetEnv, store, fetchImpl);
-        if (vdebug.attempted && env.INTEGRATIONS_KV) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
+        if (env.INTEGRATIONS_KV) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
           if (cfg2?.meta) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: vdebug })); } catch {} }
       } catch (e) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
         if (cfg2?.meta && env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [String(e?.message || e).slice(0, 300)] } })); } catch {} } }
