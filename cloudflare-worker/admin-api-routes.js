@@ -1072,7 +1072,32 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     return new Response(null, { status: 204, headers: buildCorsHeaders(request, env) });
   }
 
-  const messengerRes = await handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson });
+  const messengerRes = await handleMessengerRoutes({
+    request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson,
+    // Messenger AI reply: reuse the exact website grounded/XADIK respond
+    // handler (active engine, knowledge, rules, unanswered queue, XADIK sync).
+    generateAiReply: async (payload) => {
+      const aiRequest = new Request(new URL('/api/chatbot/respond', url.origin), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const res = await handleAiAndChatRoutes({
+        request: aiRequest, env, targetEnv, pathname: '/api/chatbot/respond',
+        fetchImpl, jsonResponse, safeReadJson, authorizeAdminRequest, encryptSecret, decryptSecret,
+      });
+      if (!res) return null;
+      const data = await res.json().catch(() => null);
+      if (!data) return null;
+      return {
+        ok: Boolean(data.ok && data.reply),
+        reply: data.reply || '',
+        // Respond handler logs the exchange unless chatbot is OFF (403).
+        appended: Boolean(data.conversationId),
+        provider: data.provider, answerSource: data.answerSource, error: data.error,
+      };
+    },
+  });
   if (messengerRes) return messengerRes;
 
 

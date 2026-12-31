@@ -63,7 +63,7 @@ export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = f
   } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
 }
 
-export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson }) {
+export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
   if (pathname === '/api/messenger/webhook' && request.method === 'GET') {
@@ -85,36 +85,77 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const body = parsed.ok ? parsed.data || {} : {};
     if (body.object !== 'page') return jsonResponse({ ok: true, ignored: true }, 200, request);
     let stored = 0;
+    let aiReplied = 0;
     for (const entry of Array.isArray(body.entry) ? body.entry : []) {
       for (const ev of Array.isArray(entry.messaging) ? entry.messaging : []) {
         const psid = String(ev.sender?.id || '');
         const mid = String(ev.message?.mid || '');
         const text = String(ev.message?.text || '').trim();
+        // Echo = Page's own (staff/AI) message coming back — never reply to it.
         if (!psid || !text || ev.message?.is_echo) continue;
-        if (cfg.pageId && String(entry.id || '') && String(entry.id) !== cfg.pageId) continue;
+        if (cfg.pageId && (psid === cfg.pageId || (String(entry.id || '') && String(entry.id) !== cfg.pageId))) continue;
         const dedupeKey = `${kvPrefix}messenger_mid:${mid || psid + ':' + (ev.timestamp || '')}`;
-        if (mid && env.INTEGRATIONS_KV) {
+        if (env.INTEGRATIONS_KV) {
           const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
           if (seen) continue;
           await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
         }
         const convId = `messenger-${psid}`;
-        const conv = await appendChatExchange(env, targetEnv, {
-          conversationId: convId,
-          customerName: 'Messenger ক্রেতা',
-          customerText: text,
-          customerExternalMessageId: mid || undefined,
-          timestamp: ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined,
-          isTest: targetEnv === 'test',
-        }, request, fetchImpl);
+        const tsIso = ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined;
+        // Human handoff / takeover / blocked => AI stays silent, staff only.
+        let aiAllowed = typeof generateAiReply === 'function';
+        if (aiAllowed) {
+          try {
+            const existing = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
+            if (existing && (existing.humanTakeover || existing.humanRequested || existing.aiEnabled === false || existing.customerBlocked || existing.outcome === 'agent_handoff')) aiAllowed = false;
+          } catch {}
+        }
+        let aiResult = null;
+        if (aiAllowed) {
+          try {
+            aiResult = await generateAiReply({
+              conversationId: convId, message: text, customerName: 'Messenger ক্রেতা',
+              customerExternalMessageId: mid || undefined, timestamp: tsIso,
+              channel: 'messenger', isTest: targetEnv === 'test',
+            });
+          } catch { aiResult = null; }
+        }
+        const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
+        // Respond handler appends customer+bot exchange itself; only append
+        // here when it did not (AI off / handoff / generation failure).
+        if (!aiResult?.appended) {
+          await appendChatExchange(env, targetEnv, {
+            conversationId: convId,
+            customerName: 'Messenger ক্রেতা',
+            customerText: text,
+            customerExternalMessageId: mid || undefined,
+            timestamp: tsIso,
+            isTest: targetEnv === 'test',
+          }, request, fetchImpl);
+        }
+        let sendResult = null;
+        if (replyText) {
+          sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
+          if (sendResult.ok) aiReplied++;
+        }
         // Tag channel + PSID so inbox shows Messenger label and staff reply routes back.
         try {
           const store = await loadConversationsStore(env, targetEnv, fetchImpl);
           const c = store.items.find((x) => x.id === convId);
           if (c) {
             c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId;
-            const m = (c.messages || []).find((x) => x.externalMessageId === mid);
-            if (m) m.channel = 'messenger';
+            for (const m of c.messages || []) {
+              if (mid && m.externalMessageId === mid) m.channel = 'messenger';
+            }
+            if (replyText) {
+              const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
+              if (botMsg) {
+                botMsg.channel = 'messenger';
+                botMsg.messengerDelivered = Boolean(sendResult?.ok);
+                if (sendResult?.messageId) botMsg.messengerMessageId = sendResult.messageId;
+                if (sendResult && !sendResult.ok) botMsg.messengerError = String(sendResult.error || '').slice(0, 200);
+              }
+            }
             await saveConversationsStore(env, targetEnv, store, fetchImpl);
           }
         } catch {}
@@ -125,7 +166,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       const meta = { ...cfg.meta, lastWebhookAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
     } catch {}
-    return jsonResponse({ ok: true, stored }, 200, request);
+    return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
   }
 
   const connectMatch = pathname.match(/^\/api\/admin\/integrations\/messenger\/(connect|replace-key|test|reconnect|disconnect)$/);

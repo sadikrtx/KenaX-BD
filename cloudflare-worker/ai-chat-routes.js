@@ -1160,6 +1160,83 @@ export async function buildConnectedAiBrains(env, targetEnv, decryptSecret, fetc
   return brains;
 }
 
+// Messenger has no storefront frontend to supply productsList/shopMemory,
+// so load the same live catalog + site settings server-side from Firestore
+// REST (public storefront data only; TEST/production projects stay separate).
+const messengerGroundingCache = new Map();
+function decodeFsValue(v) {
+  if (!v || typeof v !== 'object') return undefined;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue?.values || []).map(decodeFsValue);
+  if ('mapValue' in v) {
+    const out = {};
+    for (const [k, val] of Object.entries(v.mapValue?.fields || {})) out[k] = decodeFsValue(val);
+    return out;
+  }
+  return undefined;
+}
+function decodeFsDoc(doc) {
+  const out = {};
+  for (const [k, v] of Object.entries(doc?.fields || {})) out[k] = decodeFsValue(v);
+  if (!out.id) out.id = String(doc?.name || '').split('/').pop() || '';
+  return out;
+}
+async function loadMessengerGrounding(env, bucket, fetchImpl = fetch) {
+  const cached = messengerGroundingCache.get(bucket);
+  if (cached && Date.now() - cached.at < 300_000) return cached.data;
+  const projectId = bucket === 'production' ? 'kenaxbd' : (env?.FIREBASE_PROJECT_ID || 'gen-lang-client-0077501500');
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(env?.FIRESTORE_DATABASE_ID || '(default)')}/documents`;
+  const data = { productsList: [], shopMemory: {}, botSettings: {} };
+  try {
+    const [prodRes, setRes] = await Promise.all([
+      fetchImpl(`${base}/products?pageSize=100`, { headers: { Accept: 'application/json' } }),
+      fetchImpl(`${base}/websiteSettings/site-settings-main`, { headers: { Accept: 'application/json' } }),
+    ]);
+    if (prodRes.ok) {
+      const json = await prodRes.json().catch(() => ({}));
+      data.productsList = (json.documents || []).map(decodeFsDoc)
+        .filter((p) => p && p.name && !/test/i.test(`${p.name} ${p.sku || ''}`))
+        .slice(0, 60)
+        .map((p) => ({ id: p.id, name: p.name, price: p.price, discountPrice: p.discountPrice, stock: p.stock, color: p.color, colors: p.colors, variants: Array.isArray(p.variants) ? p.variants.map((v) => ({ name: v?.name, color: v?.color, price: v?.price, stock: v?.stock })) : undefined }));
+    }
+    if (setRes.ok) {
+      const s = decodeFsDoc(await setRes.json().catch(() => ({})));
+      const zones = Array.isArray(s.deliveryZones) ? s.deliveryZones : [];
+      const zoneFee = (keys, fallback) => {
+        const z = zones.find((x) => keys.some((k) => String(x?.id || '').toLowerCase().includes(k) || String(x?.name || '').toLowerCase().includes(k)));
+        const fee = Number(z?.charge ?? fallback);
+        return Number.isFinite(fee) ? fee : undefined;
+      };
+      const methods = (Array.isArray(s.paymentGateways) ? s.paymentGateways : [])
+        .filter((g) => g && g.isEnabled !== false && (g.name || g.id)).map((g) => g.name || g.id);
+      if (s.enableCod === true && !methods.some((m) => /cod|ক্যাশ/i.test(m))) methods.unshift('ক্যাশ অন ডেলিভারি');
+      data.shopMemory = {
+        insideDhakaFee: zoneFee(['inside'], s.deliveryInsideDhaka ?? s.insideDhakaDeliveryFee ?? s.insideDhakaDeliveryCharge),
+        outsideDhakaFee: zoneFee(['outside'], s.deliveryOutsideDhaka ?? s.outsideDhakaDeliveryFee ?? s.outsideDhakaDeliveryCharge),
+        ...(Number(s.freeDeliveryThreshold) > 0 ? { freeDeliveryThreshold: Number(s.freeDeliveryThreshold) } : {}),
+        ...(typeof s.enableCod === 'boolean' ? { codAvailable: s.enableCod } : {}),
+        ...(methods.length ? { paymentMethods: methods } : {}),
+        ...(s.returnPolicy ? { returnPolicy: s.returnPolicy } : {}),
+        ...(s.address ? { storeAddress: s.address } : {}),
+      };
+      const ai = s.aiAssistantSettings || {};
+      data.botSettings = {
+        systemPrompt: ai.systemPrompt || s.aiBotPrompt || '',
+        knowledgeBase: ai.knowledgeBase || '',
+        temperature: ai.temperature, maxTokens: ai.maxTokens,
+        aiBotName: s.aiBotName || ai.botName || '',
+      };
+    }
+  } catch {}
+  messengerGroundingCache.set(bucket, { at: Date.now(), data });
+  return data;
+}
+
 export async function handleAiAndChatRoutes({
   request,
   env,
@@ -3376,7 +3453,15 @@ export async function handleAiAndChatRoutes({
         env
       );
     }
-    const settings = body.botSettings || body.settings || {};
+    let settings = body.botSettings || body.settings || {};
+    // Messenger (unified inbox): no frontend payload — enrich server-side
+    // with live catalog + shop facts, same grounding as the website widget.
+    if (body.channel === 'messenger' && (!Array.isArray(body.productsList) || !body.shopMemory)) {
+      const grounding = await loadMessengerGrounding(env, bucket, fetchImpl);
+      if (!Array.isArray(body.productsList)) body.productsList = grounding.productsList;
+      if (!body.shopMemory) body.shopMemory = grounding.shopMemory;
+      settings = { ...grounding.botSettings, ...settings };
+    }
     const rawProvider = body.isTester
       ? (body.provider || settings.provider || settings.aiProvider || activeEngine.activeProvider || 'kenax')
       : (activeEngine.activeProvider || body.provider || settings.provider || 'kenax');
@@ -3622,8 +3707,8 @@ export async function handleAiAndChatRoutes({
         stockCount === null
           ? 'স্টকের সংখ্যা নিশ্চিত করতে প্রতিনিধির সাথে যোগাযোগ করুন'
           : stockCount > 0
-            ? `স্টকে আছে (${stockCount}টি)`
-            : 'বর্তমানে স্টক শেষ (Stock Out)';
+            ? 'ইন স্টক'
+            : 'স্টক আউট';
       const colorNote = resolvedColorLabel ? ` (${resolvedColorLabel})` : '';
       const sessionReply = ownMemory?.address
         ? `জি ${ownMemory.name}, ${resolvedProduct.name}${colorNote}-এর বর্তমান দাম ৳${livePrice}। ${stockNote}। আপনার সেভ করা ঠিকানা "${ownMemory.address}"-এ অর্ডার করতে চাইলে কনফার্ম করুন।`
@@ -3844,6 +3929,8 @@ export async function handleAiAndChatRoutes({
         {
           conversationId: body.conversationId,
           customerText: question,
+          customerExternalMessageId: body.customerExternalMessageId || undefined,
+          timestamp: body.timestamp || undefined,
           botReplyText: replyText,
           sourceBot: provider,
           sourceBotLabel: spec.shortLabel,
