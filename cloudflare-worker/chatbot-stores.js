@@ -1478,6 +1478,8 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
       humanTakeover: false,
       aiEnabled: true,
       customerBlocked: false,
+      channel: String(payload.channel || 'website'),
+      channelLabel: String(payload.channelLabel || ''),
       syncStatus: String(payload.syncStatus || 'local'),
       isTest,
       messages: [],
@@ -1501,6 +1503,8 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
       conv.outcome = String(payload.outcome);
     }
     if (payload.humanRequested) conv.humanRequested = true;
+    if (payload.channel) conv.channel = String(payload.channel);
+    if (payload.channelLabel) conv.channelLabel = String(payload.channelLabel);
     if (payload.syncStatus) conv.syncStatus = String(payload.syncStatus);
   }
 

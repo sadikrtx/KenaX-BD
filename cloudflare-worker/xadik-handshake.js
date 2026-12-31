@@ -1575,6 +1575,18 @@ export async function pushXadikSyncEvent({
         : normalizedKind)
   ).trim();
 
+  // Channel identity for XADIK panel: which surface replied
+  // (website / messenger / comment / whatsapp / instagram / tiktok).
+  const rawChannel = String(safePayload.channel || safePayload.sourceChannel || safePayload.platform || '').trim().toLowerCase();
+  const channel = ['website','messenger','comment','whatsapp','instagram','tiktok'].includes(rawChannel)
+    ? rawChannel
+    : threadId.startsWith('messenger-') ? 'messenger'
+    : threadId.startsWith('comment-') ? 'comment'
+    : threadId.startsWith('whatsapp-') ? 'whatsapp'
+    : threadId.startsWith('instagram-') ? 'instagram'
+    : threadId.startsWith('tiktok-') ? 'tiktok'
+    : (normalizedKind === 'message' || normalizedKind === 'conversation' || normalizedKind === 'unanswered') ? 'website' : '';
+  const channelLabel = { website:'ওয়েবসাইট', messenger:'Messenger', comment:'কমেন্ট', whatsapp:'WhatsApp', instagram:'Instagram', tiktok:'TikTok' }[channel] || '';
   const bodyObj = {
     environment: 'test',
     eventId,
@@ -1591,6 +1603,7 @@ export async function pushXadikSyncEvent({
     humanTakeover: Boolean(safePayload.humanTakeover),
     timestamp: safePayload.timestamp || nowIso,
     ...safePayload,
+    ...(channel ? { channel, sourceChannel: channel, platform: channel, channelLabel } : {}),
   };
 
   const remote = await fetchJsonStrict(

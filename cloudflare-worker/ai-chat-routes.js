@@ -2630,6 +2630,7 @@ export async function handleAiAndChatRoutes({
             externalMessageId: msg.id,
             customerName: conv.customerName,
             customerPhone: conv.customerPhone,
+            channel: conv.channel || 'website',
             timestamp: now,
           };
           xadikSync = await pushXadikSyncEvent({
@@ -2950,6 +2951,7 @@ export async function handleAiAndChatRoutes({
         botReplyText,
         botName: conv.botName || routeInfo.xadik?.botName || 'XADIK AI',
         humanTakeover: Boolean(conv.humanTakeover),
+        channel: conv.channel || body.channel || 'website',
         sourceBot: 'xadik_ai',
         timestamp: new Date().toISOString(),
       };
@@ -4127,6 +4129,7 @@ export async function handleAiAndChatRoutes({
           answerSource,
           answerSourceLabel,
           humanTakeover: Boolean(savedConv?.humanTakeover),
+          channel: body.channel || savedConv?.channel || 'website',
           customerName: ownMemory?.name || body.customerName || 'স্টোরফ্রন্ট ক্রেতা',
           customerPhone: phoneToStore || undefined,
           sourceBot: 'xadik_ai',
