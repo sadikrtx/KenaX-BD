@@ -33,7 +33,7 @@ interface SendXBdConnectDialogProps {
   onOpenSmsPage?: () => void;
 }
 
-const SENDX_BASE_DISPLAY = 'https://sendxbd.web.app';
+const SENDX_BASE_DISPLAY = 'https://sendxbd.sadikulislam45974.workers.dev';
 
 export const SendXBdConnectDialog: React.FC<SendXBdConnectDialogProps> = ({
   currentState,

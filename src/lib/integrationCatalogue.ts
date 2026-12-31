@@ -1387,9 +1387,9 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
     whereToFindBn: [
       '১. sendxbd.web.app প্যানেলে লগইন করুন।',
       '২. API Keys সেকশন থেকে TEST-এর জন্য স্যান্ডবক্স কী অথবা লাইভ কী কপি করুন।',
-      '৩. API Base: https://sendxbd.web.app (Authorization: Bearer API_KEY)।',
+      '৩. API Base: https://sendxbd.sadikulislam45974.workers.dev (Authorization: Bearer API_KEY)।',
     ],
-    testMethodBn: 'GET https://sendxbd.web.app/api/v1/balance (Authorization: Bearer API_KEY)',
+    testMethodBn: 'GET https://sendxbd.sadikulislam45974.workers.dev/api/v1/balance (Authorization: Bearer API_KEY)',
     permissionsSectionKey: 'SMSGateway',
     ownerTabId: 'sms-gateway',
     ownerTabLabelBn: 'SMS গেটওয়ে ও অ্যালার্ট',
