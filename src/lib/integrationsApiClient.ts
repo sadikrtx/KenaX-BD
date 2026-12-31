@@ -219,6 +219,10 @@ export async function fetchSendxStatus(): Promise<SendxStatusResponse> {
   return apiRequest<SendxStatusResponse>('/api/admin/sendx/status');
 }
 
+export async function sendSendxTestSms(to: string, message: string): Promise<any> {
+  return apiRequest<any>('/api/admin/sendx/test-sms', { method: 'POST', body: JSON.stringify({ to, message }) });
+}
+
 export async function fetchIntegrationsHub(): Promise<IntegrationsHubSnapshot> {
   return apiRequest<IntegrationsHubSnapshot>('/api/admin/integrations');
 }

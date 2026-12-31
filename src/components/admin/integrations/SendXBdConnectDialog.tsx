@@ -21,7 +21,9 @@ import {
   disconnectIntegration,
   dispatchIntegrationsUpdated,
   replaceIntegrationKey,
+  sendSendxTestSms,
 } from '../../../lib/integrationsApiClient.ts';
+import { saveSMSLogToDB } from '../../../lib/firebase.ts';
 import { IS_TEST_ENV } from '../../../lib/appEnv.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
 import { toBanglaDigits } from '../../../utils/orderStatusMachine.ts';
@@ -244,27 +246,26 @@ export const SendXBdConnectDialog: React.FC<SendXBdConnectDialogProps> = ({
     setSendingTest(true);
     setTestResult(null);
     try {
-      const resp = await fetch('/api/sms/dispatch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          to: cleanPhone,
-          message: testMessage.trim() || 'KenaX BD SendX BD টেস্ট মেসেজ।',
+      const data: any = await sendSendxTestSms(cleanPhone, testMessage.trim() || 'KenaX BD SendX BD টেস্ট মেসেজ।');
+      if (data?.success) {
+        await saveSMSLogToDB({
+          id: 'sendx-test-' + Date.now(),
+          phone: cleanPhone,
+          recipientPhone: cleanPhone,
+          message: testMessage.trim(),
+          status: data.isSandbox ? 'simulated' : 'sent',
+          provider: 'SendX BD',
           eventType: 'test_sms',
-          recipientName: 'Admin Test',
-          templateLabelBn: 'SendX টেস্ট SMS',
           isTest: true,
-        }),
-      });
-      const data = await resp.json().catch(() => ({}));
+          isSandbox: Boolean(data.isSandbox),
+          messageId: data.messageId || '',
+          timestamp: new Date().toISOString(),
+        } as any).catch(() => false);
+      }
       setTestResult({
         ok: Boolean(data?.success),
         isSandbox: Boolean(data?.isSandbox || data?.status === 'simulated'),
-        text:
-          data?.message ||
-          data?.error ||
-          (data?.success ? 'টেস্ট SMS প্রক্রিয়া সম্পন্ন হয়েছে।' : 'টেস্ট SMS পাঠানো যায়নি।'),
+        text: data?.message || data?.error || (data?.success ? 'টেস্ট SMS সম্পন্ন হয়েছে।' : 'টেস্ট SMS পাঠানো যায়নি।'),
       });
       dispatchIntegrationsUpdated();
       await onChanged?.();
