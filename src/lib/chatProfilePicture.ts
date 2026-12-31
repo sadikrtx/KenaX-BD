@@ -2,6 +2,8 @@ import type { ChatBotConversation, ChatBotMessage } from '../types';
 
 export const PROFILE_PICTURE_FIELD_PRIORITY = [
   'profilePictureUrl',
+  'customerProfilePic',
+  'commenterProfilePic',
   'profilePicUrl',
   'avatarUrl',
   'customerAvatarUrl',

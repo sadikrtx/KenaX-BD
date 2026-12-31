@@ -462,7 +462,16 @@ export async function fetchChatBotConversations(params: {
   if (params.includeTest) qs.set('includeTest', 'true');
   if (params.onlyTest) qs.set('onlyTest', 'true');
   try {
-    const res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
+    let res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
+    if (res.status === 401 || res.status === 403) {
+      // Stale staff token: force-refresh once instead of silently falling
+      // back to the cached inbox snapshot (which hides fresh data such as
+      // Messenger/comment profile pictures and looks like a logout).
+      const freshHeaders = await buildStaffAuthHeaders({}, true);
+      if (freshHeaders['Authorization'] && freshHeaders['Authorization'] !== headers['Authorization']) {
+        res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers: freshHeaders });
+      }
+    }
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
       calibrateFromResponse(res, serverData);

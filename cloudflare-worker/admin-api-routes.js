@@ -1033,7 +1033,7 @@ async function pvSyncState(env, kvPrefix, targetEnv, fetchImpl, force, request) 
   await pvSaveMeta(env, kvPrefix, next);
   return pvSyncPayload(targetEnv, next, probe.numbersEndpoint ? { webhookUrl } : { webhookUrl, stale: !Object.keys(next.methods).length, errorMessageBn: Object.keys(next.methods).length ? null : 'PayVerify connected, কিন্তু নম্বর sync endpoint এখনো নেই — checkout session থেকে নম্বর আসবে, নম্বর না থাকলে default নম্বর দেখাবে।' });
 }
-export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch) {
+export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch, ctx) {
   const url = new URL(request.url);
   let rawPath = url.pathname.replace(/\/+$/, '') || '/';
   let targetEnv = 'test';
@@ -1073,7 +1073,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
   }
 
   const messengerRes = await handleMessengerRoutes({
-    request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson,
+    request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, ctx,
     // Messenger AI reply: reuse the exact website grounded/XADIK respond
     // handler (active engine, knowledge, rules, unanswered queue, XADIK sync).
     transcribeVoice: async (audioUrl) => transcribeVoiceWithGemini(env, targetEnv, decryptSecret, audioUrl, fetchImpl),

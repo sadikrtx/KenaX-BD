@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v11-commentpic-v1-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v12-pic-trigger-v1-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -524,6 +524,27 @@ async function savePollDebug(env, kvPrefix, cfg, debug) {
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta)); } catch {}
 }
 
+// Inbox-trigger bookkeeping. The trigger used to run comment poll + voice
+// backfill + profile-pic backfill inline BEFORE the conversations response,
+// in that order: a slow poll blew the frontend 10s timeout, the fetch
+// aborted, the inbox fell back to its cached snapshot, and the pic backfill
+// (last in line) never ran -- diagnostics stayed lastProfilePicBackfill:null
+// and lastCommentPoll hours stale while staff saw initials only. Now the
+// trigger runs in the background (ctx.waitUntil), pic backfill first, each
+// stage isolated, and every run records lastInboxTrigger for diagnostics.
+const inboxTriggerInFlight = new Map();
+let lastTriggerDebugWriteAt = 0;
+let lastPicDebugWriteAt = 0;
+let lastVoiceDebugWriteAt = 0;
+async function saveMessengerMetaDebug(env, kvPrefix, patch) {
+  try {
+    const cfg = await loadMessengerConfig(env, kvPrefix);
+    if (cfg?.meta && env.INTEGRATIONS_KV) {
+      await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg.meta, ...patch, updatedAt: new Date().toISOString() }));
+    }
+  } catch {}
+}
+
 // Profile-picture backfill for EXISTING Messenger conversations. The webhook
 // only fetched the profile while the customer name was still the default,
 // so a conversation that already had a name but no picture never got one.
@@ -532,7 +553,7 @@ async function savePollDebug(env, kvPrefix, cfg, debug) {
 async function backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl = fetch }) {
   const debug = { at: new Date().toISOString(), attempted: 0, updated: 0, errors: [] };
   const cfg = await loadMessengerConfig(env, kvPrefix);
-  if (!cfg?.pageAccessToken) return debug;
+  if (!cfg?.pageAccessToken) { debug.errors.push('messenger_not_configured'); return debug; }
   const store = await loadConversationsStore(env, targetEnv, fetchImpl);
   const candidates = [];
   for (const conv of store.items || []) {
@@ -545,7 +566,12 @@ async function backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImp
     if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 3600 * 1000) continue;
     candidates.push({ id: conv.id, psid });
   }
-  if (!candidates.length) return debug;
+  if (!candidates.length) {
+    // Record that backfill ran even with nothing to do (throttled KV write),
+    // so diagnostics null can never again hide whether it executed.
+    if (Date.now() - lastPicDebugWriteAt > 60000) { lastPicDebugWriteAt = Date.now(); await saveMessengerMetaDebug(env, kvPrefix, { lastProfilePicBackfill: debug }); }
+    return debug;
+  }
   const results = await Promise.all(candidates.map(async (c) => ({ ...c, profile: await fetchMessengerProfile(cfg, c.psid, fetchImpl) })));
   debug.attempted = results.length;
   // Reload before saving: Graph lookups took time, and saving the pre-lookup
@@ -565,26 +591,38 @@ async function backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImp
     }
   }
   if (changed) await saveConversationsStore(env, targetEnv, fresh, fetchImpl);
-  try {
-    const cfg2 = await loadMessengerConfig(env, kvPrefix);
-    if (cfg2?.meta && env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastProfilePicBackfill: debug }));
-  } catch {}
+  lastPicDebugWriteAt = Date.now();
+  await saveMessengerMetaDebug(env, kvPrefix, { lastProfilePicBackfill: debug });
   return debug;
 }
 
-export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice }) {
+export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice, ctx }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
-  // Poll trigger: inbox load + integrations summary load run the throttled
-  // (45s) comment poll BEFORE the downstream handler reads the store/meta,
-  // so a comment lands in the same load. Previously poll only ran on
-  // connect/reconnect Save — Test Connection and inbox refresh never called
-  // it, so poll stayed 0. Admin-auth only; then fall through (return null).
+  // Inbox trigger: admin inbox / integrations summary load kicks off
+  // profile-pic backfill, comment poll and voice backfill in the BACKGROUND
+  // (ctx.waitUntil) so the conversations response is never blocked by Graph
+  // calls. Pic backfill runs FIRST (it was last and starved), each stage is
+  // isolated so one failure cannot block the others, overlapping loads are
+  // de-duplicated per env, and the outcome is recorded as lastInboxTrigger
+  // (auth result included) so diagnostics names the blocker instead of
+  // leaving staff to guess. Frontend polls every ~6s, so results land on
+  // the next cycle. Admin-auth only; then fall through (return null).
   if (request.method === 'GET' && (pathname === '/api/admin/chatbot/conversations' || pathname.startsWith('/api/admin/chatbot/conversations/') || pathname === '/api/admin/integrations/summary')) {
-    try {
-      const auth = await authorizeAdminRequest(request, env, fetchImpl);
-      if (auth?.ok) await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
-      if (auth?.ok && typeof transcribeVoice === 'function') { try {
+    const runInboxTrigger = async () => {
+      const triggerDebug = { at: new Date().toISOString(), pathname, authOk: false, authReason: '', stages: {} };
+      try {
+        const auth = await authorizeAdminRequest(request, env, fetchImpl);
+        triggerDebug.authOk = Boolean(auth?.ok);
+        triggerDebug.authReason = auth?.ok ? '' : String(auth?.reason || 'unauthorized');
+        if (auth?.ok) {
+          try { triggerDebug.stages.profilePic = await backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }); }
+          catch (e) { triggerDebug.stages.profilePicError = String(e?.message || e).slice(0, 220); }
+          try {
+            const poll = await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
+            triggerDebug.stages.commentPoll = { ok: Boolean(poll?.ok), throttled: Boolean(poll?.throttled), ingested: poll?.ingested || 0, error: poll?.error || '' };
+          } catch (e) { triggerDebug.stages.commentPollError = String(e?.message || e).slice(0, 220); }
+        if (typeof transcribeVoice === 'function') { try {
         let store = await loadConversationsStore(env, targetEnv, fetchImpl); let changed = false, done = 0, replyDone = 0;
         const vdebug = { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [], scanned: 0, voiceFound: 0, skipped: {} }; const skip=(r)=>{vdebug.skipped[r]=(vdebug.skipped[r]||0)+1;};
         // Voice backfill, two gaps: (1) no transcript yet -> transcribe;
@@ -684,15 +722,24 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           }
         }
         if (changed) await saveConversationsStore(env, targetEnv, store, fetchImpl);
-        if (env.INTEGRATIONS_KV) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
-          if (cfg2?.meta) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: vdebug })); } catch {} }
-      } catch (e) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
-        if (cfg2?.meta && env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [String(e?.message || e).slice(0, 300)] } })); } catch {} } }
-      // Messenger profile-picture backfill (existing conversations whose
-      // picture never arrived): same inbox load, before the handler reads
-      // the store, so the picture shows in this very load.
-      if (auth?.ok) { try { await backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }); } catch {} }
-    } catch {}
+        if (Date.now() - lastVoiceDebugWriteAt > 60000) { lastVoiceDebugWriteAt = Date.now(); await saveMessengerMetaDebug(env, kvPrefix, { lastVoiceBackfill: vdebug }); }
+      } catch (e) { await saveMessengerMetaDebug(env, kvPrefix, { lastVoiceBackfill: { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [String(e?.message || e).slice(0, 300)] } }); } }
+        }
+      } catch (e) { triggerDebug.error = String(e?.message || e).slice(0, 220); }
+      const hasStageError = Boolean(triggerDebug.error || triggerDebug.stages.profilePicError || triggerDebug.stages.commentPollError);
+      if (!triggerDebug.authOk || hasStageError || Date.now() - lastTriggerDebugWriteAt > 60000) {
+        lastTriggerDebugWriteAt = Date.now();
+        await saveMessengerMetaDebug(env, kvPrefix, { lastInboxTrigger: triggerDebug });
+      }
+    };
+    if (!inboxTriggerInFlight.has(targetEnv)) {
+      const triggerPromise = runInboxTrigger()
+        .catch(() => {})
+        .finally(() => { inboxTriggerInFlight.delete(targetEnv); });
+      inboxTriggerInFlight.set(targetEnv, triggerPromise);
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(triggerPromise);
+      else await triggerPromise;
+    }
     return null;
   }
 
@@ -700,7 +747,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const cfg = await loadMessengerConfig(env, kvPrefix);
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       const poll = cfg?.meta?.lastCommentPoll || null;
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastProfilePicBackfill: cfg?.meta?.lastProfilePicBackfill || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastProfilePicBackfill: cfg?.meta?.lastProfilePicBackfill || null, lastInboxTrigger: cfg?.meta?.lastInboxTrigger || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
     }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');

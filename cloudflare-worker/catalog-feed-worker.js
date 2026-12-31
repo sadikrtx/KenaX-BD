@@ -543,7 +543,7 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       if (request.method === 'OPTIONS') {
         const url = new URL(request.url);
@@ -553,7 +553,7 @@ export default {
       }
       const integrationRes = await handleIntegrationApiRequest(request, env, fetch);
       if (integrationRes) return integrationRes;
-      const apiRes = await handleAdminApiRequest(request, env);
+      const apiRes = await handleAdminApiRequest(request, env, fetch, ctx);
       if (apiRes) return apiRes;
       const res = await handleCatalogFeedRequest(request, env);
       if (res) return res;
