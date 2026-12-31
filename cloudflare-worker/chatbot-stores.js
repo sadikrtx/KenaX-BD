@@ -1574,6 +1574,7 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
         matchedRuleId: payload.matchedRuleId ? String(payload.matchedRuleId) : undefined,
         answerSource: payload.answerSource ? String(payload.answerSource).slice(0, 32) : undefined,
         answerSourceLabel: payload.answerSourceLabel ? String(payload.answerSourceLabel).slice(0, 64) : undefined,
+        ...(Array.isArray(payload.productCards) && payload.productCards.length ? { productCards: payload.productCards.slice(0, 6), suggestedProducts: payload.productCards.slice(0, 6) } : {}),
         text: botReplyText.normalize('NFC'),
         timestamp: msgTs,
       });

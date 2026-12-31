@@ -1202,7 +1202,7 @@ async function loadMessengerGrounding(env, bucket, fetchImpl = fetch) {
       data.productsList = (json.documents || []).map(decodeFsDoc)
         .filter((p) => p && p.name && !/test/i.test(`${p.name} ${p.sku || ''}`))
         .slice(0, 60)
-        .map((p) => ({ id: p.id, name: p.name, price: p.price, discountPrice: p.discountPrice, stock: p.stock, color: p.color, colors: p.colors, variants: Array.isArray(p.variants) ? p.variants.map((v) => ({ name: v?.name, color: v?.color, price: v?.price, stock: v?.stock })) : undefined }));
+        .map((p) => ({ id: p.id, name: p.name, price: p.price, discountPrice: p.discountPrice, originalPrice: p.originalPrice, slug: p.slug, image: p.image || p.featuredImage || (Array.isArray(p.images)?p.images[0]:undefined), manualOutOfStock: p.manualOutOfStock, stock: p.stock, color: p.color, colors: p.colors, variants: Array.isArray(p.variants) ? p.variants.map((v) => ({ name: v?.name, color: v?.color, price: v?.price, stock: v?.stock })) : undefined }));
     }
     if (setRes.ok) {
       const s = decodeFsDoc(await setRes.json().catch(() => ({})));
@@ -1237,6 +1237,36 @@ async function loadMessengerGrounding(env, bucket, fetchImpl = fetch) {
   return data;
 }
 
+
+// Product cards for chat (storefront + admin inbox render same snapshots).
+function toChatProductCard(p) {
+  if (!p || typeof p !== 'object') return null;
+  const id = String(p.id || p.productId || p.slug || '').trim();
+  const name = String(p.name || p.title || '').trim();
+  if (!id && !name) return null;
+  if (/test/i.test(`${name} ${p.sku || ''}`)) return null;
+  const price = Math.round(Number(p.discountPrice || p.price || 0)) || 0;
+  const orig = Math.round(Number(p.originalPrice || p.compareAtPrice || (p.discountPrice ? p.price : 0) || 0)) || 0;
+  const image = [p.image, p.featuredImage, Array.isArray(p.images) ? p.images[0] : ''].find((x) => typeof x === 'string' && x.trim()) || '';
+  const out = p.manualOutOfStock === true || p.outOfStock === true || p.inStock === false;
+  return { id: id || name, name: name || id, price, ...(orig > price ? { originalPrice: orig } : {}), ...(image ? { image } : {}), ...(p.slug ? { slug: String(p.slug) } : {}), inStock: !out };
+}
+function buildChatProductCards(productsList, question, replyText, resolvedProduct) {
+  const list = Array.isArray(productsList) ? productsList : [];
+  if (!list.length) return [];
+  const q = String(question || '');
+  const isPopular = /(জনপ্রিয়|জনপ্রিয়|সেরা|popular|best\s*sell|trending|সব\s*পণ্য|পণ্যগুলো\s*দেখ|products?\s*(দেখ|show|list))/i.test(q);
+  let picked = [];
+  if (resolvedProduct) picked = [resolvedProduct];
+  else if (isPopular) picked = [...list].sort((a,b)=>(Number(b.soldCount||b.sales||b.orderCount||0)-Number(a.soldCount||a.sales||a.orderCount||0))).slice(0,6);
+  else {
+    const hay = `${q} ${replyText || ''}`.toLowerCase();
+    picked = list.filter((p)=>{const n=String(p?.name||'').toLowerCase(); return n.length>=4 && hay.includes(n);}).slice(0,6);
+  }
+  const seen=new Set(), out=[];
+  for (const p of picked) { const c=toChatProductCard(p); if(!c||seen.has(c.id)) continue; seen.add(c.id); out.push(c); }
+  return out.slice(0,6);
+}
 export async function handleAiAndChatRoutes({
   request,
   env,
@@ -3795,6 +3825,10 @@ export async function handleAiAndChatRoutes({
         reply: payReply,
         message: payReply,
       };
+    } else if (/(জনপ্রিয়|জনপ্রিয়|সেরা|popular|best\s*sell|trending|সব\s*পণ্য|পণ্যগুলো\s*দেখ|products?\s*(দেখ|show|list))/i.test(question) && productsList.length > 0) {
+      answerSource = 'catalog';
+      const popReply = isEnglishQuery ? 'Here are our popular products — tap a card to view or order:' : 'আমাদের জনপ্রিয় পণ্যগুলো দেখুন — কার্ডে চাপ দিলেই বিস্তারিত ও অর্ডার করতে পারবেন:';
+      responsePayload = { ok: true, provider, sourceBot: provider, sourceBotLabel: spec.shortLabel, model: merged.model, engineLabel: `${spec.shortLabel} (Popular Products)`, reply: popReply, message: popReply };
     } else if (knowledgeMatch) {
       answerSource = 'knowledge';
       const knReply = ownMemory?.name
@@ -3916,6 +3950,8 @@ export async function handleAiAndChatRoutes({
 
     const answerSourceLabel = ANSWER_SOURCE_LABELS[answerSource] || answerSource;
     const replyText = responsePayload.ok ? responsePayload.reply : '';
+    const productCards = responsePayload.ok ? buildChatProductCards(productsList, question, replyText, resolvedProduct) : [];
+    if (productCards.length) { responsePayload.productCards = productCards; responsePayload.suggestedProducts = productCards; }
     const phoneToStore =
       !isOtherCustomerProbe
         ? verifiedSessionPhone || (mentionedPhones.length === 1 ? mentionedPhones[0] : '')
@@ -3938,6 +3974,7 @@ export async function handleAiAndChatRoutes({
           customerExternalMessageId: body.customerExternalMessageId || undefined,
           timestamp: body.timestamp || undefined,
           botReplyText: replyText,
+          productCards,
           sourceBot: provider,
           sourceBotLabel: spec.shortLabel,
           botId: spec.brainId,
@@ -4007,6 +4044,7 @@ export async function handleAiAndChatRoutes({
           eventType: 'chat_exchange',
           customerText: question,
           botReplyText: replyText,
+          productCards,
           botName: effectiveBotName,
           answerSource,
           answerSourceLabel,
