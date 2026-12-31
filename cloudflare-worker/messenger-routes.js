@@ -14,6 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
+const COMMENT_RETRY_VERSION = 'comment-retry-v3-20261231';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -127,7 +128,7 @@ export async function sendCommentReply(env, kvPrefix, commentId, text, fetchImpl
 // was lost, or staff already replied), mark delivered instead of posting
 // a duplicate. One conversation = one comment = one Page reply, so ANY
 // own reply under it counts, exact text preferred. Both id forms checked.
-async function findExistingCommentReply(cfg, commentId, text, fetchImpl) {
+async function findExistingCommentReply(cfg, commentId, text, fetchImpl, customerName = '') {
   const ids = [String(commentId), altCommentId(cfg, commentId)].filter((v, i, a) => v && a.indexOf(v) === i);
   const want = String(text || '').trim().normalize('NFC');
   let anyOwn = '';
@@ -136,8 +137,9 @@ async function findExistingCommentReply(cfg, commentId, text, fetchImpl) {
       const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(id)}/comments?fields=id,message,from&limit=25`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !Array.isArray(data?.data)) continue;
-      const own = data.data.filter(x => isOwnComment(cfg, x.from?.id, x.from?.name));
-      const hit = own.find(x => String(x.message || '').trim().normalize('NFC') === want);
+      const cust = String(customerName || '').trim().toLowerCase();
+      const own = data.data.filter(x => isOwnComment(cfg, x.from?.id, x.from?.name) || (pageIds(cfg).includes(String(x.from?.id || '')) && String(x.from?.name || '').trim().toLowerCase() !== cust));
+      const hit = data.data.find(x => String(x.message || '').trim().normalize('NFC') === want) || own.find(x => String(x.message || '').trim().normalize('NFC') === want);
       if (hit) return String(hit.id || '');
       if (!anyOwn && own.length) anyOwn = String(own[0].id || '');
     } catch {}
@@ -179,7 +181,7 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     if (Date.now() - last < 45000) return { ok: true, throttled: true, ingested: 0 };
   }
   if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(throttleKey, String(Date.now())).catch(() => {});
-  const debug = { at: new Date().toISOString(), ok: false, error: '', posts: 0, totalComments: 0, found: 0, ingested: 0, aiReplied: 0, skippedOwn: 0, skippedOld: 0, skippedSeen: 0, attempts: [], permissions: [] };
+  const debug = { version: COMMENT_RETRY_VERSION, at: new Date().toISOString(), ok: false, error: '', posts: 0, totalComments: 0, found: 0, ingested: 0, aiReplied: 0, skippedOwn: 0, skippedOld: 0, skippedSeen: 0, attempts: [], permissions: [] };
   const graphGet = async (path) => {
     const r = await fetchImpl(`${GRAPH}${path}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
     const d = await r.json().catch(() => null);
@@ -217,7 +219,10 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
   }
   debug.posts = postMap.size; debug.totalComments = commentMap.size;
   debug.ok = postMap.size > 0;
-  if (!debug.ok) { debug.error = debug.attempts.map(a => a.error).filter(Boolean)[0] || 'no_posts_returned'; await savePollDebug(env, kvPrefix, cfg, debug); return { ok: false, error: debug.error, ingested: 0, debug }; }
+  // Do NOT return here: a transient posts-fetch failure used to skip the
+  // undelivered-reply retry below entirely, stranding inbox replies that
+  // never reached Facebook. Retry needs only cfg + store, not postMap.
+  if (!debug.ok) debug.error = debug.attempts.map(a => a.error).filter(Boolean)[0] || 'no_posts_returned';
   const candidates = [...commentMap.values()].sort((a, b) => String(b.c.created_time || '').localeCompare(String(a.c.created_time || '')));
   const cutoff = Date.now() - 7 * 86400000;
   let existingIds = new Set();
@@ -244,9 +249,11 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
       const scan = await loadConversationsStore(env, targetEnv, fetchImpl);
       for (const conv of scan.items) {
         if (replyActions >= 5) break;
-        if (conv.channel !== 'comment' || !conv.commentId || aiBlocked(conv)) continue;
+        if (conv.channel !== 'comment' && !String(conv.id || '').startsWith('comment-')) continue;
+        if (!conv.commentId) conv.commentId = String(conv.id).slice('comment-'.length);
+        if (!conv.commentId || aiBlocked(conv)) continue;
         const msgs = conv.messages || [];
-        if (msgs.some(m => m.sender === 'bot' && m.text)) continue;
+        if (msgs.some(m => ['bot','ai','assistant'].includes(m.sender) && m.text)) continue;
         const cust = [...msgs].reverse().find(m => m.sender === 'customer' && m.text);
         if (!cust) continue;
         replyActions++; debug.undelivered++;
@@ -255,7 +262,7 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
         catch (e) { debug.retryResults.push({ commentId: conv.commentId, ok: false, stage: 'regenerate', error: String(e?.message || e).slice(0, 200) }); continue; }
         const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
         if (!replyText) { debug.retryResults.push({ commentId: conv.commentId, ok: false, stage: 'regenerate', error: 'ai_reply_empty' }); debug.error = debug.error || 'reply-regenerate: ai_reply_empty'; continue; }
-        const existing = await findExistingCommentReply(cfg, conv.commentId, replyText, fetchImpl);
+        const existing = await findExistingCommentReply(cfg, conv.commentId, replyText, fetchImpl, conv.customerName);
         const r = existing ? { ok: true, messageId: existing } : await sendCommentReply(env, kvPrefix, conv.commentId, replyText, fetchImpl);
         debug.regenerated++;
         try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const c2 = store.items.find(x => x.id === conv.id);
@@ -272,15 +279,18 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     const store = await loadConversationsStore(env, targetEnv, fetchImpl);
     let dirty = false;
     for (const conv of store.items) {
-      if (conv.channel !== 'comment' || !conv.commentId) continue;
+      if (conv.channel !== 'comment' && !String(conv.id || '').startsWith('comment-')) continue;
+      if (!conv.commentId) { conv.commentId = String(conv.id).slice('comment-'.length); conv.channel = 'comment'; dirty = true; }
+      if (!conv.commentId) continue;
       for (const m of conv.messages || []) {
-        if (m.sender !== 'bot' || !m.text || m.commentDelivered === true || m.commentReplyId) continue;
+        if (!['bot','ai','assistant'].includes(m.sender) || !m.text || m.commentDelivered === true || m.commentReplyId) continue;
         if (debug.retryResults.some(r => r.commentId === conv.commentId)) continue;
         debug.undelivered++;
-        if (aiBlocked(conv)) { debug.retryResults.push({ commentId: conv.commentId, ok: false, stage: 'retry', error: 'skipped_human_takeover' }); continue; }
+        // Existing bot reply already in inbox must still reach Facebook
+        // even if staff later took over; aiBlocked only stops NEW AI text.
         if (replyActions >= 5) { debug.retryResults.push({ commentId: conv.commentId, ok: false, stage: 'retry', error: 'skipped_poll_cap' }); continue; }
         replyActions++;
-        const existing = await findExistingCommentReply(cfg, conv.commentId, m.text, fetchImpl);
+        const existing = await findExistingCommentReply(cfg, conv.commentId, m.text, fetchImpl, conv.customerName);
         if (existing) { m.commentDelivered = true; m.commentReplyId = existing; delete m.commentError; dirty = true; debug.retryResults.push({ commentId: conv.commentId, ok: true, stage: 'already_on_facebook', error: '' }); continue; }
         const r = await sendCommentReply(env, kvPrefix, conv.commentId, m.text, fetchImpl);
         debug.retried++;
@@ -330,8 +340,11 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(`${kvPrefix}comment_id:${commentId}`, '1', { expirationTtl: 604800 }).catch(() => {});
     debug.ingested++;
   }
+  if (debug.aiReplied > 0) debug.ok = true;
   await savePollDebug(env, kvPrefix, cfg, debug);
-  return { ok: true, ingested: debug.ingested, aiReplied: debug.aiReplied, retried: debug.retried || 0, regenerated: debug.regenerated || 0, undelivered: debug.undelivered || 0, retryResults: debug.retryResults || [], error: debug.error || '', debug };
+  // Failed poll must not block the next inbox load for the full 45s.
+  if (debug.error && env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(throttleKey, String(Date.now() - 40000)).catch(() => {});
+  return { ok: debug.ok, ingested: debug.ingested, aiReplied: debug.aiReplied, retried: debug.retried || 0, regenerated: debug.regenerated || 0, undelivered: debug.undelivered || 0, retryResults: debug.retryResults || [], error: debug.error || '', debug };
 }
 async function savePollDebug(env, kvPrefix, cfg, debug) {
   try { const meta = { ...(cfg.meta || {}), lastCommentPoll: debug, updatedAt: new Date().toISOString() };
@@ -346,7 +359,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
   // so a comment lands in the same load. Previously poll only ran on
   // connect/reconnect Save — Test Connection and inbox refresh never called
   // it, so poll stayed 0. Admin-auth only; then fall through (return null).
-  if (request.method === 'GET' && (pathname === '/api/admin/chatbot/conversations' || pathname === '/api/admin/integrations/summary')) {
+  if (request.method === 'GET' && (pathname === '/api/admin/chatbot/conversations' || pathname.startsWith('/api/admin/chatbot/conversations/') || pathname === '/api/admin/integrations/summary')) {
     try {
       const auth = await authorizeAdminRequest(request, env, fetchImpl);
       if (auth?.ok) await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
@@ -356,6 +369,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
 
   if (pathname === '/api/messenger/webhook' && request.method === 'GET') {
     const cfg = await loadMessengerConfig(env, kvPrefix);
+    if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
+      const poll = cfg?.meta?.lastCommentPoll || null;
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+    }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');
     const token = url.searchParams.get('hub.verify_token');
