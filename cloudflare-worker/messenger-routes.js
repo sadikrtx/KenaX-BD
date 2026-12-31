@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v5-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v6-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -406,9 +406,9 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         // the bot message to the store itself, so saving our pre-generation
         // snapshot afterwards would overwrite (erase) that reply.
         outer:
-        for (const c of store.items || []) {
+        for (const c of [...(store.items || [])].reverse()) {
           const msgs = c.messages || [];
-          for (let i = 0; i < msgs.length; i++) { const m = msgs[i];
+          for (let i = msgs.length - 1; i >= 0; i--) { const m = msgs[i];
             if (!m.audioUrl || m.sender === 'bot' || m.sender === 'staff') continue;
             vdebug.scanned++; vdebug.voiceFound++;
             const ts = Date.parse(m.timestamp || m.createdAt || '');
@@ -558,19 +558,37 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const tsIso = ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined;
         // Human handoff / takeover / blocked => AI stays silent, staff only.
         let aiAllowed = typeof generateAiReply === 'function';
+        // Voice transcript must be AUTO even under human takeover: previously
+        // transcription only ran inside generateAiReply, so a fresh takeover
+        // silently blocked transcript+reply for new voice (old voice only
+        // worked via 6-min backfill). Transcribe first, always.
+        let webhookTranscript = '';
+        const audioAtt = atts.find(a=>a.type==='audio');
+        if (audioAtt && typeof transcribeVoice === 'function') {
+          try { const tr = await transcribeVoice(audioAtt.url); webhookTranscript = String(tr?.transcript || ''); } catch {}
+        }
         if (aiAllowed) {
           try {
             const existing = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
-            if (existing && (existing.humanTakeover || existing.humanRequested || existing.aiEnabled === false || existing.customerBlocked || existing.outcome === 'agent_handoff')) aiAllowed = false;
+            if (existing && (existing.aiEnabled === false || existing.customerBlocked)) aiAllowed = false;
+            else if (existing && (existing.humanTakeover || existing.humanRequested || existing.outcome === 'agent_handoff')) {
+              // Prompt 103/104: staff inactive >6 min -> chat returns to AI.
+              const msgs0 = existing.messages || [];
+              const lastStaff = [...msgs0].reverse().find(x => x.sender === 'staff');
+              const lastAny = msgs0[msgs0.length - 1];
+              const refTs = Date.parse(lastStaff?.timestamp || lastStaff?.createdAt || existing.takenOverAt || existing.humanTakeoverAt || lastAny?.timestamp || lastAny?.createdAt || '');
+              const stale = !Number.isFinite(refTs) || (Date.now() - refTs > 6 * 60 * 1000);
+              if (!stale) aiAllowed = false;
+            }
           } catch {}
         }
         let aiResult = null;
         if (aiAllowed) {
           try {
             aiResult = await generateAiReply({
-              conversationId: convId, message: text, customerName,
+              conversationId: convId, message: webhookTranscript || text, customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
-              channel: 'messenger', isTest: targetEnv === 'test', audioUrl: (atts.find(a=>a.type==='audio')||{}).url || '',
+              channel: 'messenger', isTest: targetEnv === 'test', audioUrl: webhookTranscript ? '' : ((atts.find(a=>a.type==='audio')||{}).url || ''), transcript: webhookTranscript || undefined,
             });
           } catch { aiResult = null; }
         }
@@ -581,7 +599,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           await appendChatExchange(env, targetEnv, {
             conversationId: convId,
             customerName,
-            customerText: text,
+            customerText: webhookTranscript ? '[ভয়েস বার্তা]\n' + webhookTranscript : text,
             customerExternalMessageId: mid || undefined,
             timestamp: tsIso,
             isTest: targetEnv === 'test',
@@ -603,7 +621,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 if (atts.length) { m.attachments = atts;
                   const img = atts.find(a=>a.type==='image'); if (img) m.imageUrl = img.url;
                   const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url;
-                  if (aiResult?.transcript) { m.transcript = aiResult.transcript; m.text = '[ভয়েস বার্তা]\n' + aiResult.transcript; } } }
+                  const _tr = aiResult?.transcript || webhookTranscript; if (_tr) { m.transcript = _tr; m.text = '[ভয়েস বার্তা]\n' + _tr; } } }
             }
             if (replyText) {
               const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
