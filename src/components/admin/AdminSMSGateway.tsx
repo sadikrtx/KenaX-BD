@@ -37,6 +37,7 @@ import {
 } from '../../lib/smsAutomationHelpers.ts';
 import {
   dispatchIntegrationsUpdated,
+  fetchSendxStatus,
   INTEGRATIONS_UPDATED_EVENT,
   isJsonApiResponse,
 } from '../../lib/integrationsApiClient.ts';
@@ -121,13 +122,14 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
         }
       };
 
-      const [statusRes, settingsRes, logsRes, fbSettings, fbLogs, canonicalChannels] = await Promise.all([
+      const [statusRes, settingsRes, logsRes, fbSettings, fbLogs, canonicalChannels, sendxStatus] = await Promise.all([
         safeJsonFetch('/api/sms/status'),
         safeJsonFetch('/api/sms/settings'),
         safeJsonFetch('/api/sms/logs/summary'),
         getSMSSettingsFromDB().catch(() => null),
         getSMSLogsFromDB(150).catch(() => []),
         resolveCanonicalAlertChannels().catch(() => null),
+        fetchSendxStatus().catch(() => null),
       ]);
 
       if (statusRes?.success) {
@@ -142,6 +144,27 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
         setConnected(Boolean(smsCh?.connected));
         if (smsCh?.providerLabelBn) setProviderNameBn(smsCh.providerLabelBn);
         if (smsCh?.publicConfig?.senderId) setSenderIdLabel(String(smsCh.publicConfig.senderId));
+      }
+
+      // SendX Worker status is authoritative when connected (Integrations truth).
+      if (sendxStatus?.connected) {
+        setConnected(true);
+        setProviderNameBn('SendX BD');
+        setIsSandboxMode(Boolean(sendxStatus.isSandbox));
+        setBalance({
+          provider: 'sendx_bd',
+          providerNameBn: 'SendX BD',
+          integrationId: 'sendx_bd',
+          supportsBalanceApi: true,
+          balanceBdt: sendxStatus.lastBalanceBdt,
+          perSmsRateBdt: null,
+          estimatedSmsRemaining: sendxStatus.remainingSms,
+          remainingSms: sendxStatus.remainingSms,
+          isSandbox: Boolean(sendxStatus.isSandbox),
+          gatewayOnline: sendxStatus.gatewayOnline,
+          planName: sendxStatus.planName || null,
+          lastCheckedAt: new Date().toISOString(),
+        });
       }
 
       // Merge stored Firestore + server SMS settings while correcting legacy alert number

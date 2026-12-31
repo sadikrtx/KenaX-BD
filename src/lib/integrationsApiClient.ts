@@ -202,6 +202,23 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export interface SendxStatusResponse {
+  ok: boolean;
+  connected: boolean;
+  status: string;
+  isSandbox: boolean;
+  remainingSms: number | null;
+  lastBalanceBdt: number | null;
+  planName: string;
+  gatewayOnline: boolean | null;
+  last4: string;
+  baseUrl: string;
+}
+
+export async function fetchSendxStatus(): Promise<SendxStatusResponse> {
+  return apiRequest<SendxStatusResponse>('/api/admin/sendx/status');
+}
+
 export async function fetchIntegrationsHub(): Promise<IntegrationsHubSnapshot> {
   return apiRequest<IntegrationsHubSnapshot>('/api/admin/integrations');
 }
