@@ -394,28 +394,62 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       const auth = await authorizeAdminRequest(request, env, fetchImpl);
       if (auth?.ok) await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
       if (auth?.ok && typeof transcribeVoice === 'function') { try {
-        const store = await loadConversationsStore(env, targetEnv, fetchImpl); let changed = false, done = 0;
+        let store = await loadConversationsStore(env, targetEnv, fetchImpl); let changed = false, done = 0, replyDone = 0;
         const vdebug = { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [] };
-        for (const c of store.items || []) { if (done >= 3) break;
+        // Voice backfill, two gaps: (1) no transcript yet -> transcribe;
+        // (2) transcript already saved but AI reply never landed (earlier
+        // backfill only ran inside the !transcript branch, so once the
+        // transcript was stored the reply was never retried). Duplicate-safe:
+        // voiceAiReplied flag + no bot/staff message after the voice +
+        // attempt cap + 7-day window. At most ONE AI reply per inbox load,
+        // and the store is reloaded after generation: generateAiReply appends
+        // the bot message to the store itself, so saving our pre-generation
+        // snapshot afterwards would overwrite (erase) that reply.
+        outer:
+        for (const c of store.items || []) {
           const msgs = c.messages || [];
-          for (let i = 0; i < msgs.length; i++) { if (done >= 3) break; const m = msgs[i];
-            if (m.audioUrl && !m.transcript) { const tr = await transcribeVoice(m.audioUrl); done++; vdebug.attempted++;
+          for (let i = 0; i < msgs.length; i++) { const m = msgs[i];
+            if (!m.audioUrl || m.sender === 'bot' || m.sender === 'staff') continue;
+            const ts = Date.parse(m.timestamp || m.createdAt || '');
+            if (Number.isFinite(ts) && Date.now() - ts > 7 * 24 * 3600 * 1000) continue;
+            if (!m.transcript) {
+              if (done >= 3) continue;
+              const tr = await transcribeVoice(m.audioUrl); done++; vdebug.attempted++;
               m.transcriptAttempts = Number(m.transcriptAttempts || 0) + 1;
-              if (tr?.transcript) { m.transcript = tr.transcript; m.text = '[ভয়েস বার্তা]\n' + tr.transcript; delete m.transcriptError; changed = true; vdebug.transcribed++;
-                // Backfilled voice never got an AI reply (webhook generation
-                // failed silently): generate + send once, duplicate-safe via
-                // voiceAiReplied flag and no-bot-after-voice check.
-                const hasBotAfter = msgs.slice(i + 1).some(x => x.sender === 'bot');
-                const aiOff = c.humanTakeover || c.humanRequested || c.aiEnabled === false || c.customerBlocked;
-                if (!hasBotAfter && !m.voiceAiReplied && !aiOff && typeof generateAiReply === 'function') {
-                  try { const ai = await generateAiReply({ conversationId: c.id, message: tr.transcript, customerName: c.customerName || 'Messenger ক্রেতা', customerExternalMessageId: m.externalMessageId || undefined, channel: c.channel || 'messenger', isTest: targetEnv === 'test' });
-                    if (ai?.ok && ai.reply) { m.voiceAiReplied = true; vdebug.aiReplied++;
-                      if ((c.channel === 'messenger' || c.messengerPsid) && c.messengerPsid) await sendMessengerText(env, kvPrefix, c.messengerPsid, ai.reply, fetchImpl);
-                    } else vdebug.errors.push('ai_reply:' + String(ai?.error || 'empty').slice(0, 160));
-                  } catch (e) { vdebug.errors.push('ai_reply:' + String(e?.message || e).slice(0, 160)); }
-                  changed = true;
+              if (tr?.transcript) { m.transcript = tr.transcript; m.text = '[ভয়েস বার্তা]\n' + tr.transcript; delete m.transcriptError; changed = true; vdebug.transcribed++; }
+              else { m.transcriptError = String(tr?.error || 'transcribe_failed').slice(0, 400); vdebug.errors.push(m.transcriptError); changed = true; continue; }
+            }
+            const hasReplyAfter = msgs.slice(i + 1).some(x => x.sender === 'bot' || x.sender === 'staff');
+            const aiOff = c.humanTakeover || c.humanRequested || c.aiEnabled === false || c.customerBlocked;
+            if (m.transcript && !hasReplyAfter && !m.voiceAiReplied && !aiOff
+                && Number(m.voiceAiAttempts || 0) < 5 && replyDone < 1
+                && typeof generateAiReply === 'function') {
+              replyDone++; vdebug.attempted++;
+              m.voiceAiAttempts = Number(m.voiceAiAttempts || 0) + 1; changed = true;
+              // Persist transcript + attempt BEFORE generating, so the
+              // respond handler appends its bot message on top of this state.
+              await saveConversationsStore(env, targetEnv, store, fetchImpl); changed = false;
+              let ai = null;
+              try { ai = await generateAiReply({ conversationId: c.id, message: m.transcript, customerName: c.customerName || 'Messenger ক্রেতা', customerExternalMessageId: m.externalMessageId || undefined, channel: c.channel || 'messenger', isTest: targetEnv === 'test' }); }
+              catch (e) { vdebug.errors.push('ai_reply:' + String(e?.message || e).slice(0, 160)); }
+              if (ai?.ok && ai.reply) {
+                vdebug.aiReplied++;
+                if ((c.channel === 'messenger' || c.messengerPsid) && c.messengerPsid) {
+                  const sent = await sendMessengerText(env, kvPrefix, c.messengerPsid, ai.reply, fetchImpl);
+                  if (!sent?.ok) vdebug.errors.push('messenger_send:' + String(sent?.error || 'failed').slice(0, 160));
                 }
-              } else { m.transcriptError = String(tr?.error || 'transcribe_failed').slice(0, 400); vdebug.errors.push(m.transcriptError); changed = true; } } } }
+                // Reload fresh (bot message now appended) and mark delivered
+                // on the fresh copy only — never save the stale snapshot.
+                try { const fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
+                  const fc = (fresh.items || []).find(x => x.id === c.id);
+                  const fm = fc && (fc.messages || []).find(x => x.audioUrl && ((m.externalMessageId && x.externalMessageId === m.externalMessageId) || (m.id && x.id === m.id) || x.timestamp === m.timestamp));
+                  if (fm) { fm.voiceAiReplied = true; if (!fm.transcript) { fm.transcript = m.transcript; fm.text = '[ভয়েস বার্তা]\n' + m.transcript; } await saveConversationsStore(env, targetEnv, fresh, fetchImpl); }
+                } catch (e) { vdebug.errors.push('mark_replied:' + String(e?.message || e).slice(0, 160)); }
+              } else if (ai) vdebug.errors.push('ai_reply:' + String(ai?.error || 'empty').slice(0, 160));
+              break outer; // one reply per load; next load handles any other
+            }
+          }
+        }
         if (changed) await saveConversationsStore(env, targetEnv, store, fetchImpl);
         if (vdebug.attempted && env.INTEGRATIONS_KV) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
           if (cfg2?.meta) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: vdebug })); } catch {} }
