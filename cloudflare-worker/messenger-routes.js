@@ -104,6 +104,72 @@ async function fetchPostContext(cfg, postId, fetchImpl) {
   } catch { return {}; }
 }
 
+
+// Polling fallback: if Meta app-level feed webhook is not subscribed / not
+// delivering (page subscribed_apps alone does not create app webhook), pull
+// recent Page post comments via Graph and ingest them exactly like webhook
+// comments (same dedupe key, so webhook+poll never double-reply).
+export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = fetch, generateAiReply, request, force = false }) {
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken || !cfg.pageId) return { ok: false, error: 'messenger_not_configured', ingested: 0 };
+  const throttleKey = kvPrefix + 'comment_poll_at';
+  if (!force && env.INTEGRATIONS_KV) {
+    const last = Number(await env.INTEGRATIONS_KV.get(throttleKey).catch(() => 0) || 0);
+    if (Date.now() - last < 45000) return { ok: true, throttled: true, ingested: 0 };
+  }
+  if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(throttleKey, String(Date.now())).catch(() => {});
+  let posts = null, pollError = '';
+  for (const pid of pageIds(cfg)) {
+    try {
+      const r = await fetchImpl(`${GRAPH}/${encodeURIComponent(pid)}/posts?fields=id,message,permalink_url,comments.limit(20){id,message,from,created_time,attachment}&limit=5`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+      const d = await r.json().catch(() => null);
+      if (r.ok && Array.isArray(d?.data)) { posts = d.data; pollError = ''; break; }
+      pollError = String(d?.error?.message || ('Graph HTTP ' + r.status)).slice(0, 200);
+    } catch (e) { pollError = String(e?.message || e).slice(0, 200); }
+  }
+  const debug = { at: new Date().toISOString(), ok: Boolean(posts), error: pollError, posts: posts ? posts.length : 0, found: 0, ingested: 0, aiReplied: 0 };
+  if (!posts) { await savePollDebug(env, kvPrefix, cfg, debug); return { ok: false, error: pollError, ingested: 0, debug }; }
+  const candidates = [];
+  for (const post of posts) for (const c of post.comments?.data || []) candidates.push({ post, c });
+  candidates.sort((a, b) => String(b.c.created_time || '').localeCompare(String(a.c.created_time || '')));
+  const cutoff = Date.now() - 7 * 86400000;
+  for (const { post, c } of candidates.slice(0, 20)) {
+    if (debug.ingested >= 5) break;
+    const commentId = String(c.id || ''); const fromId = String(c.from?.id || '');
+    const photo = String(c.attachment?.media?.image?.src || '');
+    const text = String(c.message || '').trim() || (photo ? '[ছবি]' : '');
+    if (!commentId || !text || pageIds(cfg).includes(fromId)) continue;
+    const ts = c.created_time ? Date.parse(c.created_time) : NaN;
+    if (Number.isFinite(ts) && ts < cutoff) continue;
+    debug.found++;
+    const dedupeKey = `${kvPrefix}comment_id:${commentId}`;
+    if (env.INTEGRATIONS_KV) { const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null); if (seen) continue;
+      await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {}); }
+    const convId = `comment-${commentId}`; const customerName = String(c.from?.name || '').trim() || 'Facebook ক্রেতা';
+    const tsIso = Number.isFinite(ts) ? new Date(ts).toISOString() : undefined;
+    let aiResult = null;
+    if (typeof generateAiReply === 'function') { try { aiResult = await generateAiReply({ conversationId: convId, message: text, customerName, customerExternalMessageId: commentId, timestamp: tsIso, channel: 'comment', isTest: targetEnv === 'test' }); } catch {} }
+    const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
+    if (!aiResult?.appended) await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: commentId, timestamp: tsIso, isTest: targetEnv === 'test' }, request, fetchImpl);
+    let sendResult = null;
+    if (replyText) { sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl); if (sendResult.ok) debug.aiReplied++; }
+    try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const conv = store.items.find(x => x.id === convId);
+      if (conv) { conv.channel = 'comment'; conv.channelLabel = 'কমেন্ট'; conv.commentId = commentId; conv.postId = String(post.id || ''); conv.pageId = cfg.pageId; conv.customerName = customerName;
+        if (post.message) conv.postMessage = String(post.message).slice(0, 300); if (post.permalink_url) conv.postUrl = String(post.permalink_url);
+        for (const m of conv.messages || []) if (m.externalMessageId === commentId) { m.channel = 'comment'; if (photo) { m.imageUrl = photo; m.attachments = [{ type: 'image', url: photo }]; } }
+        if (replyText) { const b = [...(conv.messages || [])].reverse().find(x => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
+          if (b) { b.channel = 'comment'; b.commentDelivered = Boolean(sendResult?.ok); if (sendResult?.messageId) b.commentReplyId = sendResult.messageId; if (sendResult && !sendResult.ok) b.commentError = String(sendResult.error || '').slice(0, 200); } }
+        await saveConversationsStore(env, targetEnv, store, fetchImpl); } } catch {}
+    debug.ingested++;
+  }
+  await savePollDebug(env, kvPrefix, cfg, debug);
+  return { ok: true, ingested: debug.ingested, aiReplied: debug.aiReplied, debug };
+}
+async function savePollDebug(env, kvPrefix, cfg, debug) {
+  try { const meta = { ...(cfg.meta || {}), lastCommentPoll: debug, updatedAt: new Date().toISOString() };
+    await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta)); } catch {}
+}
+
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
@@ -364,11 +430,15 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
   }
 
-  const connectMatch = pathname.match(/^\/api\/admin\/integrations\/messenger\/(connect|replace-key|test|reconnect|disconnect)$/);
+  const connectMatch = pathname.match(/^\/api\/admin\/integrations\/messenger\/(connect|replace-key|test|reconnect|disconnect|poll-comments)$/);
   if (connectMatch && request.method === 'POST') {
     const auth = await authorizeAdminRequest(request, env, fetchImpl);
     if (!auth.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: auth.reason }, 401, request);
     const action = connectMatch[1];
+    if (action === 'poll-comments') {
+      const poll = await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: true });
+      return jsonResponse({ ok: poll.ok, poll, result: { ok: poll.ok, status: poll.ok ? 'connected' : 'error', messageBn: poll.ok ? `Comment poll: ${poll.ingested}টি inbox-এ এসেছে।` : `Comment poll ব্যর্থ: ${poll.error || ''}`, extraMetrics: { commentPoll: poll } } }, poll.ok ? 200 : 502, request);
+    }
     if (action === 'disconnect') {
       if (env?.INTEGRATIONS_KV) { await env.INTEGRATIONS_KV.delete(kvPrefix + 'messenger_secret'); await env.INTEGRATIONS_KV.delete(kvPrefix + 'messenger_meta'); }
       return jsonResponse({ ok: true, status: 'disconnected', result: { ok: true, status: 'disconnected', messageBn: 'Messenger সংযোগ বিচ্ছিন্ন হয়েছে।' } }, 200, request);
@@ -417,16 +487,28 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_secret', await encryptSecret(JSON.stringify({ pageId, pageAccessToken, verifyToken }), env.INTEGRATIONS_ENCRYPTION_KEY));
     // Guarantee Page-level webhook subscription for messages + feed comments
     // (UI subscription alone proved unreliable for feed). Best-effort.
-    let subscribedFields = '';
-    try {
-      const subResp = await fetchImpl(`${GRAPH}/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=messages,feed`, { method: 'POST', headers: { Authorization: `Bearer ${pageAccessToken}` } });
-      const subData = await subResp.json().catch(() => null);
-      subscribedFields = subResp.ok && subData?.success ? 'messages,feed' : ('failed:' + String(subData?.error?.message || subResp.status).slice(0,120));
-    } catch (e) { subscribedFields = 'failed:' + String(e?.message||e).slice(0,120); }
-    meta.subscribedFields = subscribedFields; meta.verifyTokenLast4 = verifyToken.slice(-4);
+    let subscribedFields = ''; const subscriptionDebug = [];
+    for (const pid of [pageId, ...(PAGE_ID_ALIASES[pageId] || [])]) {
+      try {
+        const subResp = await fetchImpl(`${GRAPH}/${encodeURIComponent(pid)}/subscribed_apps?subscribed_fields=messages,feed`, { method: 'POST', headers: { Authorization: `Bearer ${pageAccessToken}` } });
+        const subData = await subResp.json().catch(() => null);
+        const okSub = Boolean(subResp.ok && subData?.success);
+        subscriptionDebug.push({ pageId: pid, ok: okSub, error: okSub ? '' : String(subData?.error?.message || subResp.status).slice(0,160) });
+        if (okSub) subscribedFields = 'messages,feed';
+      } catch (e) { subscriptionDebug.push({ pageId: pid, ok: false, error: String(e?.message||e).slice(0,160) }); }
+    }
+    if (!subscribedFields) subscribedFields = 'failed:' + (subscriptionDebug[0]?.error || 'unknown');
+    let subscribedApps = [];
+    try { const r = await fetchImpl(`${GRAPH}/${encodeURIComponent(pageId)}/subscribed_apps`, { headers: { Authorization: `Bearer ${pageAccessToken}` } });
+      const d = await r.json().catch(() => null);
+      subscribedApps = (Array.isArray(d?.data) ? d.data : []).map(a => ({ id: String(a.id || ''), name: String(a.name || ''), fields: a.subscribed_fields || [] }));
+    } catch {}
+    meta.subscribedFields = subscribedFields; meta.subscriptionDebug = subscriptionDebug; meta.subscribedApps = subscribedApps; meta.verifyTokenLast4 = verifyToken.slice(-4);
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
-    await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
-    return jsonResponse({ ok: true, tested: true, configured: true, status: 'connected', last4: meta.last4, publicConfig: { pageId, pageName, webhookUrl }, result: { ok: true, status: 'connected', messageBn: `Messenger যাচাইকৃত ও সংযুক্ত (${pageName || pageId})। Meta app-এ webhook URL বসান: ${webhookUrl}`, extraMetrics: { configured: true, pageId, pageName, webhookUrl, subscribedFields } } }, 200, request);
+    // Polling fallback ingest (webhook may not deliver feed in dev app).
+    let poll = null;
+    try { poll = await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: true }); } catch (e) { poll = { ok: false, error: String(e?.message||e).slice(0,160), ingested: 0 }; }
+    return jsonResponse({ ok: true, tested: true, configured: true, status: 'connected', last4: meta.last4, publicConfig: { pageId, pageName, webhookUrl }, result: { ok: true, status: 'connected', messageBn: `Messenger যাচাইকৃত ও সংযুক্ত (${pageName || pageId})। Subscription: ${subscribedFields}। Comment poll: ${poll?.ingested || 0}টি inbox-এ এসেছে${poll?.error ? ' (poll error: ' + poll.error + ')' : ''}। Meta app-এ webhook URL বসান: ${webhookUrl}`, extraMetrics: { configured: true, pageId, pageName, webhookUrl, subscribedFields, subscriptionDebug, subscribedApps, commentPoll: poll } } }, 200, request);
   }
 
   return null;
@@ -442,7 +524,7 @@ export async function messengerSummaryEntry(env, targetEnv) {
     disconnected: !connected,
     publicConfig: { pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '' },
     secretMeta: meta?.configured ? { pageAccessToken: { configured: true, last4: meta.last4 || '', updatedAt: meta.updatedAt }, verifyToken: { configured: true, last4: meta.verifyTokenLast4 || '', updatedAt: meta.updatedAt } } : {},
-    extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null, subscribedFields: meta?.subscribedFields || '', lastWebhookDebug: meta?.lastWebhookDebug || null },
+    extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null, subscribedFields: meta?.subscribedFields || '', subscriptionDebug: meta?.subscriptionDebug || [], subscribedApps: meta?.subscribedApps || [], lastCommentPoll: meta?.lastCommentPoll || null, lastWebhookDebug: meta?.lastWebhookDebug || null },
     updatedAt: meta?.updatedAt || null,
   };
 }
