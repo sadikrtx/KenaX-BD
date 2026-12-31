@@ -14,6 +14,11 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
+// New Pages experience: profile id (61597775714321) differs from Page id
+// (1536268566237188) used by token/webhook config. Accept both as same Page.
+const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
+function pageIds(cfg){ return [cfg?.pageId, ...(PAGE_ID_ALIASES[cfg?.pageId]||[])].filter(Boolean).map(String); }
+function isOurPage(cfg,id){ return !id || pageIds(cfg).includes(String(id)); }
 
 function b64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s); }
 function unb64(v) { const s = atob(v); const o = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i); return o; }
@@ -122,6 +127,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     if (body.object !== 'page') return jsonResponse({ ok: true, ignored: true }, 200, request);
     let stored = 0;
     let aiReplied = 0;
+    const debug = { at: new Date().toISOString(), object: body.object||'', entries: (Array.isArray(body.entry)?body.entry:[]).map(e=>({id:String(e.id||''), messaging:Array.isArray(e.messaging)?e.messaging.length:0, changes:(Array.isArray(e.changes)?e.changes:[]).map(c=>c.field+':'+(c.value?.item||'')+':'+(c.value?.verb||''))})), skipped: [] };
     for (const entry of Array.isArray(body.entry) ? body.entry : []) {
       for (const ev of Array.isArray(entry.messaging) ? entry.messaging : []) {
         const psid = String(ev.sender?.id || '');
@@ -129,7 +135,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const text = String(ev.message?.text || '').trim();
         // Echo = Page's own (staff/AI) message coming back — never reply to it.
         if (!psid || !text || ev.message?.is_echo) continue;
-        if (cfg.pageId && (psid === cfg.pageId || (String(entry.id || '') && String(entry.id) !== cfg.pageId))) continue;
+        if (pageIds(cfg).includes(psid) || !isOurPage(cfg, entry.id)) continue;
         const dedupeKey = `${kvPrefix}messenger_mid:${mid || psid + ':' + (ev.timestamp || '')}`;
         if (env.INTEGRATIONS_KV) {
           const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
@@ -211,7 +217,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     }
     // ---- Page feed comments (same webhook, field:'feed') ----
     for (const entry of Array.isArray(body.entry) ? body.entry : []) {
-      if (cfg.pageId && String(entry.id || '') && String(entry.id) !== cfg.pageId) continue;
+      if (!isOurPage(cfg, entry.id)) { debug.skipped.push('entry_id_mismatch:'+String(entry.id||'')); continue; }
       for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
         if (change.field !== 'feed') continue;
         const v = change.value || {};
@@ -221,7 +227,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const fromId = String(v.from?.id || '');
         const customerName = String(v.from?.name || '').trim() || 'Facebook ক্রেতা';
         // Ignore Page's own comments (incl. our AI/staff replies echoing back).
-        if (!commentId || !text || (cfg.pageId && fromId === cfg.pageId)) continue;
+        if (!commentId || !text || pageIds(cfg).includes(fromId)) { debug.skipped.push('comment_skip:'+(commentId?'own_or_empty':'no_id')); continue; }
         const dedupeKey = `${kvPrefix}comment_id:${commentId}`;
         if (env.INTEGRATIONS_KV) {
           const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
@@ -287,7 +293,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       }
     }
     try {
-      const meta = { ...cfg.meta, lastWebhookAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      debug.stored = stored; debug.aiReplied = aiReplied;
+      const meta = { ...cfg.meta, lastWebhookAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastWebhookDebug: debug };
       await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
     } catch {}
     return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
@@ -310,7 +317,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     let pageAccessToken = String(sec.pageAccessToken || sec.accessToken || '').trim();
     if (!pageAccessToken || pageAccessToken.includes('•')) pageAccessToken = prev?.pageAccessToken || '';
     let verifyToken = String(sec.verifyToken || pc.verifyToken || '').trim();
-    if (!verifyToken || verifyToken.includes('•')) verifyToken = prev?.verifyToken || '';
+    if (!verifyToken || verifyToken.includes('•') || verifyToken === 'kenax-messenger-2026') verifyToken = prev?.verifyToken || verifyToken;
     if (!/^\d{5,}$/.test(pageId)) return jsonResponse({ ok: false, tested: true, error: 'সঠিক Facebook Page ID দিন।', result: { ok: false, status: 'error', messageBn: 'সঠিক Facebook Page ID দিন।' } }, 400, request);
     if (pageAccessToken.length < 20 || /\s/.test(pageAccessToken)) return jsonResponse({ ok: false, tested: true, error: 'সঠিক Page Access Token দিন।', result: { ok: false, status: 'error', messageBn: 'সঠিক Page Access Token দিন।' } }, 400, request);
     if (verifyToken.length < 8 || /\s/.test(verifyToken)) return jsonResponse({ ok: false, tested: true, error: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন — Meta webhook-এ একই token বসাতে হবে।', result: { ok: false, status: 'error', messageBn: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন।' } }, 400, request);
@@ -344,6 +351,16 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const now = new Date().toISOString();
     const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, pageId, pageName, webhookUrl, last4: pageAccessToken.slice(-4), lastTestedAt: now, updatedAt: now, lastWebhookAt: prev?.meta?.lastWebhookAt || null };
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_secret', await encryptSecret(JSON.stringify({ pageId, pageAccessToken, verifyToken }), env.INTEGRATIONS_ENCRYPTION_KEY));
+    // Guarantee Page-level webhook subscription for messages + feed comments
+    // (UI subscription alone proved unreliable for feed). Best-effort.
+    let subscribedFields = '';
+    try {
+      const subResp = await fetchImpl(`${GRAPH}/${encodeURIComponent(pageId)}/subscribed_apps?subscribed_fields=messages,feed`, { method: 'POST', headers: { Authorization: `Bearer ${pageAccessToken}` } });
+      const subData = await subResp.json().catch(() => null);
+      subscribedFields = subResp.ok && subData?.success ? 'messages,feed' : ('failed:' + String(subData?.error?.message || subResp.status).slice(0,120));
+    } catch (e) { subscribedFields = 'failed:' + String(e?.message||e).slice(0,120); }
+    meta.subscribedFields = subscribedFields;
+    await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
     return jsonResponse({ ok: true, tested: true, configured: true, status: 'connected', last4: meta.last4, publicConfig: { pageId, pageName, webhookUrl }, result: { ok: true, status: 'connected', messageBn: `Messenger যাচাইকৃত ও সংযুক্ত (${pageName || pageId})। Meta app-এ webhook URL বসান: ${webhookUrl}`, extraMetrics: { configured: true, pageId, pageName, webhookUrl } } }, 200, request);
   }
@@ -361,7 +378,7 @@ export async function messengerSummaryEntry(env, targetEnv) {
     disconnected: !connected,
     publicConfig: { pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '' },
     secretMeta: meta?.configured ? { pageAccessToken: { configured: true, last4: meta.last4 || '', updatedAt: meta.updatedAt } } : {},
-    extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null },
+    extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null, subscribedFields: meta?.subscribedFields || '', lastWebhookDebug: meta?.lastWebhookDebug || null },
     updatedAt: meta?.updatedAt || null,
   };
 }

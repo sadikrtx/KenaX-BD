@@ -156,6 +156,11 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
               </a>
             )}
 
+            {!isStorefront && (
+              <div className="px-2.5 pb-2.5 pt-1">
+                <a href={href} target="_blank" rel="noopener noreferrer" className="w-full py-2 px-3 rounded-xl text-[11.5px] font-semibold leading-none bg-[#0F766E] hover:bg-[#0D655E] text-white flex items-center justify-center">অর্ডার করুন</a>
+              </div>
+            )}
             {isStorefront && (
               <div className="px-2.5 pb-2.5 pt-1">
                 <button

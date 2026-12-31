@@ -697,6 +697,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         sourceBot: isMerchantHuman ? 'xadik_human' : isStaff ? 'human' : m.sourceBot,
         sourceBotLabel: isStaff ? undefined : m.sourceBotLabel,
         staffName: cleanStaffName,
+        suggestedProducts: normalizeMessageProductCards(m).length ? normalizeMessageProductCards(m) : undefined,
+        productSectionTitle: m.productSectionTitle || undefined,
         rawTimestamp: rawTs,
         seq: typeof m.seq === 'number' ? m.seq : undefined,
         timestamp: formatDhakaTime(rawTs),
@@ -768,12 +770,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 ? undefined
                 : incoming.sourceBotLabel || existing.sourceBotLabel;
             const nextSeq = existing.seq ?? incoming.seq;
+            const nextCards = (incoming as any).suggestedProducts?.length ? (incoming as any).suggestedProducts : (existing as any).suggestedProducts;
             if (
               nextId !== existing.id ||
               nextFormattedTs !== existing.timestamp ||
               nextRawTs !== existing.rawTimestamp ||
               nextSourceLabel !== existing.sourceBotLabel ||
-              nextSeq !== existing.seq
+              nextSeq !== existing.seq ||
+              nextCards !== (existing as any).suggestedProducts
             ) {
               next[matchIdx] = {
                 ...existing,
@@ -784,6 +788,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 sourceBot: incoming.sourceBot || existing.sourceBot,
                 sourceBotLabel: nextSourceLabel,
                 staffName: incoming.staffName || existing.staffName,
+                suggestedProducts: nextCards,
+                productSectionTitle: (incoming as any).productSectionTitle || (existing as any).productSectionTitle,
               };
               changed = true;
             }
@@ -2255,6 +2261,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 price: p.price,
                 discountPrice: p.discountPrice,
                 stock: p.stock,
+                image: p.image || p.featuredImage || (Array.isArray(p.images) ? p.images[0] : undefined),
+                featuredImage: p.featuredImage,
+                images: Array.isArray(p.images) ? p.images.slice(0, 1) : undefined,
+                slug: p.slug,
                 color: p.color,
                 colors: p.colors,
                 variants: p.variants,
@@ -2486,9 +2496,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         } else if (hierarchicalMatch && hierarchicalMatch.products.length > 0) {
           suggestedProds = hierarchicalMatch.products.slice(0, hierarchicalMatch.products.length === 1 ? 1 : 3);
           productSectionTitle = hierarchicalMatch.title;
-        } else if (isGeneralBrowsingQuery) {
+        } else if (isGeneralBrowsingQuery || /জনপ্রিয়|জনপ্রিয়|সেরা|popular|trending/i.test(qLower)) {
           const featuredOrStock = products.filter((p) => p.isFeatured || (p.stock && p.stock > 0));
-          suggestedProds = featuredOrStock.slice(0, 3);
+          suggestedProds = (featuredOrStock.length ? featuredOrStock : products).slice(0, 6);
           productSectionTitle = currentLang === 'en' ? '🛍️ Featured Products:' : '🛍️ নির্বাচিত সেরা পণ্যসমূহ:';
         }
 
