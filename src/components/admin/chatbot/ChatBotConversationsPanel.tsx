@@ -23,7 +23,15 @@ import {
   Image as ImageIcon,
   ShoppingBag,
   MessageCircle,
+  Globe,
+  MessageSquareText,
 } from 'lucide-react';
+import {
+  SiInstagram,
+  SiMessenger,
+  SiTiktok,
+  SiWhatsapp,
+} from 'react-icons/si';
 import type {
   AiBrainConfig,
   ChatBotConversation,
@@ -67,6 +75,8 @@ import {
 import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
+import { ChatProductCardRow } from '../../chat/ChatProductCardRow';
+import { normalizeMessageProductCards } from '../../../lib/chatBotProductCards';
 import {
   XADIK_SYNC_STATUS_EVENT,
   flushXadikSyncOutbox,
@@ -85,6 +95,17 @@ import {
   resolveAdminInboxBotLabel,
   resolveDisplayStaffName,
 } from '../../../lib/chatBotDisplayLabels';
+import {
+  CHANNEL_META,
+  computeChannelCounts,
+  getCommentContextLabel,
+  getVisibleChannelChips,
+  resolveConversationChannel,
+  resolveCustomerDisplayName,
+  type InboxChannelKey,
+  type SpecificChannelKey,
+} from '../../../lib/chatBotChannelHelpers';
+import { fetchIntegrationsSummary } from '../../../lib/integrationsApiClient';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -100,6 +121,34 @@ interface ChatBotConversationsPanelProps {
 }
 
 type InboxFilterKey = 'all' | 'unread' | 'human' | 'ai_active';
+
+function ChannelIcon({
+  channel,
+  className = 'w-3.5 h-3.5',
+}: {
+  channel: InboxChannelKey;
+  className?: string;
+}) {
+  switch (channel) {
+    case 'messenger':
+      return <SiMessenger className={className} color="#0084FF" aria-hidden="true" />;
+    case 'whatsapp':
+      return <SiWhatsapp className={className} color="#25D366" aria-hidden="true" />;
+    case 'instagram':
+      return <SiInstagram className={className} color="#E4405F" aria-hidden="true" />;
+    case 'tiktok':
+      return <SiTiktok className={`${className} text-slate-900 dark:text-white`} aria-hidden="true" />;
+    case 'comments':
+      return <MessageSquareText className={`${className} text-amber-600`} aria-hidden="true" />;
+    case 'website':
+      return <Globe className={`${className} text-[#0F766E]`} aria-hidden="true" />;
+    case 'other':
+      return <MessageSquare className={`${className} text-slate-500`} aria-hidden="true" />;
+    case 'all':
+    default:
+      return <MessageCircle className={`${className} text-current`} aria-hidden="true" />;
+  }
+}
 
 const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 
@@ -257,6 +306,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const [syncErrorOverride, setSyncErrorOverride] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [activeFilter, setActiveFilter] = useState<InboxFilterKey>('all');
+  const [activeChannel, setActiveChannel] = useState<InboxChannelKey>('all');
+  const [connectedChannels, setConnectedChannels] = useState<Set<SpecificChannelKey>>(
+    () => new Set()
+  );
   const [activeConvId, setActiveConvId] = useState<string | null>(
     initialOpenConversationId || null
   );
@@ -270,18 +323,57 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     getXadikSyncStatusSnapshot(readXadikHandshakeSnapshot()?.widgetId || 'default')
   );
 
+  // Silent read of connected messaging integrations so channel chips appear when connected
+  useEffect(() => {
+    let alive = true;
+    fetchIntegrationsSummary()
+      .then((res) => {
+        if (!alive || !Array.isArray(res?.integrations)) return;
+        const next = new Set<SpecificChannelKey>();
+        for (const item of res.integrations) {
+          if (item.status !== 'connected' || item.disconnected) continue;
+          const id = String(item.id || '').toLowerCase();
+          if (id === 'messenger') next.add('messenger');
+          else if (id === 'whatsapp') next.add('whatsapp');
+          else if (id === 'instagram') next.add('instagram');
+          else if (id === 'tiktok' || id === 'tiktok_ads') next.add('tiktok');
+        }
+        setConnectedChannels(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const allConversations = useMemo(() => Array.from(allConvsById.values()), [allConvsById]);
-  const filterCounts = useMemo(
-    () => computeInboxFilterCounts(allConversations),
+  const channelCounts = useMemo(
+    () => computeChannelCounts(allConversations),
     [allConversations]
+  );
+  const visibleChannelKeys = useMemo(
+    () => getVisibleChannelChips(channelCounts.total, connectedChannels),
+    [channelCounts.total, connectedChannels]
+  );
+  const channelFilteredConversations = useMemo(
+    () =>
+      activeChannel === 'all'
+        ? allConversations
+        : allConversations.filter((c) => resolveConversationChannel(c) === activeChannel),
+    [allConversations, activeChannel]
+  );
+  const filterCounts = useMemo(
+    () => computeInboxFilterCounts(channelFilteredConversations),
+    [channelFilteredConversations]
   );
   const items = useMemo(
     () =>
       filterAndSearchConversations(allConversations, {
+        channel: activeChannel,
         filter: activeFilter,
         search,
       }),
-    [allConversations, activeFilter, search]
+    [allConversations, activeChannel, activeFilter, search]
   );
 
   const xadikDisplayBotName = isXadikActiveEngine
@@ -918,12 +1010,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const filterTabs: Array<{ key: InboxFilterKey; label: string; count: number }> = [
     { key: 'all', label: 'সব', count: filterCounts.all },
     { key: 'unread', label: 'অপঠিত', count: filterCounts.unread },
-    { key: 'ai_active', label: 'বট উত্তর দিয়েছে', count: filterCounts.ai_active },
     {
       key: 'human',
-      label: 'স্টাফ উত্তর দিয়েছে',
+      label: 'মানুষ',
       count: filterCounts.human_needed + filterCounts.human_takeover,
     },
+    { key: 'ai_active', label: 'AI সক্রিয়', count: filterCounts.ai_active },
   ];
 
   const isCustomerBlocked = Boolean(activeConv?.customerBlocked || activeConv?.isBlockedIp);
@@ -978,7 +1070,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   ইনবক্স
                 </h2>
                 <p data-no-translate="true" className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums truncate">
-                  <span>{toBanglaDigits(filterCounts.all)}টি কথোপকথন</span>
+                  <span>{toBanglaDigits(channelCounts.total.all)}টি কথোপকথন</span>
                 </p>
               </div>
             </div>
@@ -1008,7 +1100,47 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             </div>
           </div>
 
-          {/* Filter Pills with live counts */}
+          {/* Channel Filter Chips (horizontally scrollable, real counts + unread badge) */}
+          <div className="px-4 pb-2 shrink-0 overflow-x-auto scrollbar-none">
+            <div className="flex items-center gap-1.5 min-w-max">
+              {visibleChannelKeys.map((chKey) => {
+                const isChActive = activeChannel === chKey;
+                const chTotal = channelCounts.total[chKey] || 0;
+                const chUnread = channelCounts.unread[chKey] || 0;
+                return (
+                  <button
+                    key={chKey}
+                    type="button"
+                    data-testid={`chat-channel-filter-${chKey}`}
+                    aria-pressed={isChActive}
+                    onClick={() => setActiveChannel(chKey)}
+                    className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap border inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums shrink-0 ${
+                      isChActive
+                        ? 'bg-[#B23A55]/10 text-[#B23A55] border-[#B23A55]/35 font-semibold'
+                        : 'bg-white dark:bg-slate-900 text-[#475569] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 font-medium'
+                    }`}
+                  >
+                    <ChannelIcon channel={chKey} className="w-3.5 h-3.5 shrink-0" />
+                    <span>{CHANNEL_META[chKey].labelBn}</span>
+                    <span className={isChActive ? 'text-[#B23A55]/90' : 'text-[#64748B] dark:text-slate-400'}>
+                      {toBanglaDigits(chTotal)}
+                    </span>
+                    {chUnread > 0 && (
+                      <span
+                        data-testid={`chat-channel-unread-${chKey}`}
+                        className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center leading-none"
+                        title={`${toBanglaDigits(chUnread)}টি অপঠিত`}
+                      >
+                        {toBanglaDigits(chUnread)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Filter Pills with live counts (combined with selected channel) */}
           <div className="px-4 pb-3 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0 overflow-x-auto scrollbar-none">
             <div className="flex items-center gap-1.5 min-w-max">
               {filterTabs.map((tab) => {
@@ -1062,11 +1194,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               items.map((conv) => {
                 const isSelected = activeConv?.id === conv.id;
                 const isUnread = (conv.unreadCount || 0) > 0;
-                const isHumanReq =
-                  Boolean(conv.humanRequested || conv.outcome === 'agent_handoff') &&
-                  !conv.humanTakeover;
                 const preview = getPreviewLine(conv, currentStaffName);
-                const displayName = (conv.customerName && conv.customerName !== 'স্টোরফ্রন্ট ক্রেতা') ? conv.customerName : (conv.customerPhone && conv.customerPhone !== 'ভিজিটর' ? conv.customerPhone : `ভিজিটর #${String(conv.id).slice(-4).toUpperCase()}`);
+                const convChannel = resolveConversationChannel(conv);
+                const displayName = resolveCustomerDisplayName(conv);
+                const commentCtx = getCommentContextLabel(conv);
 
                 return (
                   <button
@@ -1081,15 +1212,21 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         : 'bg-white/70 dark:bg-slate-900/60 border border-transparent hover:bg-white dark:hover:bg-slate-900 hover:border-[#E5EAF1] dark:hover:border-slate-800'
                     }`}
                   >
-                    {/* Circular Initial Avatar */}
+                    {/* Circular Initial Avatar with subtle channel corner icon */}
                     <div className="relative shrink-0 mt-0.5">
                       <div
                         className={`w-10 h-10 rounded-full flex items-center justify-center text-[14px] font-semibold ${getAvatarTone(
                           displayName + conv.id
                         )}`}
                       >
-                        {getInitial(conv.customerName, conv.customerPhone)}
+                        {getInitial(displayName, conv.customerPhone)}
                       </div>
+                      <span
+                        title={CHANNEL_META[convChannel].labelBn}
+                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white dark:bg-slate-900 ring-1 ring-[#E5EAF1] dark:ring-slate-700 flex items-center justify-center"
+                      >
+                        <ChannelIcon channel={convChannel} className="w-2.5 h-2.5" />
+                      </span>
                       {isUnread && (
                         <span
                           aria-label="অপঠিত"
@@ -1108,18 +1245,29 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           }`}
                         >
                           {displayName}
-                          {(conv as any).channel === 'messenger' && (
-                            <span className="ml-1.5 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#0084FF]/10 text-[#0084FF]">Messenger</span>
-                          )}
                         </span>
                         <span className="text-[11px] text-[#94A3B8] shrink-0 tabular-nums">
                           {formatShortTime(conv.updatedAt)}
                         </span>
                       </div>
 
-                      <div className="text-[11.5px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
-                        {conv.customerPhone || conv.visitorIp}
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                        <span className="font-medium text-[#475569] dark:text-slate-300 shrink-0">
+                          {CHANNEL_META[convChannel].labelBn}
+                        </span>
+                        {(conv.customerPhone || conv.visitorIp) && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{conv.customerPhone || conv.visitorIp}</span>
+                          </>
+                        )}
                       </div>
+
+                      {commentCtx && (
+                        <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 truncate mt-0.5">
+                          {commentCtx}
+                        </div>
+                      )}
 
                       <div className="text-[12px] text-[#475569] dark:text-slate-300 truncate mt-0.5">
                         {preview.prefix && (
@@ -1178,17 +1326,29 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
                   <div
                     className={`w-10 h-10 rounded-full flex items-center justify-center text-[14px] font-semibold shrink-0 ${getAvatarTone(
-                      (activeConv.customerName || activeConv.customerPhone || 'V') + activeConv.id
+                      resolveCustomerDisplayName(activeConv) + activeConv.id
                     )}`}
                   >
-                    {getInitial(activeConv.customerName, activeConv.customerPhone)}
+                    {getInitial(resolveCustomerDisplayName(activeConv), activeConv.customerPhone)}
                   </div>
 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 data-no-translate="true" className="text-[14.5px] font-bold text-[#0F172A] dark:text-white truncate">
-                        {(activeConv.customerName && activeConv.customerName !== 'স্টোরফ্রন্ট ক্রেতা') ? activeConv.customerName : `ভিজিটর #${String(activeConv.id).slice(-4).toUpperCase()}`}
+                        {resolveCustomerDisplayName(activeConv)}
                       </h3>
+                      {(() => {
+                        const headerCh = resolveConversationChannel(activeConv);
+                        return (
+                          <span
+                            data-testid="chat-header-channel-badge"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 shrink-0"
+                          >
+                            <ChannelIcon channel={headerCh} className="w-3.5 h-3.5 shrink-0" />
+                            <span>{CHANNEL_META[headerCh].labelBn}</span>
+                          </span>
+                        );
+                      })()}
                       {activeConv.customerPhone && (
                         <a
                           href={`tel:${activeConv.customerPhone.replace(/[^0-9+]/g, '')}`}
@@ -1199,6 +1359,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         </a>
                       )}
                     </div>
+                    {getCommentContextLabel(activeConv) && (
+                      <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 truncate mt-0.5">
+                        {getCommentContextLabel(activeConv)}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5 font-mono">
                       <span>IP: {activeConv.visitorIp || 'unknown'}</span>
@@ -1429,7 +1594,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   <span className="flex items-center gap-1.5 font-medium">
                     <UserCheck className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      মানব সাপোর্ট চালু ({activeConv.takenOverBy || 'স্টাফ'}) — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ আছে
+                      মানব সাপোর্ট চালু ({resolveDisplayStaffName(activeConv.takenOverBy)}) — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ আছে
                     </span>
                   </span>
                   <button
@@ -1484,9 +1649,19 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         ) : null}
                         <span>
                           {isCustomer
-                            ? activeConv.customerName || 'ক্রেতা'
+                            ? resolveCustomerDisplayName(activeConv)
                             : msgLabel}
                         </span>
+                        {resolveConversationChannel(activeConv) === 'comments' &&
+                          (msg.replyVisibility === 'private' || msg.isPrivateReply ? (
+                            <span className="ml-1 text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                              · প্রাইভেট মেসেজ
+                            </span>
+                          ) : msg.replyVisibility === 'public' ? (
+                            <span className="ml-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                              · পাবলিক রিপ্লাই
+                            </span>
+                          ) : null)}
                       </div>
 
                       <div
@@ -1510,6 +1685,20 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         )}
                         {renderRichMessageText(msg.text)}
                       </div>
+
+                      {!isCustomer && !isStaff && (() => {
+                        const msgCards = normalizeMessageProductCards(msg);
+                        if (msgCards.length === 0) return null;
+                        return (
+                          <div className="w-full max-w-[92%] sm:max-w-[78%] flex justify-end">
+                            <ChatProductCardRow
+                              cards={msgCards}
+                              mode="admin"
+                              className="max-w-full"
+                            />
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex items-center gap-1 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
                         <span>{formatShortTime(msg.timestamp)}</span>

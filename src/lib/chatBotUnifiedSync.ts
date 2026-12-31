@@ -19,10 +19,16 @@ import type {
   ChatBotDailyAggregate,
   ChatBotMessage,
   ChatBotRuleStat,
+  ChatProductCardSnapshot,
   Order,
   Product,
   SiteSettings,
 } from '../types';
+
+import {
+  isGenericCustomerName,
+  resolveConversationChannel,
+} from './chatBotChannelHelpers.ts';
 
 const PLACEHOLDER_NAMES = new Set([
   '',
@@ -31,6 +37,12 @@ const PLACEHOLDER_NAMES = new Set([
   'স্টোরফ্রন্ট ক্রেতা',
   'ক্রেতা',
   'কাস্টমার',
+  'messenger ক্রেতা',
+  'messenger customer',
+  'whatsapp ক্রেতা',
+  'instagram ক্রেতা',
+  'tiktok ক্রেতা',
+  'কমেন্টার',
   'guest',
   'visitor',
   'unknown',
@@ -39,7 +51,7 @@ const PLACEHOLDER_NAMES = new Set([
 
 function isPlaceholderCustomerName(name?: string | null): boolean {
   const clean = String(name || '').trim().toLowerCase();
-  return PLACEHOLDER_NAMES.has(clean);
+  return PLACEHOLDER_NAMES.has(clean) || isGenericCustomerName(name);
 }
 
 function getConvCanonicalPhone(conv?: Partial<ChatBotConversation> | null): string {
@@ -308,6 +320,17 @@ export function mergeDuplicateCustomerThreads(
       unreadCount: totalUnread,
       customerBlocked: anyBlocked,
       isBlockedIp: anyBlocked,
+      channel: newest.channel || primary.channel,
+      channelLabel: newest.channelLabel || primary.channelLabel,
+      messengerPsid: newest.messengerPsid || primary.messengerPsid,
+      pageId: newest.pageId || primary.pageId,
+      profileName: newest.profileName || primary.profileName,
+      username: newest.username || primary.username,
+      commentId: newest.commentId || primary.commentId,
+      postId: newest.postId || primary.postId,
+      postTitle: newest.postTitle || primary.postTitle,
+      videoTitle: newest.videoTitle || primary.videoTitle,
+      isComment: Boolean(newest.isComment || primary.isComment),
       isTest: anyTest,
       sessionMemory: {
         ...mergedSessionMemory,
@@ -602,6 +625,8 @@ export function recordStorefrontChatExchange(params: {
   customerMessageId?: string;
   botMessageId?: string;
   timestamp?: string;
+  suggestedProducts?: ChatProductCardSnapshot[];
+  suggestedProductIds?: string[];
 }): string {
   const nowIso =
     params.timestamp && !Number.isNaN(Date.parse(params.timestamp))
@@ -649,6 +674,12 @@ export function recordStorefrontChatExchange(params: {
       ruleMatchedId: params.matchedRuleId,
       readStatus: 'read',
       timestamp: new Date(nowMs + 1).toISOString(),
+      ...(Array.isArray(params.suggestedProducts) && params.suggestedProducts.length > 0
+        ? { suggestedProducts: params.suggestedProducts }
+        : {}),
+      ...(Array.isArray(params.suggestedProductIds) && params.suggestedProductIds.length > 0
+        ? { suggestedProductIds: params.suggestedProductIds }
+        : {}),
     };
     nextMessages.push(botItem);
   }
@@ -1226,6 +1257,20 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
               sourceBot: nextMsg.sourceBot || prevBot.sourceBot,
               sourceBotLabel: nextMsg.sourceBotLabel || prevBot.sourceBotLabel,
               staffName: nextMsg.staffName || prevBot.staffName,
+              suggestedProducts:
+                (Array.isArray(nextMsg.suggestedProducts) && nextMsg.suggestedProducts.length > 0
+                  ? nextMsg.suggestedProducts
+                  : undefined) ||
+                (Array.isArray(prevBot.suggestedProducts) && prevBot.suggestedProducts.length > 0
+                  ? prevBot.suggestedProducts
+                  : undefined),
+              suggestedProductIds:
+                (Array.isArray(nextMsg.suggestedProductIds) && nextMsg.suggestedProductIds.length > 0
+                  ? nextMsg.suggestedProductIds
+                  : undefined) ||
+                (Array.isArray(prevBot.suggestedProductIds) && prevBot.suggestedProductIds.length > 0
+                  ? prevBot.suggestedProductIds
+                  : undefined),
             };
           }
           keys.forEach((k) => seenIds.add(k));
@@ -1298,8 +1343,30 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
         externalMessageId: m.externalMessageId || existing.externalMessageId,
         text: keepMText ? m.text : existing.text,
         timestamp: chosenTimestamp,
-        staffName: m.staffName || existing.staffName,
+        staffName: (() => {
+          const isGeneric = (v?: string | null) => {
+            const s = String(v || '').trim().toLowerCase();
+            return !s || s === 'admin' || s === 'staff' || s === 'xadik' || s === 'support team' || s === 'সাপোর্ট টিম';
+          };
+          if (!isGeneric(m.staffName)) return m.staffName;
+          if (!isGeneric(existing.staffName)) return existing.staffName;
+          return m.staffName || existing.staffName;
+        })(),
         imageUrl: m.imageUrl || existing.imageUrl,
+        suggestedProducts:
+          (Array.isArray(m.suggestedProducts) && m.suggestedProducts.length > 0
+            ? m.suggestedProducts
+            : undefined) ||
+          (Array.isArray(existing.suggestedProducts) && existing.suggestedProducts.length > 0
+            ? existing.suggestedProducts
+            : undefined),
+        suggestedProductIds:
+          (Array.isArray(m.suggestedProductIds) && m.suggestedProductIds.length > 0
+            ? m.suggestedProductIds
+            : undefined) ||
+          (Array.isArray(existing.suggestedProductIds) && existing.suggestedProductIds.length > 0
+            ? existing.suggestedProductIds
+            : undefined),
         sourceBot: m.sourceBot === 'xadik_human' ? 'xadik_human' : m.sourceBot || existing.sourceBot,
         sourceBotLabel:
           String(m.sourceBotLabel || '').includes('মানুষ · XADIK') || m.sourceBot === 'xadik_human'
@@ -1414,12 +1481,16 @@ export function filterAndSearchConversations(
   convs: ChatBotConversation[],
   params: {
     filter?: string;
+    channel?: string;
     search?: string;
     outcome?: string;
     botId?: string;
   }
 ): ChatBotConversation[] {
   let list = convs;
+  if (params.channel && params.channel !== 'all') {
+    list = list.filter((c) => resolveConversationChannel(c) === params.channel);
+  }
   if (params.filter === 'unread') {
     list = list.filter((c) => (c.unreadCount || 0) > 0);
   } else if (params.filter === 'human') {

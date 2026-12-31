@@ -661,6 +661,25 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           guardrailTriggered: payload.guardrailTriggered,
           savedQaId: payload.savedQaId,
           suggestedProductIds: (payload.suggestedProducts || []).map((p) => p.id),
+          ...(Array.isArray(payload.suggestedProducts) && payload.suggestedProducts.length > 0
+            ? {
+                suggestedProducts: payload.suggestedProducts.slice(0, 6).map((p: any) => ({
+                  id: String(p.id || p.slug || p.name || ''),
+                  name: String(p.name || p.banglaName || ''),
+                  price: Number.isFinite(Number(p.price)) ? Math.round(Number(p.price)) : 0,
+                  ...(Number(p.originalPrice ?? p.compareAtPrice ?? 0) > Number(p.price || 0)
+                    ? { originalPrice: Math.round(Number(p.originalPrice ?? p.compareAtPrice)) }
+                    : {}),
+                  ...(Array.isArray(p.images) && p.images[0]
+                    ? { image: String(p.images[0]) }
+                    : p.image
+                      ? { image: String(p.image) }
+                      : {}),
+                  ...(p.slug ? { slug: String(p.slug) } : {}),
+                  inStock: !(p.manualOutOfStock === true || p.stockStatus === 'out_of_stock'),
+                })),
+              }
+            : {}),
         };
 
         const conv = store.appendConversationTurn({
@@ -1068,6 +1087,24 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
               text: botReplyText,
               ruleMatchedId: body.matchedRuleId ? String(body.matchedRuleId) : undefined,
               timestamp: new Date(Date.now() + 1).toISOString(),
+              ...(Array.isArray(body.suggestedProductIds) && body.suggestedProductIds.length > 0
+                ? { suggestedProductIds: body.suggestedProductIds.map((id: any) => String(id)).slice(0, 8) }
+                : {}),
+              ...(Array.isArray(body.suggestedProducts) && body.suggestedProducts.length > 0
+                ? {
+                    suggestedProducts: body.suggestedProducts.slice(0, 6).map((p: any) => ({
+                      id: String(p?.id || p?.slug || p?.name || ''),
+                      name: String(p?.name || ''),
+                      price: Number.isFinite(Number(p?.price)) ? Math.round(Number(p.price)) : 0,
+                      ...(Number(p?.originalPrice) > Number(p?.price || 0)
+                        ? { originalPrice: Math.round(Number(p.originalPrice)) }
+                        : {}),
+                      ...(p?.image ? { image: String(p.image) } : {}),
+                      ...(p?.slug ? { slug: String(p.slug) } : {}),
+                      inStock: p?.inStock !== false,
+                    })),
+                  }
+                : {}),
             }
           : undefined,
         customerPhone: phoneNorm || (body.customerPhone ? String(body.customerPhone) : undefined),
@@ -1314,7 +1351,17 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       if (!text && !imageUrl) {
         return res.status(400).json({ error: 'রিপ্লাই টেক্সট বা ছবি দিতে হবে' });
       }
-      const staffName = req.verifiedStaff?.name || 'Admin';
+      const isGenericName = (val?: string) => {
+        const low = String(val || '').trim().toLowerCase();
+        return !low || low === 'admin' || low === 'staff' || low === 'support team' || low === 'সাপোর্ট টিম' || low === 'xadik';
+      };
+      const verifiedName = String(req.verifiedStaff?.name || '').trim();
+      const bodyStaffName = String(req.body?.staffName || '').trim();
+      const staffName = !isGenericName(verifiedName)
+        ? verifiedName
+        : !isGenericName(bodyStaffName)
+          ? bodyStaffName.slice(0, 80)
+          : verifiedName || 'Admin';
       const messageId =
         typeof req.body?.messageId === 'string' && req.body.messageId.trim()
           ? req.body.messageId.trim()

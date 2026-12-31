@@ -588,6 +588,7 @@ export async function sendStaffHumanReply(
         body: JSON.stringify({
           text,
           imageUrl: options?.imageUrl,
+          staffName: options?.staffName,
           messageId: msgId,
           timestamp: msgTs,
         }),
@@ -1016,6 +1017,16 @@ export async function logStorefrontChatExchangeToBackend(payload: {
   customerMessageId?: string;
   botMessageId?: string;
   timestamp?: string;
+  suggestedProducts?: Array<{
+    id: string;
+    name: string;
+    price: number;
+    originalPrice?: number;
+    image?: string;
+    slug?: string;
+    inStock: boolean;
+  }>;
+  suggestedProductIds?: string[];
 }): Promise<string | null> {
   try {
     const canonPhone = canonicalizeBdPhone(payload.customerPhone || '');

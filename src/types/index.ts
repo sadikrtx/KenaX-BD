@@ -2665,6 +2665,16 @@ export interface ChatBotRetentionConfig {
   lastCleanupRemovedCount?: number;
 }
 
+export interface ChatProductCardSnapshot {
+  id: string;
+  name: string;
+  price: number;
+  originalPrice?: number;
+  image?: string;
+  slug?: string;
+  inStock: boolean;
+}
+
 export interface ChatBotMessage {
   id: string;
   sender: 'customer' | 'bot' | 'staff';
@@ -2676,6 +2686,8 @@ export interface ChatBotMessage {
   guardrailTriggered?: boolean;
   savedQaId?: string;
   suggestedProductIds?: string[];
+  suggestedProducts?: ChatProductCardSnapshot[];
+  productCards?: ChatProductCardSnapshot[];
   imageUrl?: string;
   sourceBot?: string;
   sourceBotLabel?: string;
@@ -2686,6 +2698,9 @@ export interface ChatBotMessage {
   seq?: number;
   syncStatus?: string;
   readStatus?: 'sent' | 'delivered' | 'read';
+  channel?: string;
+  isPrivateReply?: boolean;
+  replyVisibility?: 'public' | 'private';
 }
 
 export type AiAssistantProviderKey =
@@ -2803,6 +2818,17 @@ export interface ChatBotConversation {
   customerKey?: string;
   mergedIds?: string[];
   mergedSources?: string[];
+  channel?: string;
+  channelLabel?: string;
+  messengerPsid?: string;
+  pageId?: string;
+  profileName?: string;
+  username?: string;
+  commentId?: string;
+  postId?: string;
+  postTitle?: string;
+  videoTitle?: string;
+  isComment?: boolean;
 }
 
 export interface ChatBotCustomerMemory {

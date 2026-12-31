@@ -86,7 +86,13 @@ import {
   isPseudoStaffCustomerId,
   normalizePhoneKey,
 } from '../utils/customerPhoneIdentity';
-import { resolveDisplayStaffName } from '../lib/chatBotDisplayLabels';
+import { ChatProductCardRow } from './chat/ChatProductCardRow';
+import {
+  extractProductCardsFromReply,
+  normalizeMessageProductCards,
+  resolveLiveProductForCard,
+  toProductCardSnapshots,
+} from '../lib/chatBotProductCards';
 
 interface CustomerFloatingChatProps {
   currentCustomer: CustomerRecord | null;
@@ -523,14 +529,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       ? 'XADIK'
       : resolvedXadikBotName
     : getSourceBotBadgeLabel(effectiveProviderKey);
-  const configuredBotName = aiSetup?.assistantName?.trim() || siteSettings.aiBotName?.trim() || activeEngineMeta.labelBn;
-  const botName = isXadikActive ? resolvedXadikBotName : configuredBotName;
-  const widgetHeaderTitle = isXadikActive
-    ? resolvedXadikBotName
-    : widgetAppearance?.headerTitle?.trim() || configuredBotName || siteSettings.siteName || 'KenaX BD';
-  const widgetHeaderSubtitle = isXadikActive
-    ? undefined
-    : widgetAppearance?.headerSubtitle?.trim() || undefined;
+  const rawAdminBotName =
+    widgetAppearance?.headerTitle?.trim() ||
+    aiSetup?.assistantName?.trim() ||
+    siteSettings.aiBotName?.trim() ||
+    '';
+  const safeStoreName = siteSettings.siteName?.trim() || 'KenaX BD';
+  const configuredBotName =
+    rawAdminBotName && !/xadik/i.test(rawAdminBotName)
+      ? rawAdminBotName
+      : safeStoreName;
+  const botName = configuredBotName;
+  const widgetHeaderTitle = configuredBotName;
+  const widgetHeaderSubtitle = undefined;
   const widgetSoundEnabled = widgetAppearance?.soundEnabled !== false;
   const widgetUnreadEnabled = widgetAppearance?.unreadBadge !== false;
 
@@ -662,7 +673,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           ? 'customer'
           : 'bot';
       const rawTs = String(m.rawTimestamp || m.timestamp || getCalibratedNowIso());
-      const cleanStaffName = isStaff ? resolveDisplayStaffName(m.staffName, m.sourceBotLabel) : undefined;
+      const cleanStaffName = isStaff ? 'সাপোর্ট টিম' : undefined;
       return {
         id: m.id,
         sender,
@@ -827,7 +838,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 eventType: ev.eventType,
                 sourceBot: 'xadik_human',
                 sourceBotLabel: undefined,
-                staffName: resolveDisplayStaffName(ev.staffName, undefined),
+                staffName: 'সাপোর্ট টিম',
                 text: ev.text,
                 timestamp: ev.timestamp || getCalibratedNowIso(),
               })),
@@ -1055,10 +1066,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       }
     } catch {}
     const customWelcome = siteSettings.aiAssistantSettings?.welcomeMessage?.trim();
-    const initialWelcomeText = isXadikActive
-      ? `আসসালামু আলাইকুম স্যার! **${resolvedXadikBotName}**-তে আপনাকে স্বাগতম।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের কালেকশন দেখতে চান?`
-      : customWelcome ||
-        `আসসালামু আলাইকুম স্যার! **${siteSettings.siteName || 'KenaX BD'}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
+    const initialWelcomeText =
+      customWelcome ||
+      `আসসালামু আলাইকুম স্যার! **${safeStoreName}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
     const welcomeIso = getCalibratedNowIso();
     return [
       {
@@ -1080,10 +1090,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     setAiMessages((prev) => {
       if (prev.length !== 1 || !prev[0]?.id?.startsWith('welcome-')) return prev;
       const customWelcome = siteSettings.aiAssistantSettings?.welcomeMessage?.trim();
-      const nextWelcomeText = isXadikActive
-        ? `আসসালামু আলাইকুম স্যার! **${resolvedXadikBotName}**-তে আপনাকে স্বাগতম।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের কালেকশন দেখতে চান?`
-        : customWelcome ||
-          `আসসালামু আলাইকুম স্যার! **${siteSettings.siteName || 'KenaX BD'}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
+      const nextWelcomeText =
+        customWelcome ||
+        `আসসালামু আলাইকুম স্যার! **${safeStoreName}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
       const nowTime = formatDhakaTime();
       if (
         prev[0].text === nextWelcomeText &&
@@ -1102,7 +1111,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         },
       ];
     });
-  }, [isXadikActive, resolvedXadikBotName, botName, effectiveProviderKey, effectiveSourceLabel, siteSettings.siteName, siteSettings.aiAssistantSettings?.welcomeMessage]);
+  }, [safeStoreName, botName, effectiveProviderKey, effectiveSourceLabel, siteSettings.aiAssistantSettings?.welcomeMessage]);
 
   const [aiInput, setAiInput] = useState('');
   const [isAiThinking, setIsAiThinking] = useState(false);
@@ -1972,6 +1981,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         const botMsgMs = Math.max(getCalibratedNowMs(), calibratedNowMs + 1);
         const botMsgId = `ai-b-${botMsgMs}`;
         const botMsgTsIso = new Date(botMsgMs).toISOString();
+        const ruleCardSnapshots = toProductCardSnapshots(suggestedProds, 6);
         const botMsg: ChatMessage = {
           id: botMsgId,
           sender: 'bot',
@@ -1980,7 +1990,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           seq: nextMsgSeq(),
           timestamp: formatDhakaTime(botMsgTsIso),
           actionLinks: actionLinks.length > 0 ? actionLinks : undefined,
-          suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
+          suggestedProducts: ruleCardSnapshots.length > 0 ? ruleCardSnapshots : undefined,
         };
 
         const rawRulePhone = currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || '';
@@ -2003,6 +2013,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
           matchedRuleId: ruleMatch.matchedRule?.id,
           isTest: isPreviewEnvironment(),
+          suggestedProducts: ruleCardSnapshots.length > 0 ? ruleCardSnapshots : undefined,
+          suggestedProductIds: ruleCardSnapshots.length > 0 ? ruleCardSnapshots.map((c) => c.id) : undefined,
         });
         if (!serverConversationId) setServerConversationId(unifiedConvId);
 
@@ -2022,6 +2034,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           customerPhone: normRulePhone,
           outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
           isTest: isPreviewEnvironment(),
+          suggestedProducts: ruleCardSnapshots.length > 0 ? ruleCardSnapshots : undefined,
+          suggestedProductIds: ruleCardSnapshots.length > 0 ? ruleCardSnapshots.map((c) => c.id) : undefined,
         })
           .then((backendConvId) => {
             if (backendConvId && backendConvId !== serverConversationId) {
@@ -2253,6 +2267,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             if (wData.botId) data.botId = wData.botId;
             if (wData.botName) data.botName = wData.botName;
             if (wData.resolvedSessionProduct) {
+              data.resolvedSessionProduct = wData.resolvedSessionProduct;
               setChatSessionContext((prev) => ({
                 activeProductId: wData.resolvedSessionProduct.id || prev.activeProductId,
                 activeProductName: wData.resolvedSessionProduct.name || prev.activeProductName,
@@ -2262,6 +2277,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   ...prev.lastMentionedProducts.filter((x) => x !== wData.resolvedSessionProduct.name),
                 ].slice(0, 5),
               }));
+            }
+            if (Array.isArray(wData.suggestedProducts) && wData.suggestedProducts.length > 0) {
+              suggestedProds = wData.suggestedProducts;
+              if (wData.productSectionTitle) {
+                productSectionTitle = wData.productSectionTitle;
+              }
             }
             if (wData.recognizedCustomer) {
               if (wData.recognizedCustomer.name && !orderCustomerName) {
@@ -2291,10 +2312,22 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         if (!botReply) {
           botReply = hierarchicalMatch
             ? hierarchicalMatch.replyMessage
-            : isXadikActive
-              ? `আসসালামু আলাইকুম! ${resolvedXadikBotName}-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`
-              : `${siteSettings.siteName || 'KenaX BD'}-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`;
+            : `${safeStoreName}-তে স্বাগতম! আপনি কোন পণ্যটি সম্পর্কে জানতে বা অর্ডার করতে চান? আমাকে জানান, আমি সাহায্য করছি।`;
         }
+      }
+
+      // Attach matching live product cards whenever the reply (including XADIK / Worker)
+      // explicitly references specific product(s), URLs, or resolvedSessionProduct.
+      const replyExtractedProducts = extractProductCardsFromReply({
+        replyText: botReply,
+        userText: textToSend,
+        products: enrichedProducts.length > 0 ? enrichedProducts : products,
+        explicitProducts: suggestedProds,
+        resolvedSessionProduct: data?.resolvedSessionProduct,
+        limit: 6,
+      });
+      if (replyExtractedProducts.length > 0) {
+        suggestedProds = replyExtractedProducts;
       }
 
       // Check if user query is asking for other/more diverse products
@@ -2359,7 +2392,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           return (pName.length > 2 && qLower.includes(pName)) || (pBn.length > 2 && qLower.includes(pBn));
         });
 
-      if (!isProductRelatedQuery && !hierarchicalMatch) {
+      if (!isProductRelatedQuery && !hierarchicalMatch && replyExtractedProducts.length === 0) {
         suggestedProds = [];
         productSectionTitle = undefined;
         if (activeOrderProduct) {
@@ -2699,6 +2732,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const exchangeTsMs = Math.max(authReplyMs, correctedUserMs + 1);
       const exchangeTsIso = new Date(exchangeTsMs).toISOString();
 
+      const finalCardSnapshots = toProductCardSnapshots(suggestedProds, 6);
+      const finalCardIds = finalCardSnapshots.length > 0 ? finalCardSnapshots.map((c) => c.id) : undefined;
       const botMsgId = `ai-b-${exchangeTsMs}`;
       const botMsg: ChatMessage = {
         id: botMsgId,
@@ -2710,8 +2745,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         seq: nextMsgSeq(),
         timestamp: formatDhakaTime(exchangeTsIso),
         status: 'read',
-        suggestedProducts: suggestedProds.length > 0 ? suggestedProds : undefined,
-        productSectionTitle: productSectionTitle || (suggestedProds.length > 0 ? (currentLang === 'en' ? 'Featured Products:' : 'পণ্যসমূহ:') : undefined),
+        suggestedProducts: finalCardSnapshots.length > 0 ? finalCardSnapshots : undefined,
+        productSectionTitle: productSectionTitle || (finalCardSnapshots.length > 0 ? (currentLang === 'en' ? 'Featured Products:' : 'পণ্যসমূহ:') : undefined),
         actionLinks,
         quickReplies: dynamicQuickReplies.length > 0 ? dynamicQuickReplies : undefined,
         orderData: finalOrderData,
@@ -2754,6 +2789,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             : 'inquiry',
         orderId: finalOrderData?.orderId,
         isTest: isPreviewEnvironment(),
+        suggestedProducts: finalCardSnapshots.length > 0 ? finalCardSnapshots : undefined,
+        suggestedProductIds: finalCardIds,
       });
       if (!serverConversationId && savedConvId) {
         setServerConversationId(savedConvId);
@@ -2830,6 +2867,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               : 'inquiry',
           orderId: finalOrderData?.orderId,
           isTest: isPreviewEnvironment(),
+          suggestedProducts: finalCardSnapshots.length > 0 ? finalCardSnapshots : undefined,
+          suggestedProductIds: finalCardIds,
         }).then((backendConvId) => {
           if (backendConvId && backendConvId !== serverConversationId) {
             setServerConversationId(backendConvId);
@@ -3326,25 +3365,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     <ArrowLeft className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                   </button>
 
-                  {/* Brand Avatar: Active Engine logo or store logo */}
+                  {/* Brand Avatar: Admin-configured logo only (never third-party AI branding) */}
                   <div className="relative shrink-0 flex items-center">
-                    {isXadikActive ? (
-                      xadikWidgetState.botLogoUrl && /^https:\/\//i.test(xadikWidgetState.botLogoUrl) ? (
-                        <img
-                          src={xadikWidgetState.botLogoUrl}
-                          alt={resolvedXadikBotName}
-                          className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700"
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                        />
-                      ) : (
-                        <IntegrationLogo id="xadik_ai" name={resolvedXadikBotName} size={32} />
-                      )
-                    ) : siteSettings?.customLogo && activeEngineMeta.key === 'kenax' ? (
-                      <KenaXLogo size="xs" customLogoUrl={siteSettings?.customLogo} customDarkLogoUrl={siteSettings?.customDarkLogo} siteName={siteSettings?.siteName || 'KenaX BD'} />
+                    {siteSettings?.customLogo ? (
+                      <KenaXLogo
+                        size="xs"
+                        customLogoUrl={siteSettings?.customLogo}
+                        customDarkLogoUrl={siteSettings?.customDarkLogo}
+                        siteName={safeStoreName}
+                      />
                     ) : (
-                      <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={32} />
+                      <div className="w-8 h-8 rounded-full bg-[#0F766E] text-white flex items-center justify-center font-bold text-xs shrink-0">
+                        {widgetHeaderTitle.trim().charAt(0).toUpperCase() || 'K'}
+                      </div>
                     )}
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 absolute -bottom-0.5 -right-0.5" />
                   </div>
@@ -3353,26 +3386,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     <h3 data-no-translate="true" className="font-extrabold text-sm text-slate-900 dark:text-white truncate leading-tight">
                       {widgetHeaderTitle}
                     </h3>
-                    <div
-                      className="text-[11px] font-semibold truncate leading-tight mt-0.5 flex items-center gap-1"
-                      style={{ color: isXadikActive ? '#0F766E' : widgetBubbleColor }}
-                    >
-                      <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={12} />
-                      <span data-no-translate="true">
-                        {isHumanTakeoverActive
-                          ? selectedLanguage === 'en'
-                            ? 'Human Active • Live Support'
-                            : 'মানুষ যুক্ত আছেন • লাইভ সাপোর্ট'
-                          : isXadikActive
-                            ? selectedLanguage === 'en'
-                              ? `${resolvedXadikBotName} • Online Support`
-                              : `${resolvedXadikBotName} • অনলাইন সাপোর্ট`
-                            : widgetHeaderSubtitle ||
-                              (selectedLanguage === 'en'
-                                ? `${effectiveSourceLabel} • Online`
-                                : `${effectiveSourceLabel} • ২৪/৭ সাপোর্ট`)}
+                    {isHumanTakeoverActive && (
+                      <span
+                        data-no-translate="true"
+                        className="text-[11px] font-semibold truncate leading-tight mt-0.5 text-emerald-700 dark:text-emerald-400"
+                      >
+                        {selectedLanguage === 'en' ? 'Human Active' : 'মানুষ যুক্ত আছেন'}
                       </span>
-                    </div>
+                    )}
                   </div>
                 </div>
 
@@ -3501,7 +3522,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                         data-no-translate="true"
                         className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-1 px-1"
                       >
-                        {resolveDisplayStaffName((msg as any).staffName, msg.sourceBotLabel)}
+                        সাপোর্ট টিম
                       </span>
                     )}
                     <div
@@ -3516,188 +3537,6 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       ) : (
                         <div data-no-translate="true" data-message-text="true">
                           {renderFormattedMessage(msg.text)}
-                        </div>
-                      )}
-
-                      {/* 1. SUGGESTED PRODUCT CARDS (STYLISH, MODERN & COMPACT) */}
-                      {msg.suggestedProducts && msg.suggestedProducts.length > 0 && (
-                        <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <p className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                              <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                              <span>{msg.productSectionTitle || (selectedLanguage === 'en' ? 'Featured Products:' : 'পণ্যসমূহ:')}</span>
-                            </p>
-                            <span className="text-[9px] text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/80 px-2 py-0.5 rounded-full border border-emerald-200/60 dark:border-emerald-800 font-semibold">
-                              {msg.suggestedProducts.length} টি পণ্য
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-2.5">
-                            {msg.suggestedProducts.map((prod: any, idx: number) => {
-                              const pImg = prod.featuredImage || prod.image || (Array.isArray(prod.images) ? prod.images[0] : '');
-                              const pPrice = Number(prod.price) || 0;
-                              const pOldPrice = Number(prod.originalPrice) || pPrice;
-                              const pName = prod.name || prod.title;
-
-                              return (
-                                <div
-                                  key={prod.id || idx}
-                                  className="p-3 rounded-2xl bg-white dark:bg-slate-900/90 hover:bg-emerald-50/30 dark:hover:bg-slate-850 border border-slate-200 dark:border-slate-800 shadow-xs hover:border-emerald-300 dark:hover:border-emerald-500/50 transition-all flex flex-col gap-2.5 group"
-                                >
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    {pImg ? (
-                                      <img
-                                        src={pImg}
-                                        alt={pName}
-                                        className="w-16 h-16 rounded-xl object-cover bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 shadow-xs"
-                                      />
-                                    ) : (
-                                      <div className="w-16 h-16 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0 p-1 shadow-xs">
-                                        <KenaXLogo size="xs" theme="dark" customLogoUrl={siteSettings?.customLogo} siteName="KenaX BD" />
-                                      </div>
-                                    )}
-
-                                    <div className="min-w-0 flex-1 space-y-1">
-                                      <div className="flex items-center gap-1.5 flex-wrap">
-                                        {prod.category && (
-                                          <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[9px] font-semibold px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-700">
-                                            {prod.category}
-                                          </span>
-                                        )}
-                                        <span className="bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 text-[9px] font-bold px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 flex items-center gap-0.5">
-                                          <CheckCircle2 className="w-2.5 h-2.5" /> স্টকে আছে
-                                        </span>
-                                      </div>
-
-                                      <p className="font-bold text-slate-900 dark:text-white text-xs leading-snug line-clamp-2">
-                                        {pName}
-                                      </p>
-
-                                      {/* Variations tags preview */}
-                                      {(() => {
-                                        const pCols = getProductColors(prod);
-                                        const pSzs = getProductSizes(prod);
-                                        if (pCols.length === 0 && pSzs.length === 0) return null;
-                                        return (
-                                          <div className="flex flex-wrap gap-1 py-0.5">
-                                            {pCols.length > 0 && (
-                                              <span className="text-[9px] bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60 px-1.5 py-0.5 rounded font-medium">
-                                                🎨 কালার: {pCols.map(c => c.name).join(', ')}
-                                              </span>
-                                            )}
-                                            {pSzs.length > 0 && (
-                                              <span className="text-[9px] bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 px-1.5 py-0.5 rounded font-medium">
-                                                📏 সাইজ: {pSzs.join(', ')}
-                                              </span>
-                                            )}
-                                          </div>
-                                        );
-                                      })()}
-
-                                      {/* Clear Price Breakdown */}
-                                      <div className="flex flex-col gap-0.5 text-xs bg-emerald-50/70 dark:bg-emerald-950/40 p-2 rounded-xl border border-emerald-100 dark:border-emerald-900/60">
-                                        <div className="flex items-center justify-between">
-                                          <span className="text-[10px] font-bold text-slate-600 dark:text-slate-400">প্রোডাক্টের মূল্য:</span>
-                                          <span className="font-black text-emerald-800 dark:text-emerald-300 text-xs">৳{pPrice.toLocaleString()}</span>
-                                        </div>
-                                        {pOldPrice > pPrice && (
-                                          <div className="flex items-center justify-between text-[10px] pt-0.5 border-t border-emerald-200/50 dark:border-emerald-800/50">
-                                            <span className="text-slate-500 dark:text-slate-400">পূর্বের মূল্য: <span className="line-through text-slate-400 dark:text-slate-500">৳{pOldPrice.toLocaleString()}</span></span>
-                                            <span className="text-emerald-800 dark:text-emerald-300 font-bold bg-white/90 dark:bg-slate-800 px-1 py-0.2 rounded border border-emerald-200 dark:border-emerald-700">
-                                              ৳{(pOldPrice - pPrice).toLocaleString()} ছাড়
-                                            </span>
-                                          </div>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* Single Product Inquiry Description View */}
-                                  {msg.suggestedProducts.length === 1 && prod.description && (
-                                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/90 dark:border-slate-800 text-slate-700 dark:text-slate-300 text-xs">
-                                      <p className="font-extrabold text-[11px] text-slate-900 dark:text-white mb-1 flex items-center gap-1">
-                                        <Info className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                                        <span>পণ্যের বিবরণ ও বিস্তারিত:</span>
-                                      </p>
-                                      <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line max-h-48 overflow-y-auto">
-                                        {prod.description}
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {/* DYNAMIC SEQUENTIAL ACTION BUTTONS */}
-                                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                                    {(() => {
-                                      const pId = String(prod.id || pName);
-                                      const stage = productButtonStages[pId] || (inquiredProductIds.includes(pId) ? 'reviews' : 'details');
-
-                                      if (stage === 'page') {
-                                        return (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleGoToProductPage(prod)}
-                                            className="w-full py-2 px-2 rounded-xl bg-purple-50 dark:bg-purple-950/60 hover:bg-purple-100 dark:hover:bg-purple-900/60 active:scale-98 text-purple-900 dark:text-purple-200 border border-purple-300 dark:border-purple-700/80 font-bold text-[11px] flex items-center justify-center gap-1 transition-all cursor-pointer"
-                                            title="প্রোডাক্ট পেজে যান"
-                                          >
-                                            <ExternalLink className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
-                                            <span className="truncate">প্রোডাক্ট পেজে যান</span>
-                                          </button>
-                                        );
-                                      }
-
-                                      if (stage === 'reviews') {
-                                        return (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleViewReviews(prod)}
-                                            className="w-full py-2 px-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 active:scale-98 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700/80 font-bold text-[11px] flex items-center justify-center gap-1 transition-all cursor-pointer"
-                                            title="রিভিউ দেখতে চাই"
-                                          >
-                                            <Star className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-500 shrink-0" />
-                                            <span className="truncate">রিভিউ দেখতে চাই</span>
-                                          </button>
-                                        );
-                                      }
-
-                                      return (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleInquireProduct(prod)}
-                                          className="w-full py-2 px-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 active:scale-98 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800 font-bold text-[11px] flex items-center justify-center gap-1 transition-all cursor-pointer"
-                                          title="প্রোডাক্ট সম্পর্কে জানতে চাই"
-                                        >
-                                          <Info className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                                          <span className="truncate">প্রোডাক্ট সম্পর্কে জানুন</span>
-                                        </button>
-                                      );
-                                    })()}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const isCurrentlySelected =
-                                          activeOrderProduct?.id === prod.id ||
-                                          orderCartItems.some((i) => i.product.id === prod.id);
-                                        if (isCurrentlySelected && !isOrderBoxMinimized) {
-                                          handleHideOrderForm();
-                                        } else {
-                                          handleSelectProductForOrder(prod);
-                                        }
-                                      }}
-                                      className="w-full py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-98 text-white font-bold text-[11px] flex items-center justify-center gap-1 transition-all shadow-xs cursor-pointer"
-                                      title="অর্ডার দিন"
-                                    >
-                                      <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-                                      <span className="truncate">
-                                        {orderCartItems.some((i) => i.product.id === prod.id) && !isOrderBoxMinimized
-                                          ? 'অর্ডার ফর্ম হাইড করুন'
-                                          : 'অর্ডার দিন'}
-                                      </span>
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
                         </div>
                       )}
 
@@ -4076,6 +3915,25 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                         </div>
                       )}
                     </div>
+                    {msg.sender === 'bot' && (() => {
+                      const msgCards = normalizeMessageProductCards(msg);
+                      if (msgCards.length === 0) return null;
+                      const catalogPool = products || [];
+                      return (
+                        <div className="w-full max-w-full">
+                          <ChatProductCardRow
+                            cards={msgCards}
+                            mode="storefront"
+                            onOpenProduct={(card) => {
+                              handleGoToProductPage(resolveLiveProductForCard(card, catalogPool));
+                            }}
+                            onOrderProduct={(card) => {
+                              handleSelectProductForOrder(resolveLiveProductForCard(card, catalogPool));
+                            }}
+                          />
+                        </div>
+                      );
+                    })()}
                     <div className={`flex items-center gap-1.5 mt-0.5 px-1 ${msg.sender === 'customer' ? 'justify-end' : 'justify-start'}`}>
                       <span className="text-[9px] text-slate-400">{msg.timestamp}</span>
                     </div>
@@ -5137,30 +4995,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   </defs>
                 </svg>
 
-                {/* Inner Logo Disc: XADIK AI logo when enabled, otherwise store/engine logo */}
+                {/* Inner Logo Disc: Admin-configured store logo only (never third-party AI branding) */}
                 <div
-                  className={`relative z-10 w-[calc(100%-5px)] h-[calc(100%-5px)] rounded-full flex items-center justify-center p-1 overflow-hidden pointer-events-none ${
-                    isXadikActive ? 'bg-[#0F766E] text-white' : 'bg-white dark:bg-slate-900'
-                  }`}
+                  className="relative z-10 w-[calc(100%-5px)] h-[calc(100%-5px)] rounded-full flex items-center justify-center p-1 overflow-hidden pointer-events-none bg-white dark:bg-slate-900"
                   style={{ filter: 'none', boxShadow: 'none' }}
                 >
-                  {isXadikActive ? (
-                    xadikWidgetState.botLogoUrl && /^https:\/\//i.test(xadikWidgetState.botLogoUrl) ? (
-                      <img
-                        src={xadikWidgetState.botLogoUrl}
-                        alt={resolvedXadikBotName}
-                        className="w-8 h-8 sm:w-9 sm:h-9 object-cover rounded-full pointer-events-none"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                        }}
-                      />
-                    ) : (
-                      <IntegrationLogo id="xadik_ai" name={resolvedXadikBotName} size={30} />
-                    )
-                  ) : siteSettings?.customLogo && activeEngineMeta.key === 'kenax' ? (
+                  {siteSettings?.customLogo ? (
                     <img
                       src={siteSettings.customLogo}
-                      alt={botName}
+                      alt={widgetHeaderTitle}
                       className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-full pointer-events-none"
                       style={{ filter: 'none', boxShadow: 'none' }}
                       onError={(e) => {
@@ -5168,7 +5011,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       }}
                     />
                   ) : (
-                    <IntegrationLogo id={activeEngineMeta.logoId} name={activeEngineMeta.label} size={30} />
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#0F766E] text-white flex items-center justify-center font-bold text-sm pointer-events-none">
+                      {widgetHeaderTitle.trim().charAt(0).toUpperCase() || 'K'}
+                    </div>
                   )}
                 </div>
               </>

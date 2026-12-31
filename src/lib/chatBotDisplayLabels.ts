@@ -25,6 +25,8 @@ const FORBIDDEN_STAFF_TOKENS = new Set([
   'grok',
   'muse',
   'support',
+  'support team',
+  'সাপোর্ট টিম',
   'merchant_reply',
   'human_reply',
 ]);
