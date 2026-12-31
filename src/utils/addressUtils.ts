@@ -77,16 +77,30 @@ export function extractPostalCode(a?: Partial<DeliveryAddress>): string {
  */
 export function normalizeAddressCore(
   rawAddress?: string,
-  meta?: { division?: string; district?: string; upazila?: string; postalCode?: string }
+  meta?: {
+    division?: string;
+    district?: string;
+    upazila?: string;
+    postalCode?: string;
+    extraTrailingTokens?: Array<string | undefined>;
+  }
 ): string {
   if (!rawAddress) return '';
   let s = toAsciiDigits(String(rawAddress)).toLowerCase().trim();
 
-  // Strip leading address labels / prefixes (e.g., "Address:", "ঠিকানা:", "Home -", "Delivery:")
-  s = s.replace(
-    /^(?:(?:shipping|delivery|full|home|office|current)?\s*address|ঠিকানা|বাসার\s*ঠিকানা|ডেলিভারি\s*ঠিকানা|বাসা|অফিস)\s*[:\-–—.,/]*\s*/gi,
-    ''
-  );
+  // Strip leading test prefixes and address labels in a loop so combined
+  // prefixes like "Test Order, Address: House 1..." or "Test Order - ..." collapse cleanly.
+  const leadingLabelOrTestPrefixRe =
+    /^(?:(?:test|demo|sample|qa|dummy|fake)\s+order|টেস্ট\s*অর্ডার|ডেমো\s*অর্ডার|(?:shipping|delivery|full|home|office|current)?\s*address|ঠিকানা|বাসার\s*ঠিকানা|ডেলিভারি\s*ঠিকানা|বাসা|অফিস)\s*[:\-–—.,/|]*\s*/i;
+  const leadingTestWordRe = /^(?:test|demo|sample|টেস্ট)\s*[:\-–—.,/|]+\s*/i;
+  for (let i = 0; i < 6; i++) {
+    const next = s
+      .replace(leadingLabelOrTestPrefixRe, '')
+      .replace(leadingTestWordRe, '')
+      .trim();
+    if (next === s) break;
+    s = next;
+  }
 
   // Strip postal code mentions and standalone 4-digit Bangladesh postcodes
   s = s.replace(
@@ -100,7 +114,7 @@ export function normalizeAddressCore(
     }
   }
   s = s.replace(/\b1\d{3}\b|\b[2-9]\d{3}\b/g, (match) => {
-    // Only strip trailing/comma-preceded 4-digit numbers likely to be postcodes (BD codes are 1000-9499)
+    // Only strip 4-digit numbers in BD postcode range (1000-9499)
     const num = Number(match);
     return num >= 1000 && num <= 9499 ? ' ' : match;
   });
@@ -119,10 +133,19 @@ export function normalizeAddressCore(
   s = s.replace(/[,.;:/\\()\[\]{}\-–—_#]+/g, ' ').replace(/\s+/g, ' ').trim();
 
   // Strip trailing division / district / upazila tokens when they appear at the end only
-  // (avoids differing solely by "Dhanmondi, Dhaka" suffix)
-  const trailingPlaceTokens = [meta?.division, meta?.district, meta?.upazila]
-    .map((v) => normalizeText(v))
-    .filter((v) => v.length >= 2);
+  // (avoids differing solely by "Dhanmondi, Dhaka" suffix or missing metadata on one entry)
+  const trailingPlaceTokens = Array.from(
+    new Set(
+      [
+        meta?.division,
+        meta?.district,
+        meta?.upazila,
+        ...(meta?.extraTrailingTokens || []),
+      ]
+        .map((v) => normalizeText(v))
+        .filter((v) => v.length >= 2)
+    )
+  );
   if (trailingPlaceTokens.length > 0) {
     let changed = true;
     while (changed && s.length > 0) {
@@ -218,17 +241,21 @@ export function isSameAddress(a1?: Partial<DeliveryAddress>, a2?: Partial<Delive
   const name2 = getAddrName(a2);
   if (name1 && name2 && name1 !== name2) return false;
 
+  const sharedRegionTokens = [a1.division, a1.district, a1.upazila, a2.division, a2.district, a2.upazila];
+
   const core1 = normalizeAddressCore(rawFull1, {
     division: a1.division,
     district: a1.district,
     upazila: a1.upazila,
     postalCode: a1.postalCode,
+    extraTrailingTokens: sharedRegionTokens,
   });
   const core2 = normalizeAddressCore(rawFull2, {
     division: a2.division,
     district: a2.district,
     upazila: a2.upazila,
     postalCode: a2.postalCode,
+    extraTrailingTokens: sharedRegionTokens,
   });
 
   if (core1 && core2 && core1 === core2) return true;

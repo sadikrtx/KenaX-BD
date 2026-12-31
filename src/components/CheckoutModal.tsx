@@ -878,32 +878,61 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   }, [isOpen]);
 
-  // Pre-fill from logged-in customer or Telegram WebApp if available
+  const fillFormFromAddress = (
+    addr: DeliveryAddress,
+    fallbackName = '',
+    fallbackMobile = ''
+  ) => {
+    const resolvedName = String(addr.recipientName || addr.fullName || fallbackName || '').trim();
+    const resolvedPhone = String(addr.recipientPhone || addr.mobileNumber || fallbackMobile || '').trim();
+    setSelectedAddressPreset(addr.id || '');
+    setCustomerName(resolvedName);
+    setDeliveryName(resolvedName);
+    setCustomerMobile(resolvedPhone);
+    setDeliveryMobile(resolvedPhone);
+    if (addr.division) setDivision(addr.division);
+    if (addr.district) setDistrict(addr.district);
+    if (addr.upazila) setUpazila(addr.upazila);
+    setArea(addr.area || '');
+    setHouseRoad(addr.houseRoad || '');
+    setFullAddress(addr.fullAddress || '');
+    setPostalCode(addr.postalCode || '');
+  };
+
+  // Track whether the default saved address has already been applied for this checkout open session
+  const prefilledForOpenSessionRef = useRef(false);
   useEffect(() => {
-    if (currentCustomer) {
+    if (!isOpen) {
+      prefilledForOpenSessionRef.current = false;
+      return;
+    }
+    if (userTouchedCheckoutFormRef.current) return;
+
+    const sourceAddrs =
+      visibleSavedAddresses.length > 0
+        ? visibleSavedAddresses
+        : currentCustomer
+          ? dedupeAddressesForDisplay(currentCustomer.savedAddresses || [])
+          : [];
+    const defaultAddr = sourceAddrs.find((a) => a.isDefault) || sourceAddrs[0];
+
+    if (defaultAddr) {
+      fillFormFromAddress(
+        defaultAddr,
+        currentCustomer?.name || '',
+        currentCustomer?.mobile || ''
+      );
+      if (currentCustomer?.email) setCustomerEmail(currentCustomer.email);
+      prefilledForOpenSessionRef.current = true;
+    } else if (currentCustomer && !prefilledForOpenSessionRef.current) {
       setCustomerName(currentCustomer.name || '');
       setCustomerEmail(currentCustomer.email || '');
       setCustomerMobile(currentCustomer.mobile || '');
       setDeliveryName(currentCustomer.name || '');
       setDeliveryMobile(currentCustomer.mobile || '');
-
-      const sourceAddrs =
-        visibleSavedAddresses.length > 0
-          ? visibleSavedAddresses
-          : dedupeAddressesForDisplay(currentCustomer.savedAddresses || []);
-      const defaultAddr = sourceAddrs.find((a) => a.isDefault) || sourceAddrs[0];
-      if (defaultAddr) {
-        setSelectedAddressPreset(defaultAddr.id || '');
-        setDivision(defaultAddr.division || 'Dhaka');
-        setDistrict(defaultAddr.district || 'Dhaka');
-        setUpazila(defaultAddr.upazila || 'Dhanmondi');
-        setArea(defaultAddr.area || '');
-        setHouseRoad(defaultAddr.houseRoad || '');
-        setFullAddress(defaultAddr.fullAddress || '');
-        setPostalCode(defaultAddr.postalCode || '');
-      }
+      prefilledForOpenSessionRef.current = true;
     }
-  }, [currentCustomer, isOpen]);
+  }, [currentCustomer, visibleSavedAddresses, isOpen]);
 
   const initialDistrictSyncSkippedRef = useRef(false);
   // Auto-calculate delivery fee based on division/district
@@ -946,19 +975,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Handle Preset Address Selection from actual saved addresses
   const applyPresetAddress = (addr: DeliveryAddress) => {
-    setSelectedAddressPreset(addr.id || '');
+    userTouchedCheckoutFormRef.current = true;
     setEditingAddressId(null);
     setConfirmDeleteAddressId(null);
     setAddressActionNotice(null);
-    setDeliveryName(addr.recipientName || addr.fullName || customerName);
-    setDeliveryMobile(addr.recipientPhone || addr.mobileNumber || customerMobile);
-    if (addr.division) setDivision(addr.division);
-    if (addr.district) setDistrict(addr.district);
-    if (addr.upazila) setUpazila(addr.upazila);
-    setArea(addr.area || '');
-    setHouseRoad(addr.houseRoad || '');
-    setFullAddress(addr.fullAddress || '');
-    setPostalCode(addr.postalCode || '');
+    fillFormFromAddress(addr, customerName, customerMobile);
   };
 
   const handleSaveCurrentAddress = () => {
@@ -1023,16 +1044,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         existingMatch;
       setEditingAddressId(null);
       setConfirmDeleteAddressId(null);
-      setSelectedAddressPreset(displayMatch.id || '');
-      setDeliveryName(displayMatch.recipientName || displayMatch.fullName || customerName);
-      setDeliveryMobile(displayMatch.recipientPhone || displayMatch.mobileNumber || customerMobile);
-      if (displayMatch.division) setDivision(displayMatch.division);
-      if (displayMatch.district) setDistrict(displayMatch.district);
-      if (displayMatch.upazila) setUpazila(displayMatch.upazila);
-      setArea(displayMatch.area || '');
-      setHouseRoad(displayMatch.houseRoad || '');
-      setFullAddress(displayMatch.fullAddress || '');
-      setPostalCode(displayMatch.postalCode || '');
+      fillFormFromAddress(displayMatch, customerName, customerMobile);
       setAddressActionNotice({
         type: 'info',
         text: 'এই ঠিকানা আগেই সেভ করা আছে',
@@ -2196,6 +2208,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      userTouchedCheckoutFormRef.current = true;
                       setSelectedAddressPreset('custom');
                       setEditingAddressId(null);
                       setConfirmDeleteAddressId(null);
@@ -2246,6 +2259,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           type="button"
                           onClick={() => applyPresetAddress(addr)}
                           aria-pressed={isSelected}
+                          aria-label={[typeLabel, addr.isDefault ? t('ডিফল্ট', 'Default') : '', recipient, maskedPhone, shortLine].filter(Boolean).join(' · ')}
                           className="w-full text-left p-3 space-y-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0E6B5C]/40"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -2437,6 +2451,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             type="text"
                             value={customerName}
                             onChange={(e) => {
+                              userTouchedCheckoutFormRef.current = true;
                               setCustomerName(e.target.value);
                               setDeliveryName(e.target.value);
                             }}
@@ -2465,6 +2480,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                               const nextVal = shouldValidateBdPhone
                                 ? cleanBDPhoneNumber(e.target.value)
                                 : e.target.value;
+                              userTouchedCheckoutFormRef.current = true;
                               setCustomerMobile(nextVal);
                               setDeliveryMobile(nextVal);
                               if (errors.mobile) {
@@ -2498,6 +2514,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             rows={2}
                             value={fullAddress}
                             onChange={(e) => {
+                              userTouchedCheckoutFormRef.current = true;
                               setFullAddress(e.target.value);
                               if (errors.address) {
                                 setErrors((prev) => {
