@@ -151,12 +151,28 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     if (verifyToken.length < 8 || /\s/.test(verifyToken)) return jsonResponse({ ok: false, tested: true, error: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন — Meta webhook-এ একই token বসাতে হবে।', result: { ok: false, status: 'error', messageBn: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন।' } }, 400, request);
     if (!env?.INTEGRATIONS_KV || !env?.INTEGRATIONS_ENCRYPTION_KEY) return jsonResponse({ ok: false, error: 'integrations_storage_not_configured' }, 503, request);
     // Verify token really belongs to this Page before claiming Connected.
+    // A Page Access Token's /me IS the Page; GET /{pageId} needs
+    // pages_read_engagement which Messenger-only tokens may not carry,
+    // so verify via /me first and surface the real Graph error.
     let pageName = '';
-    try {
-      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(pageId)}?fields=id,name&access_token=${encodeURIComponent(pageAccessToken)}`);
+    let graphError = '';
+    const graphGet = async (path) => {
+      const resp = await fetchImpl(`${GRAPH}${path}`, { headers: { Authorization: `Bearer ${pageAccessToken}` } });
       const data = await resp.json().catch(() => null);
+      return { resp, data };
+    };
+    try {
+      let { resp, data } = await graphGet('/me?fields=id,name');
       if (!resp.ok || String(data?.id || '') !== pageId) {
-        return jsonResponse({ ok: false, tested: true, error: 'Page Access Token যাচাই ব্যর্থ — token এই Page-এর নয় বা মেয়াদ শেষ।', result: { ok: false, status: 'error', messageBn: 'Page Access Token যাচাই ব্যর্থ — সংযুক্ত করা হয়নি।' } }, 400, request);
+        const alt = await graphGet(`/${encodeURIComponent(pageId)}?fields=id,name`);
+        if (alt.resp.ok && String(alt.data?.id || '') === pageId) { resp = alt.resp; data = alt.data; }
+        else {
+          const e = data?.error || alt.data?.error || {};
+          graphError = [e.code ? `code ${e.code}` : '', e.message || ''].filter(Boolean).join(': ').slice(0, 200);
+          const meId = String(data?.id || '');
+          const hint = meId && meId !== pageId ? ` Token-টি অন্য Page/account (${meId})-এর।` : '';
+          return jsonResponse({ ok: false, tested: true, error: `Page Access Token যাচাই ব্যর্থ।${hint}${graphError ? ' Meta: ' + graphError : ''}`, result: { ok: false, status: 'error', messageBn: `Page Access Token যাচাই ব্যর্থ — সংযুক্ত করা হয়নি।${hint}${graphError ? ' Meta: ' + graphError : ''}` } }, 400, request);
+        }
       }
       pageName = String(data.name || '');
     } catch { return jsonResponse({ ok: false, tested: true, error: 'Meta Graph-এ পৌঁছানো যায়নি।', result: { ok: false, status: 'error', messageBn: 'Meta Graph-এ পৌঁছানো যায়নি।' } }, 502, request); }
