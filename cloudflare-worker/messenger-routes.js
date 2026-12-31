@@ -413,7 +413,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       pageName = String(data.name || '');
     } catch { return jsonResponse({ ok: false, tested: true, error: 'Meta Graph-এ পৌঁছানো যায়নি।', result: { ok: false, status: 'error', messageBn: 'Meta Graph-এ পৌঁছানো যায়নি।' } }, 502, request); }
     const now = new Date().toISOString();
-    const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, pageId, pageName, webhookUrl, last4: pageAccessToken.slice(-4), lastTestedAt: now, updatedAt: now, lastWebhookAt: prev?.meta?.lastWebhookAt || null };
+    const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, pageId, pageName, webhookUrl, last4: pageAccessToken.slice(-4), verifyTokenLast4: verifyToken.slice(-4), lastTestedAt: now, updatedAt: now, lastWebhookAt: prev?.meta?.lastWebhookAt || null };
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_secret', await encryptSecret(JSON.stringify({ pageId, pageAccessToken, verifyToken }), env.INTEGRATIONS_ENCRYPTION_KEY));
     // Guarantee Page-level webhook subscription for messages + feed comments
     // (UI subscription alone proved unreliable for feed). Best-effort.
@@ -441,7 +441,7 @@ export async function messengerSummaryEntry(env, targetEnv) {
     status: connected ? 'connected' : (meta?.status || 'not_configured'),
     disconnected: !connected,
     publicConfig: { pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '' },
-    secretMeta: meta?.configured ? { pageAccessToken: { configured: true, last4: meta.last4 || '', updatedAt: meta.updatedAt } } : {},
+    secretMeta: meta?.configured ? { pageAccessToken: { configured: true, last4: meta.last4 || '', updatedAt: meta.updatedAt }, verifyToken: { configured: true, last4: meta.verifyTokenLast4 || '', updatedAt: meta.updatedAt } } : {},
     extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null, subscribedFields: meta?.subscribedFields || '', lastWebhookDebug: meta?.lastWebhookDebug || null },
     updatedAt: meta?.updatedAt || null,
   };

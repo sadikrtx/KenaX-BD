@@ -513,6 +513,12 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
               const isRevealed = Boolean(revealedSecrets[field.key]);
               const existingMeta = secretMeta[field.key];
               const isStored = Boolean(isSecret && existingMeta?.configured);
+              // Reconnect/edit of an already-saved integration: a blank secret
+              // field means "keep the saved value" (Worker reuses it), so it
+              // must not block saving with HTML required validation. This
+              // covers secrets whose per-field meta is missing (e.g.
+              // Messenger verifyToken) while the integration is connected.
+              const canReuseSaved = Boolean(isSecret && (isStored || isAlreadySaved));
               const maskedDisplay = isStored ? `••••••••${existingMeta.last4}` : '';
               const val = isSecret
                 ? isLockedView && isStored
@@ -525,7 +531,7 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label className="text-xs font-bold text-slate-800">
                       {field.labelBn}
-                      {field.required && !isStored && <span className="text-rose-600 ml-0.5">*</span>}
+                      {field.required && !canReuseSaved && <span className="text-rose-600 ml-0.5">*</span>}
                     </label>
                     {isStored && (
                       <span
@@ -552,13 +558,15 @@ export const IntegrationSetupModal: React.FC<IntegrationSetupModalProps> = ({
                       readOnly={isLockedView}
                       disabled={isLockedView}
                       autoComplete="off"
-                      required={Boolean(field.required && !isStored && !isLockedView)}
+                      required={Boolean(field.required && !canReuseSaved && !isLockedView)}
                       placeholder={
                         isStored
                           ? isLockedView
                             ? maskedDisplay
                             : `নতুন মান লিখুন (বর্তমান: ••••${existingMeta.last4})`
-                          : field.placeholder || ''
+                          : canReuseSaved
+                            ? 'খালি রাখলে আগের সেভ করা মানই থাকবে'
+                            : field.placeholder || ''
                       }
                       onChange={(e) => {
                         if (isLockedView) return;
