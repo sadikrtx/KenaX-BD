@@ -395,12 +395,32 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       if (auth?.ok) await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
       if (auth?.ok && typeof transcribeVoice === 'function') { try {
         const store = await loadConversationsStore(env, targetEnv, fetchImpl); let changed = false, done = 0;
+        const vdebug = { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [] };
         for (const c of store.items || []) { if (done >= 3) break;
-          for (const m of c.messages || []) { if (done >= 3) break;
-            if (m.audioUrl && !m.transcript) { const tr = await transcribeVoice(m.audioUrl); done++;
-              if (tr?.transcript) { m.transcript = tr.transcript; m.text = '[ভয়েস বার্তা]\n' + tr.transcript; changed = true; } } } }
+          const msgs = c.messages || [];
+          for (let i = 0; i < msgs.length; i++) { if (done >= 3) break; const m = msgs[i];
+            if (m.audioUrl && !m.transcript) { const tr = await transcribeVoice(m.audioUrl); done++; vdebug.attempted++;
+              m.transcriptAttempts = Number(m.transcriptAttempts || 0) + 1;
+              if (tr?.transcript) { m.transcript = tr.transcript; m.text = '[ভয়েস বার্তা]\n' + tr.transcript; delete m.transcriptError; changed = true; vdebug.transcribed++;
+                // Backfilled voice never got an AI reply (webhook generation
+                // failed silently): generate + send once, duplicate-safe via
+                // voiceAiReplied flag and no-bot-after-voice check.
+                const hasBotAfter = msgs.slice(i + 1).some(x => x.sender === 'bot');
+                const aiOff = c.humanTakeover || c.humanRequested || c.aiEnabled === false || c.customerBlocked;
+                if (!hasBotAfter && !m.voiceAiReplied && !aiOff && typeof generateAiReply === 'function') {
+                  try { const ai = await generateAiReply({ conversationId: c.id, message: tr.transcript, customerName: c.customerName || 'Messenger ক্রেতা', customerExternalMessageId: m.externalMessageId || undefined, channel: c.channel || 'messenger', isTest: targetEnv === 'test' });
+                    if (ai?.ok && ai.reply) { m.voiceAiReplied = true; vdebug.aiReplied++;
+                      if ((c.channel === 'messenger' || c.messengerPsid) && c.messengerPsid) await sendMessengerText(env, kvPrefix, c.messengerPsid, ai.reply, fetchImpl);
+                    } else vdebug.errors.push('ai_reply:' + String(ai?.error || 'empty').slice(0, 160));
+                  } catch (e) { vdebug.errors.push('ai_reply:' + String(e?.message || e).slice(0, 160)); }
+                  changed = true;
+                }
+              } else { m.transcriptError = String(tr?.error || 'transcribe_failed').slice(0, 400); vdebug.errors.push(m.transcriptError); changed = true; } } } }
         if (changed) await saveConversationsStore(env, targetEnv, store, fetchImpl);
-      } catch {} }
+        if (vdebug.attempted && env.INTEGRATIONS_KV) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
+          if (cfg2?.meta) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: vdebug })); } catch {} }
+      } catch (e) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
+        if (cfg2?.meta && env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [String(e?.message || e).slice(0, 300)] } })); } catch {} } }
     } catch {}
     return null;
   }
@@ -409,7 +429,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const cfg = await loadMessengerConfig(env, kvPrefix);
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       const poll = cfg?.meta?.lastCommentPoll || null;
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
     }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');

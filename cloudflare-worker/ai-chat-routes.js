@@ -1279,20 +1279,29 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
     if (!buf.length || buf.length > 10 * 1024 * 1024) return { ok: false, transcript: '', error: 'audio_size' };
     let bin = '';
     for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
-    const mime = String(audioRes.headers.get('content-type') || 'audio/mp4').split(';')[0].trim() || 'audio/mp4';
-    const model = cfg.model || AI_PROVIDER_DEFAULTS.kenax;
-    const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [
-        { text: 'Transcribe this customer voice message exactly as spoken (Bangla/Banglish/English). Output only the transcript text, nothing else.' },
-        { inline_data: { mime_type: mime, data: btoa(bin) } },
-      ] }], generationConfig: { temperature: 0, maxOutputTokens: 1000 } }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, transcript: '', error: 'gemini_' + res.status };
-    const transcript = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
-    return transcript ? { ok: true, transcript, error: '' } : { ok: false, transcript: '', error: 'empty_transcript' };
+    let mime = String(audioRes.headers.get('content-type') || 'audio/mp4').split(';')[0].trim().toLowerCase() || 'audio/mp4';
+    if (mime === 'audio/x-m4a' || mime === 'audio/m4a') mime = 'audio/mp4';
+    if (!mime.startsWith('audio/')) mime = 'audio/mp4';
+    // Configured model may be a future/renamed id Gemini rejects (404) or
+    // quota-limited (429): try it first, then known audio-capable fallbacks.
+    const models = [...new Set([cfg.model, AI_PROVIDER_DEFAULTS.kenax, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+    const errors = [];
+    for (const model of models) {
+      const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [
+          { text: 'Transcribe this customer voice message exactly as spoken (Bangla/Banglish/English). Output only the transcript text, nothing else.' },
+          { inline_data: { mime_type: mime, data: btoa(bin) } },
+        ] }], generationConfig: { temperature: 0, maxOutputTokens: 1000 } }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { errors.push(model + ':gemini_' + res.status + ':' + String(data?.error?.message || '').slice(0, 120)); continue; }
+      const transcript = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
+      if (transcript) return { ok: true, transcript, error: '', model };
+      errors.push(model + ':empty_transcript');
+    }
+    return { ok: false, transcript: '', error: errors.join(' | ').slice(0, 400) };
   } catch (e) { return { ok: false, transcript: '', error: String(e?.message || e).slice(0, 160) }; }
 }
 
