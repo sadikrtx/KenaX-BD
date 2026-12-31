@@ -1108,6 +1108,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           }`}
                         >
                           {displayName}
+                          {(conv as any).channel === 'messenger' && (
+                            <span className="ml-1.5 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#0084FF]/10 text-[#0084FF]">Messenger</span>
+                          )}
                         </span>
                         <span className="text-[11px] text-[#94A3B8] shrink-0 tabular-nums">
                           {formatShortTime(conv.updatedAt)}

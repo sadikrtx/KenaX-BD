@@ -1,0 +1,186 @@
+/**
+ * KenaX BD — Facebook Messenger unified-inbox routes (step 1).
+ * Config (Page ID + Page Access Token + Verify Token) is saved from
+ * Integrations -> Facebook Messenger, encrypted in INTEGRATIONS_KV under
+ * `<env>:messenger_secret` / `<env>:messenger_meta` (test/production separate).
+ * Webhook: GET/POST /api/messenger/webhook (TEST) and
+ * /production/api/messenger/webhook (production, only when configured there).
+ * Incoming messages land in the same chatbot_conversations inbox with
+ * channel:'messenger'. Staff replies go back through the Graph Send API.
+ */
+import { appendChatExchange, loadConversationsStore, saveConversationsStore } from './chatbot-stores.js';
+
+const ENC_PREFIX = 'enc:v1:';
+const GRAPH = 'https://graph.facebook.com/v20.0';
+
+function b64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s); }
+function unb64(v) { const s = atob(v); const o = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i); return o; }
+async function aesKey(raw) {
+  const r = String(raw || '').trim(); if (!r) return null;
+  let kb = null;
+  if (/^[0-9a-f]{64}$/i.test(r)) { kb = new Uint8Array(32); for (let i = 0; i < 32; i++) kb[i] = parseInt(r.slice(i * 2, i * 2 + 2), 16); }
+  else { try { const c = unb64(r); if (c.length === 32) kb = c; } catch {} }
+  if (!kb) { if (r.length < 16) return null; kb = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(r))); }
+  return crypto.subtle.importKey('raw', kb, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+async function encryptSecret(plain, rawKey) {
+  const key = await aesKey(rawKey); if (!key) throw new Error('encryption_not_configured');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(String(plain))));
+  return `${ENC_PREFIX}${b64(iv)}:${b64(ct)}`;
+}
+async function decryptSecret(stored, rawKey) {
+  const s = String(stored || ''); if (!s.startsWith(ENC_PREFIX)) return '';
+  const key = await aesKey(rawKey); if (!key) return '';
+  const [iv, ct] = s.slice(ENC_PREFIX.length).split(':'); if (!iv || !ct) return '';
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, unb64(ct)));
+}
+
+export async function loadMessengerConfig(env, kvPrefix) {
+  if (!env?.INTEGRATIONS_KV) return null;
+  let meta = null;
+  try { const raw = await env.INTEGRATIONS_KV.get(kvPrefix + 'messenger_meta'); if (raw) meta = JSON.parse(raw); } catch {}
+  if (!meta?.configured) return null;
+  let secret = {};
+  try {
+    const enc = await env.INTEGRATIONS_KV.get(kvPrefix + 'messenger_secret');
+    if (enc && env.INTEGRATIONS_ENCRYPTION_KEY) secret = JSON.parse(await decryptSecret(enc, env.INTEGRATIONS_ENCRYPTION_KEY));
+  } catch {}
+  return { meta, pageId: String(secret.pageId || meta.pageId || ''), pageAccessToken: String(secret.pageAccessToken || ''), verifyToken: String(secret.verifyToken || '') };
+}
+
+export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = fetch) {
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken || !psid || !text) return { ok: false, error: 'messenger_not_configured' };
+  try {
+    const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE', message: { text: String(text).slice(0, 2000) } }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)) };
+    return { ok: true, messageId: String(data?.message_id || '') };
+  } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
+}
+
+export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson }) {
+  const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
+
+  if (pathname === '/api/messenger/webhook' && request.method === 'GET') {
+    const cfg = await loadMessengerConfig(env, kvPrefix);
+    const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
+    const mode = url.searchParams.get('hub.mode');
+    const token = url.searchParams.get('hub.verify_token');
+    const challenge = url.searchParams.get('hub.challenge') || '';
+    if (mode === 'subscribe' && expected && token === expected) {
+      return new Response(challenge, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    }
+    return new Response('verification_failed', { status: 403 });
+  }
+
+  if (pathname === '/api/messenger/webhook' && request.method === 'POST') {
+    const cfg = await loadMessengerConfig(env, kvPrefix);
+    if (!cfg?.pageAccessToken) return jsonResponse({ ok: false, error: 'messenger_not_configured' }, 503, request);
+    const parsed = await safeReadJson(request);
+    const body = parsed.ok ? parsed.data || {} : {};
+    if (body.object !== 'page') return jsonResponse({ ok: true, ignored: true }, 200, request);
+    let stored = 0;
+    for (const entry of Array.isArray(body.entry) ? body.entry : []) {
+      for (const ev of Array.isArray(entry.messaging) ? entry.messaging : []) {
+        const psid = String(ev.sender?.id || '');
+        const mid = String(ev.message?.mid || '');
+        const text = String(ev.message?.text || '').trim();
+        if (!psid || !text || ev.message?.is_echo) continue;
+        if (cfg.pageId && String(entry.id || '') && String(entry.id) !== cfg.pageId) continue;
+        const dedupeKey = `${kvPrefix}messenger_mid:${mid || psid + ':' + (ev.timestamp || '')}`;
+        if (mid && env.INTEGRATIONS_KV) {
+          const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
+          if (seen) continue;
+          await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
+        }
+        const convId = `messenger-${psid}`;
+        const conv = await appendChatExchange(env, targetEnv, {
+          conversationId: convId,
+          customerName: 'Messenger ক্রেতা',
+          customerText: text,
+          customerExternalMessageId: mid || undefined,
+          timestamp: ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined,
+          isTest: targetEnv === 'test',
+        }, request, fetchImpl);
+        // Tag channel + PSID so inbox shows Messenger label and staff reply routes back.
+        try {
+          const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+          const c = store.items.find((x) => x.id === convId);
+          if (c) {
+            c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId;
+            const m = (c.messages || []).find((x) => x.externalMessageId === mid);
+            if (m) m.channel = 'messenger';
+            await saveConversationsStore(env, targetEnv, store, fetchImpl);
+          }
+        } catch {}
+        stored++;
+      }
+    }
+    try {
+      const meta = { ...cfg.meta, lastWebhookAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
+    } catch {}
+    return jsonResponse({ ok: true, stored }, 200, request);
+  }
+
+  const connectMatch = pathname.match(/^\/api\/admin\/integrations\/messenger\/(connect|replace-key|test|reconnect|disconnect)$/);
+  if (connectMatch && request.method === 'POST') {
+    const auth = await authorizeAdminRequest(request, env, fetchImpl);
+    if (!auth.ok) return jsonResponse({ ok: false, error: 'unauthorized', reason: auth.reason }, 401, request);
+    const action = connectMatch[1];
+    if (action === 'disconnect') {
+      if (env?.INTEGRATIONS_KV) { await env.INTEGRATIONS_KV.delete(kvPrefix + 'messenger_secret'); await env.INTEGRATIONS_KV.delete(kvPrefix + 'messenger_meta'); }
+      return jsonResponse({ ok: true, status: 'disconnected', result: { ok: true, status: 'disconnected', messageBn: 'Messenger সংযোগ বিচ্ছিন্ন হয়েছে।' } }, 200, request);
+    }
+    const parsed = await safeReadJson(request);
+    const pc = (parsed.data && parsed.data.publicConfig) || {};
+    const sec = (parsed.data && parsed.data.secrets) || {};
+    const prev = await loadMessengerConfig(env, kvPrefix);
+    const pageId = String(pc.pageId || prev?.pageId || '').trim();
+    let pageAccessToken = String(sec.pageAccessToken || sec.accessToken || '').trim();
+    if (!pageAccessToken || pageAccessToken.includes('•')) pageAccessToken = prev?.pageAccessToken || '';
+    let verifyToken = String(sec.verifyToken || pc.verifyToken || '').trim();
+    if (!verifyToken || verifyToken.includes('•')) verifyToken = prev?.verifyToken || '';
+    if (!/^\d{5,}$/.test(pageId)) return jsonResponse({ ok: false, tested: true, error: 'সঠিক Facebook Page ID দিন।', result: { ok: false, status: 'error', messageBn: 'সঠিক Facebook Page ID দিন।' } }, 400, request);
+    if (pageAccessToken.length < 20 || /\s/.test(pageAccessToken)) return jsonResponse({ ok: false, tested: true, error: 'সঠিক Page Access Token দিন।', result: { ok: false, status: 'error', messageBn: 'সঠিক Page Access Token দিন।' } }, 400, request);
+    if (verifyToken.length < 8 || /\s/.test(verifyToken)) return jsonResponse({ ok: false, tested: true, error: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন — Meta webhook-এ একই token বসাতে হবে।', result: { ok: false, status: 'error', messageBn: 'Verify Token কমপক্ষে ৮ অক্ষর, space ছাড়া দিন।' } }, 400, request);
+    if (!env?.INTEGRATIONS_KV || !env?.INTEGRATIONS_ENCRYPTION_KEY) return jsonResponse({ ok: false, error: 'integrations_storage_not_configured' }, 503, request);
+    // Verify token really belongs to this Page before claiming Connected.
+    let pageName = '';
+    try {
+      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(pageId)}?fields=id,name&access_token=${encodeURIComponent(pageAccessToken)}`);
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || String(data?.id || '') !== pageId) {
+        return jsonResponse({ ok: false, tested: true, error: 'Page Access Token যাচাই ব্যর্থ — token এই Page-এর নয় বা মেয়াদ শেষ।', result: { ok: false, status: 'error', messageBn: 'Page Access Token যাচাই ব্যর্থ — সংযুক্ত করা হয়নি।' } }, 400, request);
+      }
+      pageName = String(data.name || '');
+    } catch { return jsonResponse({ ok: false, tested: true, error: 'Meta Graph-এ পৌঁছানো যায়নি।', result: { ok: false, status: 'error', messageBn: 'Meta Graph-এ পৌঁছানো যায়নি।' } }, 502, request); }
+    const now = new Date().toISOString();
+    const meta = { configured: true, verified: true, status: 'connected', env: targetEnv, pageId, pageName, webhookUrl, last4: pageAccessToken.slice(-4), lastTestedAt: now, updatedAt: now, lastWebhookAt: prev?.meta?.lastWebhookAt || null };
+    await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_secret', await encryptSecret(JSON.stringify({ pageId, pageAccessToken, verifyToken }), env.INTEGRATIONS_ENCRYPTION_KEY));
+    await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
+    return jsonResponse({ ok: true, tested: true, configured: true, status: 'connected', last4: meta.last4, publicConfig: { pageId, pageName, webhookUrl }, result: { ok: true, status: 'connected', messageBn: `Messenger যাচাইকৃত ও সংযুক্ত (${pageName || pageId})। Meta app-এ webhook URL বসান: ${webhookUrl}`, extraMetrics: { configured: true, pageId, pageName, webhookUrl } } }, 200, request);
+  }
+
+  return null;
+}
+
+export async function messengerSummaryEntry(env, targetEnv) {
+  let meta = null;
+  try { const raw = env?.INTEGRATIONS_KV ? await env.INTEGRATIONS_KV.get(`${targetEnv}:messenger_meta`) : null; if (raw) meta = JSON.parse(raw); } catch {}
+  const connected = Boolean(meta?.configured && meta?.verified && meta?.status === 'connected');
+  return {
+    id: 'messenger', name: 'Facebook Messenger', kind: 'communication',
+    status: connected ? 'connected' : (meta?.status || 'not_configured'),
+    disconnected: !connected,
+    publicConfig: { pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '' },
+    secretMeta: meta?.configured ? { pageAccessToken: { configured: true, last4: meta.last4 || '', updatedAt: meta.updatedAt } } : {},
+    extraMetrics: { configured: Boolean(meta?.configured), pageId: meta?.pageId || '', pageName: meta?.pageName || '', webhookUrl: meta?.webhookUrl || '', lastWebhookAt: meta?.lastWebhookAt || null },
+    updatedAt: meta?.updatedAt || null,
+  };
+}

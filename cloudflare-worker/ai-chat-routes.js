@@ -87,6 +87,7 @@ import {
   upsertKnowledgeItem,
   writeActiveEngine,
 } from './chatbot-stores.js';
+import { sendMessengerText } from './messenger-routes.js';
 
 export { getChatConversationsKvKey, normalizeAiProvider, resolveEnvBucket };
 
@@ -2430,6 +2431,12 @@ export async function handleAiAndChatRoutes({
         conv.humanTakeover = true;
         conv.unreadCount = 0;
         await saveConversationsStore(env, bucket, store, fetchImpl);
+        let messengerSend = null;
+        if (conv.channel === 'messenger' && conv.messengerPsid && msg.text) {
+          messengerSend = await sendMessengerText(env, bucket + ':', conv.messengerPsid, msg.text, fetchImpl);
+          msg.channel = 'messenger'; msg.messengerDelivered = Boolean(messengerSend.ok);
+          await saveConversationsStore(env, bucket, store, fetchImpl);
+        }
 
         const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
         let xadikSync = { skipped: true, reason: routeInfo.reason };
@@ -2476,7 +2483,7 @@ export async function handleAiAndChatRoutes({
           );
           conv.syncStatus = xadikSync.synced ? 'synced' : 'failed';
         }
-        return jsonResponse({ ok: true, conversation: conv, xadikSync }, 200, request, env);
+        return jsonResponse({ ok: true, conversation: conv, xadikSync, messengerSend }, 200, request, env);
       }
 
       if (action === 'takeover' && request.method === 'POST') {

@@ -1652,6 +1652,7 @@ export const INTEGRATION_CATALOGUE: IntegrationCatalogueItem[] = [
     fields: [
       { key: 'pageId', labelBn: 'Facebook Page ID', type: 'text', required: true, placeholder: 'যেমন: 102938475610' },
       { key: 'pageAccessToken', labelBn: 'Page Access Token', type: 'password', secret: true, required: true, placeholder: 'EAAG... (Page Token)' },
+      { key: 'verifyToken', labelBn: 'Webhook Verify Token (নিজে বানান, Meta-তে একইটা বসবে)', type: 'password', secret: true, required: true, placeholder: 'যেমন: kenax-messenger-2026' },
       { key: 'appId', labelBn: 'Meta App ID (Connect বাটনের জন্য ঐচ্ছিক)', type: 'text', whenMode: { field: 'connectMode', values: ['oauth_connect'] }, placeholder: 'Meta App ID' },
     ],
   },
