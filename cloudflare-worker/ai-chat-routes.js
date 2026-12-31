@@ -1291,7 +1291,7 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [
-          { text: 'Transcribe this customer voice message exactly as spoken (Bangla/Banglish/English). Output only the transcript text, nothing else.' },
+          { text: 'Transcribe this customer voice message exactly as spoken, mirroring the spoken language and script — NEVER translate. If the speaker speaks Bangla, write the transcript in Bangla (Bengali script, e.g. "ডেলিভারি চার্জ কত?"). If the speaker speaks English, write it in English. If mixed Bangla-English (Banglish), keep each part in its own language/script as spoken. Output only the transcript text, nothing else — no label, no quotes, no explanation.' },
           { inline_data: { mime_type: mime, data: btoa(bin) } },
         ] }], generationConfig: { temperature: 0, maxOutputTokens: 1000 } }),
       });
