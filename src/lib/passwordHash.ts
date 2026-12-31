@@ -64,7 +64,17 @@ export async function getStaffAuthBearerToken(
   } catch {
     // Fall through to local dev server-signed token if Firebase Auth is not signed in
   }
-  return getServerStaffToken();
+  const serverToken = getServerStaffToken();
+  if (serverToken) {
+    try {
+      const payload = JSON.parse(atob(serverToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (Number(payload?.exp) && Number(payload.exp) * 1000 <= Date.now()) {
+        setServerStaffToken(null);
+        return null;
+      }
+    } catch { /* opaque token: let server decide */ }
+  }
+  return serverToken;
 }
 
 /**

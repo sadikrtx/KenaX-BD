@@ -2791,14 +2791,14 @@ export async function updateOrderInDB(orderId: string, updates: Partial<Order>):
 // ----------------------------------------------------
 // STAFF OPERATIONS (Server-Verified Firebase Auth + RBAC)
 // ----------------------------------------------------
-export async function buildStaffAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+export async function buildStaffAuthHeaders(extra: Record<string, string> = {}, forceRefresh = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     ...getEnvApiHeaders(),
     ...extra,
   };
-  const token = await getStaffAuthBearerToken(auth);
+  const token = await getStaffAuthBearerToken(auth, forceRefresh);
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }

@@ -154,8 +154,8 @@ export function isJsonApiResponse(res: Response): boolean {
   return ct.toLowerCase().includes('application/json');
 }
 
-async function buildWorkerSafeHeaders(extra: HeadersInit = {}): Promise<Record<string, string>> {
-  const staffHeaders = await buildStaffAuthHeaders({});
+async function buildWorkerSafeHeaders(extra: HeadersInit = {}, forceRefresh = false): Promise<Record<string, string>> {
+  const staffHeaders = await buildStaffAuthHeaders({}, forceRefresh);
   const out: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -172,12 +172,18 @@ async function buildWorkerSafeHeaders(extra: HeadersInit = {}): Promise<Record<s
 }
 
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = await buildWorkerSafeHeaders(init.headers || {});
   const targetUrl = buildBackendApiUrl(path, resolveCurrentAppEnv());
-  const res = await fetch(targetUrl, {
-    ...init,
-    headers,
-  });
+  let headers = await buildWorkerSafeHeaders(init.headers || {});
+  let res = await fetch(targetUrl, { ...init, headers });
+  if (res.status === 401) {
+    // Admin token may be expired/stale: force-refresh Firebase ID token once and retry.
+    // First attempt failed auth before any side effect, so retrying is safe.
+    const retryHeaders = await buildWorkerSafeHeaders(init.headers || {}, true);
+    if (retryHeaders.Authorization && retryHeaders.Authorization !== headers.Authorization) {
+      headers = retryHeaders;
+      res = await fetch(targetUrl, { ...init, headers });
+    }
+  }
   if (!isJsonApiResponse(res)) {
     if (res.status >= 200 && res.status < 300) {
       throw new Error(
@@ -187,6 +193,9 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error(`API অনুরোধ ব্যর্থ হয়েছে (HTTP ${res.status})`);
   }
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (res.status === 401 && data && (data.error === 'unauthorized' || data.error === 'Unauthorized')) {
+    data.error = 'Admin session মেয়াদ শেষ — আবার login করে চেষ্টা করুন।';
+  }
   if (!res.ok && !('tested' in data)) {
     throw new Error(data?.error || data?.messageBn || `অনুরোধ ব্যর্থ হয়েছে (HTTP ${res.status})`);
   }
