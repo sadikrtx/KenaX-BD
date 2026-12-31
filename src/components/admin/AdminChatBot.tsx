@@ -13,11 +13,13 @@ import {
 import type {
   AiBrainConfig,
   ChatBotAutoHandoverConfig,
+  ChatBotCommentRule,
   ChatBotOrderFlowConfig,
   ChatBotProfileConfig,
   ChatBotQuickReply,
   ChatBotRetentionConfig,
   ChatBotRule,
+  ChatBotToneConfig,
   ChatBotWorkingHoursConfig,
   Order,
   OrderStatus,
@@ -25,6 +27,10 @@ import type {
   SiteSettings,
   StaffUser,
 } from '../../types';
+import {
+  normalizeChatBotTone,
+  normalizeCommentRules,
+} from '../../lib/chatKnowledgeHelpers';
 import {
   fetchSharedQuickRepliesFromDB,
   resolveQuickRepliesWithOneTimeSeed,
@@ -260,6 +266,12 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   );
   const [savingFallback, setSavingFallback] = useState(false);
   const [savingOrderFlow, setSavingOrderFlow] = useState(false);
+  const [toneConfig, setToneConfig] = useState<ChatBotToneConfig>(() =>
+    normalizeChatBotTone(siteSettings.aiBotTone)
+  );
+  const [commentRules, setCommentRules] = useState<ChatBotCommentRule[]>(() =>
+    normalizeCommentRules(siteSettings.aiBotCommentRules)
+  );
 
   // Shared Quick Replies (/slash replies) — one-time seed, never re-seeds once initialized
   const initialQrState = useMemo(() => resolveQuickRepliesWithOneTimeSeed(siteSettings), []);
@@ -323,6 +335,12 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     ) {
       const resolved = resolveQuickRepliesWithOneTimeSeed(siteSettings);
       setQuickReplies(resolved.replies);
+    }
+    if (siteSettings.aiBotTone) {
+      setToneConfig(normalizeChatBotTone(siteSettings.aiBotTone));
+    }
+    if (Array.isArray(siteSettings.aiBotCommentRules)) {
+      setCommentRules(normalizeCommentRules(siteSettings.aiBotCommentRules));
     }
   }, [siteSettings]);
 
@@ -901,6 +919,74 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     [siteSettings, onUpdateSettings, currentStaff, flashBanner]
   );
 
+  const handleSaveToneConfig = useCallback(
+    async (nextTone: ChatBotToneConfig): Promise<boolean> => {
+      const normalized = normalizeChatBotTone(nextTone);
+      setToneConfig(normalized);
+      try {
+        const nowIso = new Date().toISOString();
+        await onUpdateSettings({
+          ...siteSettings,
+          aiBotTone: normalized,
+        });
+        await Promise.allSettled([
+          saveChatBotSettingsApi({
+            aiBotTone: normalized,
+            updatedAt: nowIso,
+          }),
+          saveChatBotRulesApi({
+            rules,
+            orderFlow,
+            fallbackMessage,
+            commentRules,
+            aiBotTone: normalized,
+            updatedAt: nowIso,
+          }),
+        ]);
+        flashBanner('ok', 'কথা বলার ধরন সংরক্ষিত হয়েছে');
+        return true;
+      } catch {
+        flashBanner('err', 'কথা বলার ধরন সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, rules, orderFlow, fallbackMessage, commentRules, flashBanner]
+  );
+
+  const handleSaveCommentRules = useCallback(
+    async (nextCommentRules: ChatBotCommentRule[]): Promise<boolean> => {
+      const cleaned = normalizeCommentRules(nextCommentRules);
+      setCommentRules(cleaned);
+      try {
+        const nowIso = new Date().toISOString();
+        await onUpdateSettings({
+          ...siteSettings,
+          aiBotCommentRules: cleaned,
+        });
+        await Promise.allSettled([
+          saveChatBotRulesApi({
+            rules,
+            orderFlow,
+            fallbackMessage,
+            commentRules: cleaned,
+            aiBotTone: toneConfig,
+            updatedAt: nowIso,
+          }),
+          saveChatBotSettingsApi({
+            aiBotCommentRules: cleaned,
+            updatedAt: nowIso,
+          }),
+        ]);
+        flashBanner('ok', 'কমেন্ট রুল সংরক্ষিত হয়েছে');
+        return true;
+      } catch {
+        flashBanner('err', 'কমেন্ট রুল সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, rules, orderFlow, fallbackMessage, toneConfig, flashBanner]
+  );
+
   const openQuickReplySettings = useCallback(() => {
     setRequestedRulesSection('quickReplies');
     if (activeSubTab === 'settings' && hasUnsavedChanges) {
@@ -1092,7 +1178,12 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               )}
 
               {activeSubTab === 'knowledge' && (
-                <ChatBotKnowledgePanel activeBrain={activeBrain} loadingOverview={loadingOverview} />
+                <ChatBotKnowledgePanel
+                  activeBrain={activeBrain}
+                  loadingOverview={loadingOverview}
+                  currentStaff={currentStaff}
+                  onOpenConversation={handleOpenConversation}
+                />
               )}
 
               {activeSubTab === 'unanswered' && (
@@ -1163,6 +1254,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               activeBrain={activeBrain}
               quickReplies={quickReplies}
               onSaveQuickReplies={handleSaveQuickReplies}
+              toneConfig={toneConfig}
+              onSaveToneConfig={handleSaveToneConfig}
+              commentRules={commentRules}
+              onSaveCommentRules={handleSaveCommentRules}
               focusSection={requestedRulesSection}
               onFocusSectionHandled={() => setRequestedRulesSection(null)}
               onUpdateRules={handleUpdateRules}

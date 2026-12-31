@@ -17,6 +17,7 @@ import {
   Send,
   ShieldAlert,
   ShoppingBag,
+  SlidersHorizontal,
   Smartphone,
   Trash2,
   X,
@@ -24,17 +25,26 @@ import {
 } from 'lucide-react';
 import type {
   AiBrainConfig,
+  ChatBotCommentReplyType,
+  ChatBotCommentRule,
   ChatBotOrderFlowConfig,
   ChatBotQuickReply,
   ChatBotRule,
   ChatBotRuleStat,
   ChatBotSessionMemory,
+  ChatBotToneConfig,
   Order,
   Product,
   SiteSettings,
   StaffUser,
   WhatsAppSettings,
 } from '../../../types';
+import {
+  COMMENT_REPLY_TYPE_OPTIONS,
+  getCommentReplyTypeLabel,
+  normalizeChatBotTone,
+  normalizeCommentRules,
+} from '../../../lib/chatKnowledgeHelpers';
 import {
   QUICK_REPLY_PLACEHOLDERS,
   normalizeQuickReplyShortcut,
@@ -65,7 +75,14 @@ import {
 import { WhatsAppTemplatesPanel } from '../whatsapp/WhatsAppTemplatesPanel';
 import { WhatsAppQuickSenderPanel } from '../whatsapp/WhatsAppQuickSenderPanel';
 
-type SectionKey = 'rules' | 'quickReplies' | 'orderFlow' | 'tester' | 'whatsapp';
+type SectionKey =
+  | 'rules'
+  | 'quickReplies'
+  | 'orderFlow'
+  | 'tone'
+  | 'commentRules'
+  | 'tester'
+  | 'whatsapp';
 
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 function toBn(val: number | string): string {
@@ -102,6 +119,10 @@ interface ChatBotRuleMatrixPanelProps {
   activeBrain: AiBrainConfig | null;
   quickReplies?: ChatBotQuickReply[];
   onSaveQuickReplies?: (nextList: ChatBotQuickReply[]) => Promise<boolean | void> | void;
+  toneConfig?: ChatBotToneConfig;
+  onSaveToneConfig?: (nextTone: ChatBotToneConfig) => Promise<boolean | void> | void;
+  commentRules?: ChatBotCommentRule[];
+  onSaveCommentRules?: (nextRules: ChatBotCommentRule[]) => Promise<boolean | void> | void;
   focusSection?: 'quickReplies' | null;
   onFocusSectionHandled?: () => void;
   onUpdateRules: (nextRules: ChatBotRule[]) => Promise<boolean | void> | void;
@@ -244,6 +265,10 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
   activeBrain,
   quickReplies: propQuickReplies,
   onSaveQuickReplies,
+  toneConfig: propToneConfig,
+  onSaveToneConfig,
+  commentRules: propCommentRules,
+  onSaveCommentRules,
   focusSection = null,
   onFocusSectionHandled,
   onUpdateRules,
@@ -258,6 +283,8 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     rules: false,
     quickReplies: false,
     orderFlow: false,
+    tone: false,
+    commentRules: false,
     tester: false,
     whatsapp: false,
   });
@@ -267,9 +294,48 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     rules: null,
     quickReplies: null,
     orderFlow: null,
+    tone: null,
+    commentRules: null,
     tester: null,
     whatsapp: null,
   });
+
+  // Polite AI Tone state (defaults: আপনি / ভদ্র ও নম্র / ছোট ও পরিষ্কার)
+  const [toneDraft, setToneDraft] = useState<ChatBotToneConfig>(() =>
+    normalizeChatBotTone(propToneConfig || siteSettings?.aiBotTone)
+  );
+  const [savingTone, setSavingTone] = useState(false);
+  const [savedToneFeedback, setSavedToneFeedback] = useState(false);
+
+  useEffect(() => {
+    setToneDraft(normalizeChatBotTone(propToneConfig || siteSettings?.aiBotTone));
+  }, [propToneConfig, siteSettings?.aiBotTone]);
+
+  // Comment-reply teaching rules state
+  const [localCommentRules, setLocalCommentRules] = useState<ChatBotCommentRule[]>(() =>
+    normalizeCommentRules(propCommentRules ?? siteSettings?.aiBotCommentRules)
+  );
+  const commentRulesList = useMemo(
+    () =>
+      propCommentRules !== undefined
+        ? normalizeCommentRules(propCommentRules)
+        : localCommentRules,
+    [propCommentRules, localCommentRules]
+  );
+  const [commentRuleModalOpen, setCommentRuleModalOpen] = useState(false);
+  const [editingCommentRule, setEditingCommentRule] = useState<ChatBotCommentRule | null>(null);
+  const [commentTypeDraft, setCommentTypeDraft] = useState<ChatBotCommentReplyType>('price');
+  const [commentGuidanceDraft, setCommentGuidanceDraft] = useState('');
+  const [commentEnabledDraft, setCommentEnabledDraft] = useState(true);
+  const [commentRuleError, setCommentRuleError] = useState('');
+  const [savingCommentRule, setSavingCommentRule] = useState(false);
+  const [confirmDeleteCommentRuleId, setConfirmDeleteCommentRuleId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (propCommentRules === undefined && Array.isArray(siteSettings?.aiBotCommentRules)) {
+      setLocalCommentRules(normalizeCommentRules(siteSettings.aiBotCommentRules));
+    }
+  }, [propCommentRules, siteSettings?.aiBotCommentRules]);
 
   // Quick Replies (/slash) fallback state when rendered standalone
   const [localQuickReplies, setLocalQuickReplies] = useState<ChatBotQuickReply[]>(
@@ -448,6 +514,8 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     openSections.rules &&
     openSections.quickReplies &&
     openSections.orderFlow &&
+    openSections.tone &&
+    openSections.commentRules &&
     openSections.tester &&
     openSections.whatsapp;
   const toggleAllSections = () => {
@@ -456,9 +524,111 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
       rules: target,
       quickReplies: target,
       orderFlow: target,
+      tone: target,
+      commentRules: target,
       tester: target,
       whatsapp: target,
     });
+  };
+
+  const handleSaveTone = async () => {
+    if (savingTone) return;
+    setSavingTone(true);
+    try {
+      const normalized = normalizeChatBotTone(toneDraft);
+      setToneDraft(normalized);
+      if (onSaveToneConfig) {
+        const res = await onSaveToneConfig(normalized);
+        if (res === false) return;
+      }
+      setSavedToneFeedback(true);
+      window.setTimeout(() => setSavedToneFeedback(false), 2400);
+    } finally {
+      setSavingTone(false);
+    }
+  };
+
+  const persistCommentRulesList = async (nextList: ChatBotCommentRule[]): Promise<boolean> => {
+    setLocalCommentRules(nextList);
+    if (onSaveCommentRules) {
+      const res = await onSaveCommentRules(nextList);
+      return res !== false;
+    }
+    return true;
+  };
+
+  const openNewCommentRuleModal = () => {
+    setEditingCommentRule(null);
+    setCommentTypeDraft('price');
+    setCommentGuidanceDraft('');
+    setCommentEnabledDraft(true);
+    setCommentRuleError('');
+    setCommentRuleModalOpen(true);
+  };
+
+  const openEditCommentRuleModal = (rule: ChatBotCommentRule) => {
+    setEditingCommentRule(rule);
+    setCommentTypeDraft(rule.commentType);
+    setCommentGuidanceDraft(rule.guidance);
+    setCommentEnabledDraft(rule.enabled !== false);
+    setCommentRuleError('');
+    setCommentRuleModalOpen(true);
+  };
+
+  const handleSaveCommentRuleModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const guidance = commentGuidanceDraft.trim();
+    if (!guidance) {
+      setCommentRuleError('কিভাবে উত্তর দিবে তা লিখুন');
+      return;
+    }
+    setSavingCommentRule(true);
+    setCommentRuleError('');
+    try {
+      const nowIso = new Date().toISOString();
+      const nextList: ChatBotCommentRule[] = editingCommentRule
+        ? commentRulesList.map((r) =>
+            r.id === editingCommentRule.id
+              ? {
+                  ...r,
+                  commentType: commentTypeDraft,
+                  guidance,
+                  enabled: commentEnabledDraft,
+                  updatedAt: nowIso,
+                }
+              : r
+          )
+        : [
+            ...commentRulesList,
+            {
+              id: `cmr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              commentType: commentTypeDraft,
+              guidance,
+              enabled: commentEnabledDraft,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          ];
+      const ok = await persistCommentRulesList(nextList);
+      if (ok) {
+        setCommentRuleModalOpen(false);
+      }
+    } finally {
+      setSavingCommentRule(false);
+    }
+  };
+
+  const handleToggleCommentRuleEnabled = async (id: string) => {
+    const nextList = commentRulesList.map((r) =>
+      r.id === id ? { ...r, enabled: r.enabled === false ? true : false, updatedAt: new Date().toISOString() } : r
+    );
+    await persistCommentRulesList(nextList);
+  };
+
+  const handleDeleteCommentRule = async (id: string) => {
+    const nextList = commentRulesList.filter((r) => r.id !== id);
+    await persistCommentRulesList(nextList);
+    setConfirmDeleteCommentRuleId(null);
   };
 
   const persistQuickRepliesList = async (nextList: ChatBotQuickReply[]): Promise<boolean> => {
@@ -1409,6 +1579,42 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
 
           <button
             type="button"
+            onClick={() => navigateDesktopSection('tone')}
+            className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              activeDesktopSection === 'tone'
+                ? 'bg-[#CCFBF1]/60 dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <SlidersHorizontal className="w-4 h-4 shrink-0" />
+              <span className="truncate">কথা বলার ধরন</span>
+            </span>
+            <span className="text-[12px] opacity-80 shrink-0">
+              {toneDraft.addressing === 'tumi' ? 'তুমি' : 'আপনি'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateDesktopSection('commentRules')}
+            className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              activeDesktopSection === 'commentRules'
+                ? 'bg-[#CCFBF1]/60 dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              <span className="truncate">কমেন্টের রিপ্লাই শেখান</span>
+            </span>
+            <span className="text-[12px] opacity-80 tabular-nums shrink-0">
+              {toBn(commentRulesList.length)}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigateDesktopSection('tester')}
             className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
               activeDesktopSection === 'tester'
@@ -2112,6 +2318,345 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
             )}
           </section>
 
+          {/* SECTION 2.5 (Collapsed by default): কথা বলার ধরন */}
+          <section
+            ref={(el) => {
+              sectionElementsRef.current.tone = el;
+            }}
+            data-testid="rules-tone-section"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.05)] overflow-hidden"
+          >
+            <button
+              type="button"
+              aria-expanded={openSections.tone}
+              onClick={() => toggleSection('tone')}
+              className="w-full px-4 sm:px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <SlidersHorizontal className="w-[18px] h-[18px]" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[15px] font-bold text-[#0F172A] dark:text-white leading-snug">
+                    কথা বলার ধরন
+                  </span>
+                  <span className="block text-[12px] text-slate-500 dark:text-slate-400 truncate">
+                    {toneDraft.addressing === 'tumi' ? 'তুমি' : 'আপনি'} ·{' '}
+                    {toneDraft.style === 'friendly' ? 'বন্ধুসুলভ' : 'ভদ্র ও নম্র'} ·{' '}
+                    {toneDraft.length === 'detailed' ? 'বিস্তারিত' : 'ছোট ও পরিষ্কার'}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${
+                  openSections.tone ? 'rotate-180 text-[#0F766E]' : ''
+                }`}
+              />
+            </button>
+
+            {openSections.tone && (
+              <div className="px-4 sm:px-5 pb-5 pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* সম্বোধন */}
+                  <div className="space-y-1.5">
+                    <span className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
+                      সম্বোধন
+                    </span>
+                    <div
+                      role="radiogroup"
+                      aria-label="সম্বোধন"
+                      className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5EAF1] dark:border-slate-800"
+                    >
+                      {[
+                        { value: 'apni' as const, label: 'আপনি' },
+                        { value: 'tumi' as const, label: 'তুমি' },
+                      ].map((opt) => {
+                        const active = toneDraft.addressing === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              setToneDraft((prev) => ({ ...prev, addressing: opt.value }))
+                            }
+                            className={`h-9 px-2.5 rounded-lg text-[12.5px] font-semibold cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-[#0F766E] text-white'
+                                : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* ধরন */}
+                  <div className="space-y-1.5">
+                    <span className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
+                      ধরন
+                    </span>
+                    <div
+                      role="radiogroup"
+                      aria-label="ধরন"
+                      className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5EAF1] dark:border-slate-800"
+                    >
+                      {[
+                        { value: 'polite_humble' as const, label: 'ভদ্র ও নম্র' },
+                        { value: 'friendly' as const, label: 'বন্ধুসুলভ' },
+                      ].map((opt) => {
+                        const active = toneDraft.style === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              setToneDraft((prev) => ({ ...prev, style: opt.value }))
+                            }
+                            className={`h-9 px-2.5 rounded-lg text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-[#0F766E] text-white'
+                                : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* উত্তর */}
+                  <div className="space-y-1.5">
+                    <span className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
+                      উত্তর
+                    </span>
+                    <div
+                      role="radiogroup"
+                      aria-label="উত্তর"
+                      className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5EAF1] dark:border-slate-800"
+                    >
+                      {[
+                        { value: 'short_clean' as const, label: 'ছোট ও পরিষ্কার' },
+                        { value: 'detailed' as const, label: 'বিস্তারিত' },
+                      ].map((opt) => {
+                        const active = toneDraft.length === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              setToneDraft((prev) => ({ ...prev, length: opt.value }))
+                            }
+                            className={`h-9 px-2 rounded-lg text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-[#0F766E] text-white'
+                                : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                  {savedToneFeedback && (
+                    <span className="text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>সংরক্ষিত হয়েছে</span>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={savingTone}
+                    onClick={() => void handleSaveTone()}
+                    className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {savingTone ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>সংরক্ষণ করুন</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* SECTION 2.6 (Collapsed by default): কমেন্টের রিপ্লাই শেখান */}
+          <section
+            ref={(el) => {
+              sectionElementsRef.current.commentRules = el;
+            }}
+            data-testid="rules-comment-reply-section"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.05)] overflow-hidden"
+          >
+            <button
+              type="button"
+              aria-expanded={openSections.commentRules}
+              onClick={() => toggleSection('commentRules')}
+              className="w-full px-4 sm:px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-[18px] h-[18px]" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[15px] font-bold text-[#0F172A] dark:text-white leading-snug">
+                    কমেন্টের রিপ্লাই শেখান
+                  </span>
+                  <span className="block text-[12px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                    {commentRulesList.length === 0
+                      ? 'কোনো কমেন্ট রুল নেই'
+                      : `${toBn(commentRulesList.filter((r) => r.enabled !== false).length)}টি চালু · মোট ${toBn(commentRulesList.length)}টি`}
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${
+                  openSections.commentRules ? 'rotate-180 text-[#0F766E]' : ''
+                }`}
+              />
+            </button>
+
+            {openSections.commentRules && (
+              <div className="px-4 sm:px-5 pb-5 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3.5">
+                {commentRulesList.length === 0 ? (
+                  <div className="py-8 px-4 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="text-[13px] font-semibold text-slate-600 dark:text-slate-300">
+                      এখনো কোনো কমেন্ট রুল শেখানো হয়নি
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="comment-rule-add-btn"
+                      onClick={openNewCommentRuleModal}
+                      className="h-9 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>নতুন কমেন্ট রুল</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        data-testid="comment-rule-add-btn"
+                        onClick={openNewCommentRuleModal}
+                        className="h-9 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>নতুন কমেন্ট রুল</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {commentRulesList.map((rule) => {
+                        const isEnabled = rule.enabled !== false;
+                        return (
+                          <div
+                            key={rule.id}
+                            data-testid={`comment-rule-row-${rule.id}`}
+                            className={`rounded-xl border border-[#E5EAF1] dark:border-slate-800 bg-[#F8FAFC]/65 dark:bg-slate-950/60 p-3.5 space-y-2 ${
+                              !isEnabled ? 'opacity-65' : ''
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E6F4F1] dark:bg-teal-950/60 text-[#0F766E] dark:text-teal-300 text-[12px] font-semibold">
+                                  {getCommentReplyTypeLabel(rule.commentType)}
+                                </span>
+                                <p className="text-[13px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed break-words">
+                                  {rule.guidance}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={isEnabled}
+                                  aria-label={`${getCommentReplyTypeLabel(rule.commentType)} চালু বা বন্ধ`}
+                                  onClick={() => void handleToggleCommentRuleEnabled(rule.id)}
+                                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer mr-1 ${
+                                    isEnabled
+                                      ? 'bg-[#0F766E] border-[#0F766E]'
+                                      : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                      isEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                                    }`}
+                                  />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => openEditCommentRuleModal(rule)}
+                                  aria-label="সম্পাদনা"
+                                  title="সম্পাদনা"
+                                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 hover:text-[#0F766E] flex items-center justify-center cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteCommentRuleId(rule.id)}
+                                  aria-label="মুছে ফেলুন"
+                                  title="মুছে ফেলুন"
+                                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {confirmDeleteCommentRuleId === rule.id && (
+                              <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                                <span className="text-[12px] font-semibold text-rose-600">
+                                  মুছে ফেলবেন?
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteCommentRuleId(null)}
+                                    className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-semibold text-slate-600 cursor-pointer"
+                                  >
+                                    বাতিল
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteCommentRule(rule.id)}
+                                    className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11.5px] font-semibold cursor-pointer"
+                                  >
+                                    হ্যাঁ, মুছুন
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
           {/* SECTION 4 (Collapsed by default): WHATSAPP TEMPLATES & 1-CLICK ORDER SENDER */}
           <section
             ref={(el) => {
@@ -2451,6 +2996,116 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
                   className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {savingQrModal && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>সংরক্ষণ করুন</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Comment Reply Rule Modal */}
+      {commentRuleModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#0F766E]" />
+                <h3 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                  {editingCommentRule ? 'কমেন্ট রুল সম্পাদনা' : 'নতুন কমেন্ট রুল'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCommentRuleModalOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveCommentRuleModal(e)} className="p-5 space-y-3.5">
+              {commentRuleError && (
+                <div
+                  role="alert"
+                  className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[12.5px] font-semibold text-rose-700 dark:text-rose-300"
+                >
+                  {commentRuleError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  কমেন্টের ধরন
+                </label>
+                <select
+                  value={commentTypeDraft}
+                  onChange={(e) => setCommentTypeDraft(e.target.value as ChatBotCommentReplyType)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13.5px] text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                >
+                  {COMMENT_REPLY_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  কিভাবে উত্তর দিবে *
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={commentGuidanceDraft}
+                  onChange={(e) => {
+                    setCommentGuidanceDraft(e.target.value);
+                    if (commentRuleError) setCommentRuleError('');
+                  }}
+                  placeholder="ভদ্রভাবে দাম বলে ইনবক্সে আসতে বলবে"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[13.5px] text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer select-none">
+                <span className="text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
+                  চালু রাখুন
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={commentEnabledDraft}
+                  onClick={() => setCommentEnabledDraft((prev) => !prev)}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    commentEnabledDraft
+                      ? 'bg-[#0F766E] border-[#0F766E]'
+                      : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                      commentEnabledDraft ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </label>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCommentRuleModalOpen(false)}
+                  className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCommentRule}
+                  className="h-9 px-4 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {savingCommentRule && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>সংরক্ষণ করুন</span>
                 </button>
               </div>

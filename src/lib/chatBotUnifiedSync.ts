@@ -39,6 +39,12 @@ import {
   applyPersistentReadStateList,
   markConversationSeenPersistently,
 } from './chatReadState.ts';
+import {
+  normalizeConversationProfilePicture,
+  pickBestProfilePictureUrl,
+  resolveConversationProfilePicture,
+  resolveProfilePictureFromRecord,
+} from './chatProfilePicture.ts';
 
 export function isGenericStaffFallback(v?: string | null): boolean {
   const s = String(v || '').trim().toLowerCase();
@@ -166,14 +172,21 @@ export function mergeDuplicateCustomerThreads(
         const lbl = normalizeSourceShort(m.sender === 'staff' ? 'human' : m.sourceBot || m.sourceBotLabel || only.sourceBot || only.botId);
         if (lbl) srcSet.add(lbl);
       }
-      out.push({
+      const singlePic = resolveConversationProfilePicture({
         ...only,
-        customerPhone: canonicalPhone || only.customerPhone,
-        customerKey: key,
-        mergedIds: only.mergedIds?.length ? Array.from(new Set([only.id, ...only.mergedIds])) : [only.id],
-        mergedSources: Array.from(srcSet),
         messages,
       });
+      out.push(
+        normalizeConversationProfilePicture({
+          ...only,
+          ...(singlePic ? { profilePictureUrl: singlePic } : {}),
+          customerPhone: canonicalPhone || only.customerPhone,
+          customerKey: key,
+          mergedIds: only.mergedIds?.length ? Array.from(new Set([only.id, ...only.mergedIds])) : [only.id],
+          mergedSources: Array.from(srcSet),
+          messages,
+        })
+      );
       continue;
     }
 
@@ -330,65 +343,75 @@ export function mergeDuplicateCustomerThreads(
           ? 'inquiry'
           : newest.outcome || primary.outcome || 'inquiry';
 
+    const bestProfilePicture = pickBestProfilePictureUrl(
+      newest,
+      primary,
+      ...[...sorted].reverse(),
+      { messages: mergedMessages }
+    );
+
     out.push(
-      applyPersistentReadState({
-        ...primary,
-        id: primary.id,
-        customerPhone: key.startsWith('phone:') ? canonicalPhone : primary.customerPhone,
-        customerName: bestName || newest.customerName || primary.customerName || 'অজ্ঞাত ভিজিটর',
-        customerAddress: bestAddress || primary.customerAddress,
-        visitorIp,
-        botId: newest.botId || primary.botId,
-        botName: newest.botName || primary.botName,
-        sourceBot:
-          lastNonCustomerMsg && lastNonCustomerMsg.sender === 'bot'
-            ? lastNonCustomerMsg.sourceBot || newest.sourceBot || primary.sourceBot
-            : newest.sourceBot || primary.sourceBot,
-        sourceBotLabel:
-          lastNonCustomerMsg && lastNonCustomerMsg.sender === 'bot'
-            ? lastNonCustomerMsg.sourceBotLabel || newest.sourceBotLabel || primary.sourceBotLabel
-            : newest.sourceBotLabel || primary.sourceBotLabel,
-        outcome: resolvedOutcome,
-        orderId: orderId || primary.orderId,
-        humanTakeover: latestTakeover,
-        takenOverBy: latestTakeover
-          ? pickPreferredStaffName(
-              ...sorted.map((item) => item.takenOverBy).reverse(),
-              ...mergedMessages
-                .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
-                .map((m) => m.staffName)
-                .reverse()
-            )
-          : undefined,
-        takenOverAt: latestTakeover ? newest.takenOverAt || primary.takenOverAt : undefined,
-        humanRequested,
-        humanRequestedAt: humanRequested ? latestHumanReqAt : undefined,
-        unreadCount: totalUnread,
-        customerBlocked: anyBlocked,
-        isBlockedIp: anyBlocked,
-        channel: newest.channel || primary.channel,
-        channelLabel: newest.channelLabel || primary.channelLabel,
-        messengerPsid: newest.messengerPsid || primary.messengerPsid,
-        pageId: newest.pageId || primary.pageId,
-        profileName: newest.profileName || primary.profileName,
-        username: newest.username || primary.username,
-        commentId: newest.commentId || primary.commentId,
-        postId: newest.postId || primary.postId,
-        postTitle: newest.postTitle || primary.postTitle,
-        videoTitle: newest.videoTitle || primary.videoTitle,
-        isComment: Boolean(newest.isComment || primary.isComment),
-        isTest: anyTest,
-        sessionMemory: {
-          ...mergedSessionMemory,
-          ...(key.startsWith('phone:') ? { collectedPhone: canonicalPhone } : {}),
-        },
-        messages: mergedMessages,
-        createdAt: earliestCreatedAt,
-        updatedAt: latestUpdatedAt,
-        customerKey: key,
-        mergedIds: Array.from(mergedIdsSet),
-        mergedSources: Array.from(srcSet),
-      })
+      applyPersistentReadState(
+        normalizeConversationProfilePicture({
+          ...primary,
+          id: primary.id,
+          ...(bestProfilePicture ? { profilePictureUrl: bestProfilePicture } : {}),
+          customerPhone: key.startsWith('phone:') ? canonicalPhone : primary.customerPhone,
+          customerName: bestName || newest.customerName || primary.customerName || 'অজ্ঞাত ভিজিটর',
+          customerAddress: bestAddress || primary.customerAddress,
+          visitorIp,
+          botId: newest.botId || primary.botId,
+          botName: newest.botName || primary.botName,
+          sourceBot:
+            lastNonCustomerMsg && lastNonCustomerMsg.sender === 'bot'
+              ? lastNonCustomerMsg.sourceBot || newest.sourceBot || primary.sourceBot
+              : newest.sourceBot || primary.sourceBot,
+          sourceBotLabel:
+            lastNonCustomerMsg && lastNonCustomerMsg.sender === 'bot'
+              ? lastNonCustomerMsg.sourceBotLabel || newest.sourceBotLabel || primary.sourceBotLabel
+              : newest.sourceBotLabel || primary.sourceBotLabel,
+          outcome: resolvedOutcome,
+          orderId: orderId || primary.orderId,
+          humanTakeover: latestTakeover,
+          takenOverBy: latestTakeover
+            ? pickPreferredStaffName(
+                ...sorted.map((item) => item.takenOverBy).reverse(),
+                ...mergedMessages
+                  .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+                  .map((m) => m.staffName)
+                  .reverse()
+              )
+            : undefined,
+          takenOverAt: latestTakeover ? newest.takenOverAt || primary.takenOverAt : undefined,
+          humanRequested,
+          humanRequestedAt: humanRequested ? latestHumanReqAt : undefined,
+          unreadCount: totalUnread,
+          customerBlocked: anyBlocked,
+          isBlockedIp: anyBlocked,
+          channel: newest.channel || primary.channel,
+          channelLabel: newest.channelLabel || primary.channelLabel,
+          messengerPsid: newest.messengerPsid || primary.messengerPsid,
+          pageId: newest.pageId || primary.pageId,
+          profileName: newest.profileName || primary.profileName,
+          username: newest.username || primary.username,
+          commentId: newest.commentId || primary.commentId,
+          postId: newest.postId || primary.postId,
+          postTitle: newest.postTitle || primary.postTitle,
+          videoTitle: newest.videoTitle || primary.videoTitle,
+          isComment: Boolean(newest.isComment || primary.isComment),
+          isTest: anyTest,
+          sessionMemory: {
+            ...mergedSessionMemory,
+            ...(key.startsWith('phone:') ? { collectedPhone: canonicalPhone } : {}),
+          },
+          messages: mergedMessages,
+          createdAt: earliestCreatedAt,
+          updatedAt: latestUpdatedAt,
+          customerKey: key,
+          mergedIds: Array.from(mergedIdsSet),
+          mergedSources: Array.from(srcSet),
+        })
+      )
     );
   }
 
@@ -786,10 +809,14 @@ export function recordStorefrontChatExchange(params: {
       ? (existing?.unreadCount || 0) + 1
       : existing?.unreadCount || 0,
     customerBlocked: existing?.customerBlocked || false,
+    ...(existing?.profilePictureUrl ? { profilePictureUrl: existing.profilePictureUrl } : {}),
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso,
   };
-  const nextConv = applyPersistentReadState(rawNextConv, existing);
+  const nextConv = applyPersistentReadState(
+    normalizeConversationProfilePicture(rawNextConv, existing),
+    existing
+  );
 
   const rawNextList =
     idx >= 0
@@ -1249,37 +1276,47 @@ export function reconcileUnifiedConversationFromServer(
       ...(c.messages || []),
       ...(serverConv.messages || []),
     ]);
+    const resolvedPic = resolveConversationProfilePicture(
+      { ...serverConv, messages: mergedMessages },
+      c
+    );
     return applyPersistentReadState(
-      {
-        ...c,
-        ...serverConv,
-        id: c.id === serverConv.id ? serverConv.id : c.id,
-        humanTakeover: preferLocalHumanState ? Boolean(c.humanTakeover) : Boolean(serverConv.humanTakeover),
-        humanRequested: preferLocalHumanState ? Boolean(c.humanRequested) : Boolean(serverConv.humanRequested),
-        aiEnabled: preferLocalHumanState ? c.aiEnabled : serverConv.aiEnabled,
-        takenOverBy:
-          (preferLocalHumanState ? c.humanTakeover : serverConv.humanTakeover)
-            ? pickPreferredStaffName(
-                c.takenOverBy,
-                serverConv.takenOverBy,
-                ...mergedMessages
-                  .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
-                  .map((m) => m.staffName)
-                  .reverse()
-              )
-            : undefined,
-        takenOverAt: preferLocalHumanState ? c.takenOverAt : serverConv.takenOverAt,
-        messages: mergedMessages.slice(-80),
-        updatedAt:
-          serverMs >= localMs && serverConv.updatedAt
-            ? serverConv.updatedAt
-            : c.updatedAt || serverConv.updatedAt,
-      },
+      normalizeConversationProfilePicture(
+        {
+          ...c,
+          ...serverConv,
+          id: c.id === serverConv.id ? serverConv.id : c.id,
+          ...(resolvedPic ? { profilePictureUrl: resolvedPic } : {}),
+          humanTakeover: preferLocalHumanState ? Boolean(c.humanTakeover) : Boolean(serverConv.humanTakeover),
+          humanRequested: preferLocalHumanState ? Boolean(c.humanRequested) : Boolean(serverConv.humanRequested),
+          aiEnabled: preferLocalHumanState ? c.aiEnabled : serverConv.aiEnabled,
+          takenOverBy:
+            (preferLocalHumanState ? c.humanTakeover : serverConv.humanTakeover)
+              ? pickPreferredStaffName(
+                  c.takenOverBy,
+                  serverConv.takenOverBy,
+                  ...mergedMessages
+                    .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+                    .map((m) => m.staffName)
+                    .reverse()
+                )
+              : undefined,
+          takenOverAt: preferLocalHumanState ? c.takenOverAt : serverConv.takenOverAt,
+          messages: mergedMessages.slice(-80),
+          updatedAt:
+            serverMs >= localMs && serverConv.updatedAt
+              ? serverConv.updatedAt
+              : c.updatedAt || serverConv.updatedAt,
+        },
+        c
+      ),
       c
     );
   });
   const merged = applyPersistentReadStateList(
-    mergeDuplicateCustomerThreads(found ? nextList : [serverConv, ...nextList])
+    mergeDuplicateCustomerThreads(
+      found ? nextList : [normalizeConversationProfilePicture(serverConv), ...nextList]
+    )
   );
   saveUnifiedBotConversations(merged);
   return (
@@ -1394,9 +1431,12 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           const mServer = isCanonicalServerMessage(m as ChatBotMessage & { eventId?: string });
           const nextServer = isCanonicalServerMessage(nextMsg as ChatBotMessage & { eventId?: string });
           if (prevCust && isOptimisticClientMessageId(prevCust.id) && mServer) {
+            const custPic =
+              resolveProfilePictureFromRecord(m) || resolveProfilePictureFromRecord(prevCust);
             out[existingPair.custIdx] = {
               ...prevCust,
               ...m,
+              ...(custPic ? { profilePictureUrl: custPic } : {}),
               text: mNorm.length >= norm(prevCust.text).length ? m.text : prevCust.text,
               timestamp: m.timestamp || prevCust.timestamp,
             };
@@ -1512,9 +1552,12 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           : Math.max(eMs, mMs) > 0 && Math.abs(mMs - eMs) <= 12_000_000
             ? existing.timestamp
             : m.timestamp || existing.timestamp;
+      const mergedMsgPic =
+        resolveProfilePictureFromRecord(m) || resolveProfilePictureFromRecord(existing);
       out[dupIdx] = {
         ...existing,
         ...(preferServerMeta ? m : {}),
+        ...(mergedMsgPic ? { profilePictureUrl: mergedMsgPic } : {}),
         id: preferServerMeta ? m.id : existing.id,
         externalMessageId: m.externalMessageId || existing.externalMessageId,
         text: keepMText ? m.text : existing.text,
@@ -1750,8 +1793,10 @@ function mergeMessagesPreservingFullText(
       fallback?.sender === 'staff' ||
       fallback?.senderType === 'staff';
     if (!isStaff) {
+      const msgPic = resolveProfilePictureFromRecord(msg) || resolveProfilePictureFromRecord(fallback);
       return {
         ...msg,
+        ...(msgPic ? { profilePictureUrl: msgPic } : {}),
         staffName: pickPreferredStaffName(msg.staffName, fallback?.staffName),
         staffId: msg.staffId || fallback?.staffId,
         aiEngine: msg.aiEngine || fallback?.aiEngine,
@@ -1885,15 +1930,22 @@ export function mergeConversationsWithUnified(
         .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
         .map((m) => m.staffName)
         .reverse();
+      const seededPic = resolveConversationProfilePicture({
+        ...item,
+        messages: seededMessages,
+      });
       map.set(
         item.id,
-        applyPersistentReadState({
-          ...item,
-          takenOverBy: item.humanTakeover
-            ? pickPreferredStaffName(item.takenOverBy, ...seededStaffNames)
-            : item.takenOverBy,
-          messages: seededMessages,
-        })
+        applyPersistentReadState(
+          normalizeConversationProfilePicture({
+            ...item,
+            ...(seededPic ? { profilePictureUrl: seededPic } : {}),
+            takenOverBy: item.humanTakeover
+              ? pickPreferredStaffName(item.takenOverBy, ...seededStaffNames)
+              : item.takenOverBy,
+            messages: seededMessages,
+          })
+        )
       );
       continue;
     }
@@ -1930,34 +1982,42 @@ export function mergeConversationsWithUnified(
       .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
       .map((m) => m.staffName)
       .reverse();
+    const resolvedPic = resolveConversationProfilePicture(
+      { ...item, messages: fallbackCombined },
+      prev
+    );
     map.set(
       item.id,
       applyPersistentReadState(
-        {
-          ...prev,
-          ...item,
-          messages: fallbackCombined,
-          sourceBot: item.sourceBot || prev.sourceBot,
-          sourceBotLabel: item.sourceBotLabel || prev.sourceBotLabel,
-          humanTakeover: effectiveHumanTakeover,
-          humanRequested: preferLocalHumanState
-            ? Boolean(prev.humanRequested)
-            : (item.humanRequested ?? prev.humanRequested ?? false),
-          aiEnabled: preferLocalHumanState ? prev.aiEnabled : item.aiEnabled,
-          takenOverBy: effectiveHumanTakeover
-            ? pickPreferredStaffName(
-                preferLocalHumanState ? prev.takenOverBy : item.takenOverBy,
-                prev.takenOverBy,
-                item.takenOverBy,
-                ...staffMsgNames
-              )
-            : undefined,
-          takenOverAt: preferLocalHumanState ? prev.takenOverAt : item.takenOverAt,
-          unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
-          customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,
-          updatedAt:
-            itemUpdMs >= prevUpdMs && item.updatedAt ? item.updatedAt : prev.updatedAt || item.updatedAt,
-        },
+        normalizeConversationProfilePicture(
+          {
+            ...prev,
+            ...item,
+            ...(resolvedPic ? { profilePictureUrl: resolvedPic } : {}),
+            messages: fallbackCombined,
+            sourceBot: item.sourceBot || prev.sourceBot,
+            sourceBotLabel: item.sourceBotLabel || prev.sourceBotLabel,
+            humanTakeover: effectiveHumanTakeover,
+            humanRequested: preferLocalHumanState
+              ? Boolean(prev.humanRequested)
+              : (item.humanRequested ?? prev.humanRequested ?? false),
+            aiEnabled: preferLocalHumanState ? prev.aiEnabled : item.aiEnabled,
+            takenOverBy: effectiveHumanTakeover
+              ? pickPreferredStaffName(
+                  preferLocalHumanState ? prev.takenOverBy : item.takenOverBy,
+                  prev.takenOverBy,
+                  item.takenOverBy,
+                  ...staffMsgNames
+                )
+              : undefined,
+            takenOverAt: preferLocalHumanState ? prev.takenOverAt : item.takenOverAt,
+            unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
+            customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,
+            updatedAt:
+              itemUpdMs >= prevUpdMs && item.updatedAt ? item.updatedAt : prev.updatedAt || item.updatedAt,
+          },
+          prev
+        ),
         prev
       )
     );

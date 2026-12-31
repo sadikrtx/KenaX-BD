@@ -16,16 +16,12 @@ import {
   ShieldBan,
   Trash2,
   ArrowLeft,
-  User,
   X,
   AlertTriangle,
   Loader2,
   Image as ImageIcon,
   ShoppingBag,
   MessageCircle,
-  Globe,
-  LayoutGrid,
-  MessageSquareText,
   Volume2,
   VolumeX,
   Clock,
@@ -36,12 +32,6 @@ import {
   ArrowDown,
   Zap,
 } from 'lucide-react';
-import {
-  SiInstagram,
-  SiMessenger,
-  SiTiktok,
-  SiWhatsapp,
-} from 'react-icons/si';
 import type {
   AiBrainConfig,
   ChatBotConversation,
@@ -108,6 +98,9 @@ import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { ChatProductCardRow } from '../../chat/ChatProductCardRow';
+import { CustomerAvatar } from '../../chat/CustomerAvatar';
+import { ChannelBadgeIcon } from '../../chat/ChannelBadgeIcon';
+import { resolveConversationProfilePicture } from '../../../lib/chatProfilePicture';
 import {
   enrichProductCardSnapshots,
   normalizeMessageProductCards,
@@ -208,57 +201,6 @@ interface ChatBotConversationsPanelProps {
 
 type InboxFilterKey = 'all' | 'unread' | 'human' | 'ai_active';
 
-function ChannelIcon({
-  channel,
-  className = 'w-3.5 h-3.5',
-  monochrome = false,
-}: {
-  channel: InboxChannelKey;
-  className?: string;
-  monochrome?: boolean;
-}) {
-  const color = (hex: string) => (monochrome ? 'currentColor' : hex);
-  switch (channel) {
-    case 'messenger':
-      return <SiMessenger className={className} color={color('#0084FF')} aria-hidden="true" />;
-    case 'whatsapp':
-      return <SiWhatsapp className={className} color={color('#25D366')} aria-hidden="true" />;
-    case 'instagram':
-      return <SiInstagram className={className} color={color('#E4405F')} aria-hidden="true" />;
-    case 'tiktok':
-      return (
-        <SiTiktok
-          className={`${className} ${monochrome ? 'text-current' : 'text-slate-900 dark:text-white'}`}
-          aria-hidden="true"
-        />
-      );
-    case 'comments':
-      return (
-        <MessageSquareText
-          className={`${className} ${monochrome ? 'text-current' : 'text-amber-600'}`}
-          aria-hidden="true"
-        />
-      );
-    case 'website':
-      return (
-        <Globe
-          className={`${className} ${monochrome ? 'text-current' : 'text-[#0F766E]'}`}
-          aria-hidden="true"
-        />
-      );
-    case 'other':
-      return (
-        <MessageCircle
-          className={`${className} ${monochrome ? 'text-current' : 'text-slate-500'}`}
-          aria-hidden="true"
-        />
-      );
-    case 'all':
-    default:
-      return <LayoutGrid className={`${className} text-current`} aria-hidden="true" />;
-  }
-}
-
 const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 
 function formatShortTime(iso?: string): string {
@@ -268,28 +210,6 @@ function formatShortTime(iso?: string): string {
   } catch {
     return iso;
   }
-}
-
-function getInitial(name?: string, phone?: string): string {
-  const source = (name || phone || 'V').trim();
-  if (!source) return 'V';
-  return source.charAt(0).toUpperCase();
-}
-
-function getAvatarTone(key: string): string {
-  const palettes = [
-    'bg-[#FDECEF] text-[#B23A55]',
-    'bg-sky-50 text-sky-700',
-    'bg-emerald-50 text-emerald-700',
-    'bg-amber-50 text-amber-800',
-    'bg-violet-50 text-violet-700',
-    'bg-slate-100 text-slate-700',
-  ];
-  let hash = 0;
-  for (let i = 0; i < key.length; i += 1) {
-    hash = (hash * 31 + key.charCodeAt(i)) % palettes.length;
-  }
-  return palettes[Math.abs(hash) % palettes.length];
 }
 
 function isSafeHref(url: string): boolean {
@@ -737,11 +657,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             prevEntry?.takenOverBy,
             latestStaffMsg?.staffName
           );
+          const bestPic = resolveConversationProfilePicture(
+            { ...c, messages: mergedMessages },
+            prevEntry
+          );
           fresh.set(
             c.id,
             applyPersistentReadState(
               {
                 ...c,
+                ...(bestPic ? { profilePictureUrl: bestPic } : {}),
                 ...(bestTakenOverBy ? { takenOverBy: bestTakenOverBy } : {}),
                 messages: mergedMessages,
               },
@@ -1603,12 +1528,17 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               reconciled.takenOverBy,
               cur?.takenOverBy
             );
+            const bestPic = resolveConversationProfilePicture(
+              { ...reconciled, messages: mergedMsgs },
+              cur
+            );
             const next = new Map(prev);
             next.set(
               reconciled.id,
               applyPersistentReadState({
                 ...(cur || reconciled),
                 ...reconciled,
+                ...(bestPic ? { profilePictureUrl: bestPic } : {}),
                 takenOverBy: bestTakenOverBy || currentStaffName,
                 humanTakeover: true,
                 aiEnabled: false,
@@ -1685,9 +1615,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             cur?.takenOverBy,
             serverUpdated.takenOverBy
           );
+          const bestPic = resolveConversationProfilePicture(serverUpdated, cur);
           next.set(targetId, {
             ...(cur || serverUpdated),
             ...serverUpdated,
+            ...(bestPic ? { profilePictureUrl: bestPic } : {}),
             takenOverBy: bestTakenOverBy || currentStaffName,
             humanTakeover: true,
             aiEnabled: false,
@@ -1743,9 +1675,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           setAllConvsById((prev) => {
             const next = new Map(prev);
             const cur = prev.get(targetId) || prev.get(serverUpdated.id);
+            const bestPic = resolveConversationProfilePicture(serverUpdated, cur);
             next.set(targetId, {
               ...(cur || serverUpdated),
               ...serverUpdated,
+              ...(bestPic ? { profilePictureUrl: bestPic } : {}),
               humanTakeover: false,
               humanRequested: false,
               aiEnabled: true,
@@ -2056,7 +1990,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
                     }`}
                   >
-                    <ChannelIcon
+                    <ChannelBadgeIcon
                       channel={chKey}
                       className="w-[18px] h-[18px] shrink-0"
                       monochrome={isChActive}
@@ -2147,28 +2081,17 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         : 'bg-white/70 dark:bg-slate-900/60 border border-transparent hover:bg-white dark:hover:bg-slate-900 hover:border-[#E5EAF1] dark:hover:border-slate-800'
                     }`}
                   >
-                    {/* Circular Initial Avatar with subtle channel corner icon */}
-                    <div className="relative shrink-0 mt-0.5">
-                      <div
-                        className={`w-10 h-10 rounded-full flex items-center justify-center text-[14px] font-semibold ${getAvatarTone(
-                          displayName + conv.id
-                        )}`}
-                      >
-                        {getInitial(displayName, conv.customerPhone)}
-                      </div>
-                      <span
-                        title={CHANNEL_META[convChannel].labelBn}
-                        className="absolute -bottom-0.5 -right-0.5 w-[18px] h-[18px] rounded-full bg-white dark:bg-slate-900 ring-1 ring-[#E5EAF1] dark:ring-slate-700 flex items-center justify-center"
-                      >
-                        <ChannelIcon channel={convChannel} className="w-3.5 h-3.5" />
-                      </span>
-                      {isUnread && (
-                        <span
-                          aria-label="অপঠিত"
-                          className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
-                        />
-                      )}
-                    </div>
+                    {/* Shared Customer Avatar (real photo or clean initials fallback) + channel badge + unread dot */}
+                    <CustomerAvatar
+                      conversation={conv}
+                      displayName={displayName}
+                      channel={convChannel}
+                      size="md"
+                      showChannelBadge
+                      unread={isUnread}
+                      loading="lazy"
+                      className="mt-0.5"
+                    />
 
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
@@ -2262,13 +2185,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     <ArrowLeft className="w-4 h-4" />
                   </button>
 
-                  <div
-                    className={`w-10 h-10 rounded-full flex items-center justify-center text-[14px] font-semibold shrink-0 ${getAvatarTone(
-                      resolveCustomerDisplayName(activeConv) + activeConv.id
-                    )}`}
-                  >
-                    {getInitial(resolveCustomerDisplayName(activeConv), activeConv.customerPhone)}
-                  </div>
+                  <CustomerAvatar
+                    conversation={activeConv}
+                    displayName={resolveCustomerDisplayName(activeConv)}
+                    size="md"
+                    showChannelBadge={false}
+                    loading="eager"
+                  />
 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -2282,7 +2205,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             data-testid="chat-header-channel-badge"
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 shrink-0"
                           >
-                            <ChannelIcon channel={headerCh} className="w-3.5 h-3.5 shrink-0" />
+                            <ChannelBadgeIcon channel={headerCh} className="w-3.5 h-3.5 shrink-0" />
                             <span>{CHANNEL_META[headerCh].labelBn}</span>
                           </span>
                         );
@@ -2657,22 +2580,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       const msgLabel = isStaff
                         ? resolveAdminInboxStaffName(msg, activeConv, staffList, currentStaff)
                         : resolveAdminInboxAiLabel(msg, activeConv);
-                      return (
-                        <div
-                          key={msg.id}
-                          className={`flex flex-col ${isCustomer ? 'items-start' : 'items-end'}`}
-                        >
+                      const senderName = resolveCustomerDisplayName(activeConv);
+                      const bubbleContent = (
+                        <>
                           <div className="flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 mb-1 px-1">
-                            {isCustomer ? (
-                              <User className="w-3 h-3" />
-                            ) : isStaff ? (
+                            {isStaff ? (
                               <UserCheck className="w-3 h-3 text-sky-600" />
                             ) : null}
-                            <span>
-                              {isCustomer
-                                ? resolveCustomerDisplayName(activeConv)
-                                : msgLabel}
-                            </span>
+                            <span>{isCustomer ? senderName : msgLabel}</span>
                             {resolveConversationChannel(activeConv) === 'comments' &&
                               (msg.replyVisibility === 'private' || msg.isPrivateReply ? (
                                 <span className="ml-1 text-[10px] font-semibold text-sky-600 dark:text-sky-400">
@@ -2686,9 +2601,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           </div>
 
                           <div
-                            className={`max-w-[82%] sm:max-w-[62%] rounded-2xl px-4 py-2.5 bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[13.5px] leading-relaxed text-[#1E293B] dark:text-slate-100 whitespace-pre-wrap break-words ${
-                              isCustomer ? 'rounded-tl-md' : 'rounded-tr-md'
-                            }`}
+                            className={`${
+                              isCustomer
+                                ? 'max-w-full sm:max-w-[70%] rounded-tl-md'
+                                : 'max-w-[82%] sm:max-w-[62%] rounded-tr-md'
+                            } rounded-2xl px-4 py-2.5 bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[13.5px] leading-relaxed text-[#1E293B] dark:text-slate-100 whitespace-pre-wrap break-words`}
                           >
                             {msg.imageUrl && (
                               <a
@@ -2760,6 +2677,31 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                               <CheckCheck className="w-3.5 h-3.5 text-sky-500" />
                             )}
                           </div>
+                        </>
+                      );
+
+                      if (isCustomer) {
+                        return (
+                          <div key={msg.id} className="flex items-start gap-2.5 max-w-full">
+                            <CustomerAvatar
+                              conversation={activeConv}
+                              message={msg}
+                              displayName={senderName}
+                              size="sm"
+                              showChannelBadge={false}
+                              loading="eager"
+                              className="mt-5"
+                            />
+                            <div className="flex flex-col items-start min-w-0 flex-1">
+                              {bubbleContent}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div key={msg.id} className="flex flex-col items-end">
+                          {bubbleContent}
                         </div>
                       );
                     })}

@@ -29,6 +29,7 @@ import {
   type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
 import { applyPersistentReadState } from './chatReadState';
+import { normalizeConversationProfilePicture } from './chatProfilePicture.ts';
 import {
   maxIsoTimestamp,
   persistMaxLastConfirmedAt,
@@ -465,7 +466,9 @@ export async function fetchChatBotConversations(params: {
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
       calibrateFromResponse(res, serverData);
-      const serverItems = Array.isArray(serverData.items) ? serverData.items : [];
+      const serverItems = Array.isArray(serverData.items)
+        ? serverData.items.map((item: ChatBotConversation) => normalizeConversationProfilePicture(item))
+        : [];
       const merged = mergeConversationsWithUnified(serverItems, params);
       if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
         cacheInboxSnapshot(merged.items);
@@ -486,10 +489,16 @@ export async function fetchSingleChatBotConversation(
     `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}`,
     { headers }
   );
-  return parseJsonResponseSafe<{ conversation: ChatBotConversation | null; deleted: boolean }>(
+  const parsed = await parseJsonResponseSafe<{ conversation: ChatBotConversation | null; deleted: boolean }>(
     res,
     'চ্যাট লোড ব্যর্থ'
   );
+  return {
+    ...parsed,
+    conversation: parsed.conversation
+      ? normalizeConversationProfilePicture(parsed.conversation)
+      : null,
+  };
 }
 
 function resolveAllServerSiblingIds(conversationId: string, mergedIds?: string[]): string[] {
@@ -737,7 +746,10 @@ export async function markConversationRead(
       const data = await res.json().catch(() => ({}));
       calibrateFromResponse(res, data);
       if (data?.conversation) {
-        return applyPersistentReadState(data.conversation, localUpdated || convHint);
+        return applyPersistentReadState(
+          normalizeConversationProfilePicture(data.conversation, localUpdated || convHint),
+          localUpdated || convHint
+        );
       }
     }
   } catch {}
@@ -1400,6 +1412,8 @@ export async function saveChatBotRulesApi(payload: {
   guardrails?: any[];
   orderFlow?: any;
   fallbackMessage?: string;
+  commentRules?: any[];
+  aiBotTone?: any;
   updatedAt?: string;
 }): Promise<{
   ok: boolean;
@@ -1486,10 +1500,79 @@ export interface ChatBotKnowledgeItem {
   tags: string[];
   enabled: boolean;
   source?: string;
+  origin?: 'taught' | 'self_learned';
+  learnSource?: 'staff_reply' | 'customer_pattern' | 'ai_observed' | string;
+  channel?: 'website' | 'messenger' | 'comment' | 'whatsapp' | 'instagram' | 'tiktok' | string;
+  conversationId?: string;
+  learnedFrom?: string;
+  learnedAt?: string;
+  verified?: boolean;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  seenCount?: number;
+  useCount?: number;
+  lastUsedAt?: string;
   syncStatus?: string;
   isTest?: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+function sanitizeFiniteCount(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : undefined;
+}
+
+function normalizeKnowledgeItemRecord(raw: any): ChatBotKnowledgeItem {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const seenCount = sanitizeFiniteCount(item.seenCount);
+  const useCount = sanitizeFiniteCount(item.useCount);
+  const originVal =
+    item.origin === 'self_learned'
+      ? 'self_learned'
+      : item.origin === 'taught'
+        ? 'taught'
+        : undefined;
+  return {
+    id: String(item.id || ''),
+    title: String(item.title || ''),
+    content: String(item.content || ''),
+    category: String(item.category || 'general'),
+    tags: Array.isArray(item.tags) ? item.tags.map((t) => String(t)).filter(Boolean) : [],
+    enabled: item.enabled !== false,
+    ...(typeof item.source === 'string' && item.source.trim() ? { source: item.source.trim() } : {}),
+    ...(originVal ? { origin: originVal } : {}),
+    ...(typeof item.learnSource === 'string' && item.learnSource.trim()
+      ? { learnSource: item.learnSource.trim() }
+      : {}),
+    ...(typeof item.channel === 'string' && item.channel.trim() ? { channel: item.channel.trim() } : {}),
+    ...(typeof item.conversationId === 'string' && item.conversationId.trim()
+      ? { conversationId: item.conversationId.trim() }
+      : {}),
+    ...(typeof item.learnedFrom === 'string' && item.learnedFrom.trim()
+      ? { learnedFrom: item.learnedFrom.trim() }
+      : {}),
+    ...(typeof item.learnedAt === 'string' && item.learnedAt.trim()
+      ? { learnedAt: item.learnedAt.trim() }
+      : {}),
+    ...(typeof item.verified === 'boolean' ? { verified: item.verified } : {}),
+    ...(typeof item.verifiedBy === 'string' && item.verifiedBy.trim()
+      ? { verifiedBy: item.verifiedBy.trim() }
+      : {}),
+    ...(typeof item.verifiedAt === 'string' && item.verifiedAt.trim()
+      ? { verifiedAt: item.verifiedAt.trim() }
+      : {}),
+    ...(seenCount !== undefined ? { seenCount } : {}),
+    ...(useCount !== undefined ? { useCount } : {}),
+    ...(typeof item.lastUsedAt === 'string' && item.lastUsedAt.trim()
+      ? { lastUsedAt: item.lastUsedAt.trim() }
+      : {}),
+    ...(typeof item.syncStatus === 'string' ? { syncStatus: item.syncStatus } : {}),
+    ...(typeof item.isTest === 'boolean' ? { isTest: item.isTest } : {}),
+    ...(typeof item.createdAt === 'string' ? { createdAt: item.createdAt } : {}),
+    ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+  };
 }
 
 export async function fetchChatBotKnowledge(params?: {
@@ -1516,17 +1599,34 @@ export async function fetchChatBotKnowledge(params?: {
     `/api/admin/chatbot/knowledge${qs.toString() ? `?${qs.toString()}` : ''}`,
     { headers }
   );
-  return parseJsonResponseSafe(res, 'জ্ঞান ভান্ডার লোড করা যায়নি');
+  const data = await parseJsonResponseSafe<{
+    ok: boolean;
+    items: ChatBotKnowledgeItem[];
+    count: number;
+    totalCount: number;
+    activeProvider?: string;
+    sourceScope?: string;
+    sourceLabel?: string;
+    isStale?: boolean;
+    lastSyncedAt?: string | null;
+    xadikActive?: boolean;
+    xadikConnected?: boolean;
+  }>(res, 'জ্ঞান ভান্ডার লোড করা যায়নি');
+  return {
+    ...data,
+    items: Array.isArray(data.items) ? data.items.map(normalizeKnowledgeItemRecord) : [],
+  };
 }
 
-export async function saveChatBotKnowledgeItem(payload: {
-  id?: string;
+export type ChatBotKnowledgeSavePayload = Omit<Partial<ChatBotKnowledgeItem>, 'tags'> & {
   title: string;
   content: string;
-  category?: string;
   tags?: string[] | string;
-  enabled?: boolean;
-}): Promise<{
+};
+
+export async function saveChatBotKnowledgeItem(
+  payload: ChatBotKnowledgeSavePayload
+): Promise<{
   ok: boolean;
   item: ChatBotKnowledgeItem;
   count: number;
@@ -1534,6 +1634,10 @@ export async function saveChatBotKnowledgeItem(payload: {
 }> {
   const headers = await buildStaffAuthHeaders();
   const isUpdate = Boolean(payload.id);
+  const cleanPayload: Record<string, any> = {};
+  Object.entries(payload).forEach(([k, v]) => {
+    if (v !== undefined) cleanPayload[k] = v;
+  });
   const res = await backendFetch(
     isUpdate
       ? `/api/admin/chatbot/knowledge/${encodeURIComponent(String(payload.id))}`
@@ -1541,10 +1645,19 @@ export async function saveChatBotKnowledgeItem(payload: {
     {
       method: isUpdate ? 'PUT' : 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(cleanPayload),
     }
   );
-  return parseJsonResponseSafe(res, 'জ্ঞান সংরক্ষণ করা যায়নি');
+  const data = await parseJsonResponseSafe<{
+    ok: boolean;
+    item: ChatBotKnowledgeItem;
+    count: number;
+    xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string; error?: string };
+  }>(res, 'জ্ঞান সংরক্ষণ করা যায়নি');
+  return {
+    ...data,
+    item: data.item ? normalizeKnowledgeItemRecord(data.item) : data.item,
+  };
 }
 
 export async function deleteChatBotKnowledgeItem(id: string): Promise<{

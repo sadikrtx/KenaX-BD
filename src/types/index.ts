@@ -2105,6 +2105,8 @@ export interface SiteSettings {
   aiBotActiveBrainId?: string;
   aiBotProfiles?: Record<string, ChatBotProfileConfig>;
   aiBotAutoHandover?: ChatBotAutoHandoverConfig;
+  aiBotTone?: ChatBotToneConfig;
+  aiBotCommentRules?: ChatBotCommentRule[];
   aiBotPromptLastSavedAt?: string;
   aiAssistantSettings?: AiAssistantSetupConfig;
   chatWidgetAppearance?: ChatWidgetAppearanceConfig;
@@ -2580,6 +2582,30 @@ export interface ChatBotRule {
   category?: 'Orders' | 'Delivery' | 'Payment' | 'Support' | 'Discount' | 'General' | string;
 }
 
+export interface ChatBotToneConfig {
+  addressing: 'apni' | 'tumi';
+  style: 'polite_humble' | 'friendly';
+  length: 'short_clean' | 'detailed';
+}
+
+export type ChatBotCommentReplyType =
+  | 'price'
+  | 'order'
+  | 'delivery'
+  | 'complaint'
+  | 'praise'
+  | 'spam'
+  | 'other';
+
+export interface ChatBotCommentRule {
+  id: string;
+  commentType: ChatBotCommentReplyType;
+  guidance: string;
+  enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type AiBrainProvider =
   | 'gemini_builtin'
   | 'gemini_api'
@@ -2722,6 +2748,14 @@ export interface ChatBotMessage {
   channel?: string;
   isPrivateReply?: boolean;
   replyVisibility?: 'public' | 'private';
+  profilePictureUrl?: string;
+  profilePicUrl?: string;
+  avatarUrl?: string;
+  customerAvatarUrl?: string;
+  senderAvatarUrl?: string;
+  profile_picture_url?: string;
+  profile_picture?: string | { url?: string };
+  pictureUrl?: string;
 }
 
 export type AiAssistantProviderKey =
@@ -2853,6 +2887,14 @@ export interface ChatBotConversation {
   isComment?: boolean;
   lastSeenMessageId?: string;
   lastSeenAt?: string;
+  profilePictureUrl?: string;
+  profilePicUrl?: string;
+  avatarUrl?: string;
+  customerAvatarUrl?: string;
+  senderAvatarUrl?: string;
+  profile_picture_url?: string;
+  profile_picture?: string | { url?: string };
+  pictureUrl?: string;
 }
 
 export interface ChatBotQuickReply {

@@ -12,6 +12,12 @@ import { dedupeConversationMessages } from './chatBotUnifiedSync';
 import { getEngineMeta } from './aiEngineRegistry';
 import { applyPersistentReadState } from './chatReadState';
 import { isPreviewEnvironment } from '../utils/envHelper';
+import {
+  normalizeConversationProfilePicture,
+  pickBestProfilePictureUrl,
+  resolveConversationProfilePicture,
+  resolveProfilePictureFromRecord,
+} from './chatProfilePicture.ts';
 
 function normalizePhoneKey(raw?: string): string {
   const canon = canonicalizeBdPhone(raw);
@@ -108,12 +114,15 @@ export function mapWhatsAppMessageToUnified(
   const resolvedStaffName = !isIncoming && !looksLikeAi ? resolveWaStaffAuthorName(msg, staffList) : undefined;
   const resolvedType = msg.mediaType || msg.messageType || anyMsg.type;
 
+  const msgAvatar = resolveProfilePictureFromRecord(msg);
+
   return {
     id: String(msg.id || `wa-msg-${Date.parse(msg.timestamp || '') || Date.now()}`),
     sender: isIncoming ? 'customer' : looksLikeAi ? 'bot' : 'staff',
     senderType: isIncoming ? 'customer' : looksLikeAi ? 'ai' : 'staff',
     text: displayText,
     timestamp: msg.timestamp || new Date().toISOString(),
+    ...(msgAvatar ? { profilePictureUrl: msgAvatar } : {}),
     ...(resolvedStaffName ? { staffName: resolvedStaffName } : {}),
     ...(msg.staffId ? { staffId: msg.staffId } : {}),
     ...(looksLikeAi
@@ -156,29 +165,37 @@ export function convertWhatsAppConversationsToUnified(
       .find((m) => m.sender === 'staff' || m.senderType === 'staff');
     const hasStaffTakeover = Boolean(lastStaffMsg && lastStaffMsg === lastMsg);
 
+    const waAvatar = resolveConversationProfilePicture({
+      ...(wa as unknown as Record<string, unknown>),
+      messages: unifiedMsgs,
+    });
+
     out.push(
-      applyPersistentReadState({
-        id: `wa-${canonPhone || wa.phoneNumber}`,
-        visitorIp: canonPhone || wa.phoneNumber || 'whatsapp',
-        customerPhone: canonPhone || wa.phoneNumber,
-        customerName: wa.customerName || wa.phoneNumber || canonPhone,
-        botId: 'whatsapp-cloud',
-        botName: 'WhatsApp',
-        outcome: 'inquiry',
-        humanTakeover: hasStaffTakeover,
-        aiEnabled: !hasStaffTakeover,
-        ...(lastStaffMsg?.staffName ? { takenOverBy: lastStaffMsg.staffName } : {}),
-        isPinned: Boolean(wa.isPinned),
-        unreadCount: Number(wa.unreadCount || 0),
-        channel: 'whatsapp',
-        channelLabel: 'WhatsApp',
-        sourceBot: 'whatsapp',
-        sourceBotLabel: 'WhatsApp',
-        messages: unifiedMsgs,
-        sessionMemory: {},
-        createdAt: firstMsg?.timestamp || new Date(0).toISOString(),
-        updatedAt: lastMsg?.timestamp || new Date().toISOString(),
-      })
+      applyPersistentReadState(
+        normalizeConversationProfilePicture({
+          id: `wa-${canonPhone || wa.phoneNumber}`,
+          visitorIp: canonPhone || wa.phoneNumber || 'whatsapp',
+          customerPhone: canonPhone || wa.phoneNumber,
+          customerName: wa.customerName || wa.phoneNumber || canonPhone,
+          ...(waAvatar ? { profilePictureUrl: waAvatar } : {}),
+          botId: 'whatsapp-cloud',
+          botName: 'WhatsApp',
+          outcome: 'inquiry',
+          humanTakeover: hasStaffTakeover,
+          aiEnabled: !hasStaffTakeover,
+          ...(lastStaffMsg?.staffName ? { takenOverBy: lastStaffMsg.staffName } : {}),
+          isPinned: Boolean(wa.isPinned),
+          unreadCount: Number(wa.unreadCount || 0),
+          channel: 'whatsapp',
+          channelLabel: 'WhatsApp',
+          sourceBot: 'whatsapp',
+          sourceBotLabel: 'WhatsApp',
+          messages: unifiedMsgs,
+          sessionMemory: {},
+          createdAt: firstMsg?.timestamp || new Date(0).toISOString(),
+          updatedAt: lastMsg?.timestamp || new Date().toISOString(),
+        })
+      )
     );
   }
   return out;
@@ -216,25 +233,30 @@ export function mergeWhatsAppIntoUnifiedConversations(
           ? wConv.updatedAt
           : existing.updatedAt);
 
+      const mergedPic = pickBestProfilePictureUrl(existing, wConv, { messages: mergedMsgs });
       byId.set(
         existing.id,
         applyPersistentReadState(
-          {
-            ...existing,
-            customerName:
-              existing.customerName && existing.customerName !== existing.customerPhone
-                ? existing.customerName
-                : wConv.customerName || existing.customerName,
-            customerPhone: existing.customerPhone || wConv.customerPhone,
-            channel: 'whatsapp',
-            channelLabel: 'WhatsApp',
-            isPinned: Boolean(existing.isPinned || wConv.isPinned),
-            unreadCount: Math.max(Number(existing.unreadCount || 0), Number(wConv.unreadCount || 0)),
-            takenOverBy: existing.takenOverBy || wConv.takenOverBy,
-            messages: mergedMsgs,
-            mergedIds: Array.from(new Set([...(existing.mergedIds || []), existing.id, wConv.id])),
-            updatedAt: latestTs,
-          },
+          normalizeConversationProfilePicture(
+            {
+              ...existing,
+              ...(mergedPic ? { profilePictureUrl: mergedPic } : {}),
+              customerName:
+                existing.customerName && existing.customerName !== existing.customerPhone
+                  ? existing.customerName
+                  : wConv.customerName || existing.customerName,
+              customerPhone: existing.customerPhone || wConv.customerPhone,
+              channel: 'whatsapp',
+              channelLabel: 'WhatsApp',
+              isPinned: Boolean(existing.isPinned || wConv.isPinned),
+              unreadCount: Math.max(Number(existing.unreadCount || 0), Number(wConv.unreadCount || 0)),
+              takenOverBy: existing.takenOverBy || wConv.takenOverBy,
+              messages: mergedMsgs,
+              mergedIds: Array.from(new Set([...(existing.mergedIds || []), existing.id, wConv.id])),
+              updatedAt: latestTs,
+            },
+            wConv
+          ),
           wConv
         )
       );
