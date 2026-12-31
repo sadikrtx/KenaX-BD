@@ -45,6 +45,9 @@ import {
   computeChatbotOverviewAnalytics,
   deleteCustomerMemory,
   deleteKnowledgeItem,
+  getLearningCounters,
+  learnFromStaffReply,
+  recordKnowledgeUse,
   evaluateRulesOnWorker,
   extractBdPhonesFromText,
   findOwnCustomerMemoryByPhone,
@@ -2264,6 +2267,8 @@ export async function handleAiAndChatRoutes({
           lastSyncedAt: routeInfo.xadik?.lastSyncedAt || null,
           xadikActive: isXadikMode,
           xadikConnected: Boolean(routeInfo.xadik?.connected && routeInfo.xadik?.widgetId),
+          learningVersion: 'learning-v1-20270101',
+          learning: getLearningCounters(),
         },
         200,
         request,
@@ -2284,6 +2289,7 @@ export async function handleAiAndChatRoutes({
         bucket,
         {
           ...body,
+          origin: body.origin || 'taught',
           source: isXadikMode ? 'xadik' : body.source || 'kenax',
           engineKey: isXadikMode ? 'xadik_ai' : activeEngine.activeProvider,
           syncStatus: routeInfo.route ? 'pending' : 'local',
@@ -2588,6 +2594,8 @@ export async function handleAiAndChatRoutes({
             if (m.sender === 'staff' && (!m.staffName || /^[a-z0-9._-]+$/i.test(String(m.staffName)) || ['সাপোর্ট টিম','support team','staff','human'].includes(String(m.staffName).toLowerCase()))) m.staffName = msg.staffName;
           }
         }
+        const lastCustomerMsg = [...(conv.messages || [])].reverse().find((m) => m && m.sender === 'customer' && String(m.text || '').trim());
+        const lastCustomerQuestion = String(lastCustomerMsg?.text || '').replace(/^\[[^\]]{1,40}\]\s*/, '').trim();
         conv.messages = [...(conv.messages || []), msg].slice(-MAX_MESSAGES_PER_CONVERSATION);
         conv.messageCount = conv.messages.length;
         conv.lastMessageText = msg.text;
@@ -2657,7 +2665,42 @@ export async function handleAiAndChatRoutes({
           );
           conv.syncStatus = xadikSync.synced ? 'synced' : 'failed';
         }
-        return jsonResponse({ ok: true, conversation: conv, xadikSync, messengerSend }, 200, request, env);
+        let learning = { learned: false, reason: 'not_attempted' };
+        try {
+          const activeEngine = await readActiveEngine(env, bucket, fetchImpl);
+          const isXadikMode = activeEngine.activeProvider === 'xadik_ai';
+          let seenCount = 1;
+          try {
+            const uStore = await loadUnansweredStore(env, bucket, fetchImpl);
+            const qNorm = lastCustomerQuestion.toLowerCase().replace(/\s+/g, ' ');
+            const ua = (uStore.items || []).find((u) => u && u.status !== 'resolved' && String(u.question || '').toLowerCase().replace(/\s+/g, ' ') === qNorm);
+            if (ua && Number(ua.count) > 1) seenCount = Number(ua.count);
+          } catch {}
+          learning = await learnFromStaffReply(env, bucket, {
+            question: lastCustomerQuestion,
+            answer: msg.text,
+            channel: conv.channel || 'website',
+            conversationId: conv.id,
+            learnedFrom: msg.staffName,
+            seenCount,
+            source: isXadikMode ? 'xadik' : 'kenax',
+            engineKey: isXadikMode ? 'xadik_ai' : (activeEngine.activeProvider === 'off' ? 'kenax' : activeEngine.activeProvider),
+            syncStatus: isXadikMode && routeInfo.route ? 'pending' : 'local',
+          }, fetchImpl);
+          if (learning.learned && learning.item && isXadikMode && routeInfo.route) {
+            const knEvId = `kn-learn-${learning.item.id}-${Date.now().toString(36)}`;
+            const knPayload = { eventId: knEvId, items: [learning.item] };
+            const knSync = await pushXadikSyncEvent({ env, targetEnv: bucket, kind: 'knowledge', eventId: knEvId, payload: knPayload, decryptSecret, fetchImpl });
+            await recordWorkerXadikOutboxDirectResult(env, bucket, { eventId: knEvId, kind: 'knowledge', payload: knPayload, result: knSync }, fetchImpl);
+            await upsertKnowledgeItem(env, bucket, { ...learning.item, syncStatus: knSync.synced ? 'synced' : 'failed' }, fetchImpl);
+            learning = { learned: true, created: learning.created, id: learning.id, xadikSynced: Boolean(knSync.synced) };
+          } else if (learning.learned) {
+            learning = { learned: true, created: learning.created, id: learning.id };
+          }
+        } catch (learnErr) {
+          learning = { learned: false, reason: 'learning_failed' };
+        }
+        return jsonResponse({ ok: true, conversation: conv, xadikSync, messengerSend, learning }, 200, request, env);
       }
 
       if (action === 'takeover' && request.method === 'POST') {
@@ -3740,8 +3783,11 @@ export async function handleAiAndChatRoutes({
     const knowledgeMatch = isOtherCustomerProbe ? null : matchKnowledgeBaseItem(question, activeKnowledgeItems);
     const ruleHit = isOtherCustomerProbe ? { matched: false } : evaluateRulesOnWorker(question, mergedRules, productsList);
 
+    const politeInstruction =
+      'POLITE BUILD (ভদ্র নম্র): Address the customer as আপনি by default. Talk normally, politely and humbly, short and clear. Mirror the customer language (Bangla -> Bangla, English -> English, Banglish as spoken), never translate. Never be rude, never argue, never give a wrong or insulting reply even if the customer is rude. Complaint -> sorry first, then help, offer inbox/human. Spam or abuse -> one polite line only. Price question -> price from facts plus a gentle order/inbox invite. Understand each message/comment type (price, order, delivery, complaint, praise, spam) and reply accordingly.' +
+      (body.channel === 'comment' ? ' This is a public comment: keep the reply shorter, and move personal/order details to inbox.' : '');
     const groundingInstruction =
-      'STRICT GROUNDING RULES: Answer ONLY using the live catalog, configured store facts, active-engine knowledge base, and verified returning customer memory provided below. NEVER invent prices, stock counts, discounts, free-delivery thresholds, courier names, payment phone numbers, delivery times, or order statuses. Reply concisely in the customer\'s language (Bangla if Bangla). If the answer is not in the provided facts, state honestly that you are not sure and offer human agent help.';
+      politeInstruction + ' STRICT GROUNDING RULES: Answer ONLY using the live catalog, configured store facts, active-engine knowledge base, and verified returning customer memory provided below. NEVER invent prices, stock counts, discounts, free-delivery thresholds, courier names, payment phone numbers, delivery times, or order statuses. Reply concisely in the customer\'s language (Bangla if Bangla). If the answer is not in the provided facts, state honestly that you are not sure and offer human agent help.';
 
     const merged = {
       ...body,
@@ -3894,6 +3940,7 @@ export async function handleAiAndChatRoutes({
       responsePayload = { ok: true, provider, sourceBot: provider, sourceBotLabel: spec.shortLabel, model: merged.model, engineLabel: `${spec.shortLabel} (Popular Products)`, reply: popReply, message: popReply };
     } else if (knowledgeMatch) {
       answerSource = 'knowledge';
+      try { await recordKnowledgeUse(env, bucket, knowledgeMatch.item.id, fetchImpl); } catch {}
       const knReply = ownMemory?.name
         ? `জি ${ownMemory.name}, ${knowledgeMatch.item.content}`
         : knowledgeMatch.item.content;

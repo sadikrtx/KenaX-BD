@@ -1266,6 +1266,168 @@ export function matchKnowledgeBaseItem(question, items = []) {
   return bestItem ? { item: bestItem, score: bestScore } : null;
 }
 
+
+// Learning-pipeline contract fields (Prompt 109): origin/learnSource/channel/
+// conversationId/learnedFrom/learnedAt/verified/verifiedBy/verifiedAt/
+// seenCount/useCount/lastUsedAt/lastAskedAt. Absent = hide, never fake 0.
+const KNOWLEDGE_ORIGINS = new Set(['taught', 'self_learned']);
+const KNOWLEDGE_LEARN_SOURCES = new Set(['staff_reply', 'customer_pattern', 'ai_observed']);
+const KNOWLEDGE_CHANNELS = new Set(['website', 'messenger', 'comment', 'whatsapp', 'instagram', 'tiktok']);
+function cleanKnowledgeContract(entry, prev) {
+  const pick = (key) => (entry?.[key] !== undefined ? entry[key] : prev?.[key]);
+  const out = {};
+  const origin = String(pick('origin') || '').trim();
+  if (KNOWLEDGE_ORIGINS.has(origin)) out.origin = origin;
+  const learnSource = String(pick('learnSource') || '').trim();
+  if (KNOWLEDGE_LEARN_SOURCES.has(learnSource)) out.learnSource = learnSource;
+  const channel = String(pick('channel') || '').trim().toLowerCase();
+  if (KNOWLEDGE_CHANNELS.has(channel)) out.channel = channel;
+  for (const [key, cap] of [['conversationId', 120], ['learnedFrom', 60], ['verifiedBy', 60]]) {
+    const v = String(pick(key) || '').trim().slice(0, cap);
+    if (v) out[key] = v;
+  }
+  for (const key of ['learnedAt', 'verifiedAt', 'lastUsedAt', 'lastAskedAt']) {
+    const v = String(pick(key) || '').trim().slice(0, 40);
+    if (v && !Number.isNaN(Date.parse(v))) out[key] = v;
+  }
+  const verified = pick('verified');
+  if (verified !== undefined && verified !== null) out.verified = Boolean(verified);
+  else if (out.origin === 'taught') out.verified = true;
+  for (const key of ['seenCount', 'useCount']) {
+    const v = pick(key);
+    if (v !== undefined && v !== null && Number.isFinite(Number(v))) {
+      out[key] = Math.min(1000000, Math.max(0, Math.floor(Number(v))));
+    }
+  }
+  return out;
+}
+
+const learningCounters = { learned: 0, updated: 0, skipped: 0, conflicts: 0, lastReason: '', lastAt: null };
+export function getLearningCounters() { return { ...learningCounters }; }
+function noteLearning(kind, reason) {
+  if (kind === 'learned') learningCounters.learned++;
+  else if (kind === 'updated') learningCounters.updated++;
+  else if (kind === 'conflict') learningCounters.conflicts++;
+  else learningCounters.skipped++;
+  learningCounters.lastReason = String(reason || kind).slice(0, 60);
+  learningCounters.lastAt = new Date().toISOString();
+}
+
+const LEARN_GREETING_RE = /^(hi|hello|hey|assalamu alaikum|আসসালামু আলাইকুম|সালাম|ধন্যবাদ|thanks|thank you|ok|okay|ঠিক আছে|আচ্ছা|জি|হ্যাঁ|না|👍|❤️|🙏)[\s!.।]*$/i;
+const LEARN_PERSONAL_RE = /([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|(\+?880|0)1[3-9][\s-]?\d{4}[\s-]?\d{4}|\d[\d\s-]{6,}\d|\bKB-\d{4,}\b|(pin|otp|পিন|ওটিপি)\D{0,12}\d{3,}|(বাসা|হোল্ডিং|ফ্ল্যাট|house|holding|flat)\s*(নং|no\.?|#)?\s*\d)/i;
+const LEARN_RUDE_RE = /(শালা|হারামি|বেয়াদব|চোর|বাটপার|fuck|shit|bastard|scam{2,}er)/i;
+function learnRejectReason(question, answer) {
+  const q = String(question || '').trim();
+  const a = String(answer || '').trim();
+  if (!q || !a) return 'empty';
+  if (/^\[.*\]$/.test(q) || /^\[.*\]$/.test(a)) return 'placeholder';
+  if (q.length < 4) return 'question_too_short';
+  if (a.length < 10) return 'answer_too_short';
+  if (LEARN_GREETING_RE.test(q) || LEARN_GREETING_RE.test(a)) return 'greeting_only';
+  if (LEARN_PERSONAL_RE.test(q) || LEARN_PERSONAL_RE.test(a)) return 'personal_data';
+  if (LEARN_RUDE_RE.test(q) || LEARN_RUDE_RE.test(a)) return 'rude_text';
+  return '';
+}
+function normalizeLearnText(raw) {
+  return String(raw || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+// Self-learning from a human/staff reply: last customer question + staff
+// answer become a knowledge item (active first, verified=false; admin later
+// verifies/edits/switches off). Never learns personal data, never re-enables
+// an item admin switched off, never overwrites taught/verified content.
+export async function learnFromStaffReply(env, targetEnv, input = {}, fetchImpl = fetch) {
+  const bucket = resolveEnvBucket(targetEnv);
+  const question = String(input.question || '').trim().slice(0, 600);
+  const answer = String(input.answer || '').trim().slice(0, 2400);
+  const reason = learnRejectReason(question, answer);
+  if (reason) { noteLearning('skipped', reason); return { learned: false, reason }; }
+  const title = question.slice(0, 140);
+  const nowIso = new Date().toISOString();
+  const channel = KNOWLEDGE_CHANNELS.has(String(input.channel || '').toLowerCase())
+    ? String(input.channel).toLowerCase() : 'website';
+  const store = await loadKnowledgeStore(env, bucket, fetchImpl);
+  const qNorm = normalizeLearnText(title);
+  const qTokens = new Set(tokenizeKnowledgeText(title));
+  let existing = null;
+  let bestRatio = 0;
+  for (const item of store.items || []) {
+    if (!item) continue;
+    const tNorm = normalizeLearnText(item.title);
+    if (tNorm && tNorm === qNorm) { existing = item; bestRatio = 1; break; }
+    const tTokens = new Set(tokenizeKnowledgeText(item.title));
+    if (qTokens.size < 2 || tTokens.size < 2) continue;
+    let overlap = 0;
+    for (const tok of qTokens) if (tTokens.has(tok)) overlap++;
+    const ratio = overlap / Math.min(qTokens.size, tTokens.size);
+    if (ratio >= 0.8 && ratio > bestRatio) { bestRatio = ratio; existing = item; }
+  }
+  const seenBase = Math.max(1, Math.floor(Number(input.seenCount) || 1));
+  if (existing) {
+    existing.seenCount = Math.max((Number(existing.seenCount) || 1) + 1, seenBase);
+    existing.lastAskedAt = nowIso;
+    if (!existing.channel) existing.channel = channel;
+    if (!existing.conversationId && input.conversationId) existing.conversationId = String(input.conversationId).slice(0, 120);
+    const sameAnswer = normalizeLearnText(existing.content) === normalizeLearnText(answer);
+    const isProtected = existing.verified === true || !existing.origin || existing.origin === 'taught';
+    if (!sameAnswer && isProtected) {
+      existing.updatedAt = nowIso;
+      await saveKnowledgeStore(env, bucket, store, fetchImpl);
+      noteLearning('conflict', 'verified_conflict');
+      return { learned: false, conflict: true, id: existing.id, reason: 'verified_conflict' };
+    }
+    if (!sameAnswer) {
+      existing.content = answer;
+      existing.learnedFrom = String(input.learnedFrom || existing.learnedFrom || '').slice(0, 60) || existing.learnedFrom;
+      existing.learnedAt = nowIso;
+      existing.channel = channel;
+    }
+    existing.updatedAt = nowIso;
+    await saveKnowledgeStore(env, bucket, store, fetchImpl);
+    noteLearning('updated', sameAnswer ? 'seen_count' : 'answer_updated');
+    return { learned: true, created: false, id: existing.id, item: existing };
+  }
+  const record = {
+    id: `kn-learn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    title,
+    content: answer,
+    category: channel === 'comment' ? 'comment' : 'general',
+    tags: [...qTokens].slice(0, 8),
+    enabled: true,
+    source: String(input.source || 'kenax').slice(0, 32),
+    engineKey: normalizeAiProvider(input.engineKey || 'kenax'),
+    syncStatus: String(input.syncStatus || 'local').slice(0, 24),
+    isTest: bucket === 'test',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    origin: 'self_learned',
+    learnSource: 'staff_reply',
+    channel,
+    conversationId: input.conversationId ? String(input.conversationId).slice(0, 120) : undefined,
+    learnedFrom: input.learnedFrom ? String(input.learnedFrom).slice(0, 60) : undefined,
+    learnedAt: nowIso,
+    verified: false,
+    seenCount: seenBase,
+  };
+  store.items.unshift(record);
+  await saveKnowledgeStore(env, bucket, store, fetchImpl);
+  noteLearning('learned', 'staff_reply');
+  return { learned: true, created: true, id: record.id, item: record };
+}
+
+// Customer-pattern signal: AI answered from this item -> use/seen counters.
+export async function recordKnowledgeUse(env, targetEnv, itemId, fetchImpl = fetch) {
+  const bucket = resolveEnvBucket(targetEnv);
+  const store = await loadKnowledgeStore(env, bucket, fetchImpl);
+  const item = (store.items || []).find((x) => String(x.id) === String(itemId));
+  if (!item) return false;
+  item.useCount = (Number(item.useCount) || 0) + 1;
+  item.seenCount = (Number(item.seenCount) || 0) + 1;
+  item.lastUsedAt = new Date().toISOString();
+  await saveKnowledgeStore(env, bucket, store, fetchImpl);
+  return true;
+}
+
 export async function upsertKnowledgeItem(env, targetEnv, entry, fetchImpl = fetch) {
   const bucket = resolveEnvBucket(targetEnv);
   const title = String(entry?.title || entry?.question || '').trim().slice(0, 140);
@@ -1278,10 +1440,11 @@ export async function upsertKnowledgeItem(env, targetEnv, entry, fetchImpl = fet
   const prev = idx === -1 ? null : store.items[idx];
   const tagsRaw = Array.isArray(entry?.tags)
     ? entry.tags
-    : String(entry?.tags || '')
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean);
+    : entry?.tags
+      ? String(entry.tags).split(',').map((t) => t.trim()).filter(Boolean)
+      : Array.isArray(prev?.tags)
+        ? prev.tags
+        : [];
   const rawSource = String(entry?.source || prev?.source || 'kenax').slice(0, 32);
   const rawEngineKey =
     entry?.engineKey ||
@@ -1300,6 +1463,7 @@ export async function upsertKnowledgeItem(env, targetEnv, entry, fetchImpl = fet
     isTest: prev ? Boolean(prev.isTest) : Boolean(entry?.isTest ?? bucket === 'test'),
     createdAt: prev?.createdAt || entry?.createdAt || nowIso,
     updatedAt: entry?.updatedAt || nowIso,
+    ...cleanKnowledgeContract(entry, prev),
   };
   if (idx === -1) {
     store.items.unshift(record);
