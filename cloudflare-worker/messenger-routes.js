@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v10-profilepic-v1-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v11-commentpic-v1-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -173,6 +173,29 @@ async function fetchMessengerProfile(cfg, psid, fetchImpl) {
   }
   return { name, profilePic, error: (name || profilePic) ? '' : error };
 }
+// Commenter profile picture. Comment `from` only carries id/name unless
+// picture{url} is requested, and a bare user-id lookup may be permission-
+// blocked, so try every documented shape and merge, like the PSID helper.
+function commenterPicFrom(from) {
+  return String(from?.picture?.data?.url || from?.picture?.url || from?.profile_pic || '').trim();
+}
+async function fetchCommenterProfile(cfg, fromId, fetchImpl) {
+  let profilePic = ''; let error = '';
+  if (!fromId) return { profilePic, error: 'no_commenter_id' };
+  for (const path of [`/${encodeURIComponent(fromId)}?fields=picture{url}`, `/${encodeURIComponent(fromId)}?fields=profile_pic`, `/${encodeURIComponent(fromId)}/picture?redirect=false`]) {
+    if (profilePic) break;
+    try {
+      const resp = await fetchImpl(`${GRAPH}${path}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.error) {
+        error = [data?.error?.code ? `code ${data.error.code}` : '', data?.error?.message || ('Graph HTTP ' + resp.status)].filter(Boolean).join(': ').slice(0, 220);
+        continue;
+      }
+      profilePic = String(data.profile_pic || data.picture?.data?.url || data.data?.url || '').trim();
+    } catch (e) { error = String(e?.message || e).slice(0, 220); }
+  }
+  return { profilePic, error: profilePic ? '' : (error || 'commenter_pic_empty') };
+}
 // Save the picture under every alias the inbox/XADIK surfaces may read, so
 // no consumer has to guess the field name. `fresh` stamps the fetch time
 // (profile_pic CDN URLs expire, so staleness must be measurable).
@@ -291,7 +314,7 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
   }
   for (const post of postMap.values()) {
     let got = null;
-    for (const fields of ['id,message,from,created_time,attachment,like_count,comment_count,permalink_url', 'id,message,from,created_time,attachment', 'id,message,from,created_time']) {
+    for (const fields of ['id,message,from{id,name,picture{url}},created_time,attachment,like_count,comment_count,permalink_url', 'id,message,from,created_time,attachment,like_count,comment_count,permalink_url', 'id,message,from,created_time,attachment', 'id,message,from,created_time']) {
       try {
         const { r, d, error } = await graphGet(`/${encodeURIComponent(post.id)}/comments?fields=${fields}&limit=20&order=reverse_chronological`);
         if (r.ok && Array.isArray(d?.data)) { got = d.data; break; }
@@ -422,15 +445,34 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
   // Refresh like/reply/post counts on already-ingested comment cards.
   // Counts only: seen/unread, ordering timestamps and messages untouched,
   // so a count change never re-raises the unread badge (Prompt 107/108).
-  debug.countsRefreshed = 0;
+  debug.countsRefreshed = 0; debug.commentPicUpdated = 0; debug.commentPicError = '';
   try {
     const store = await loadConversationsStore(env, targetEnv, fetchImpl);
-    let dirty = false;
+    let dirty = false; let picLookups = 0;
     for (const { post, c } of candidates.slice(0, 20)) {
       const suffix = String(c.id || '').split('_').pop();
       const conv = store.items.find(x => x.id === `comment-${String(c.id || '')}` || (suffix && String(x.commentId || '').split('_').pop() === suffix));
       if (!conv) continue;
       if (applyCommentStats(conv, post, c)) { dirty = true; debug.countsRefreshed++; }
+      // Commenter picture backfill/refresh on the same pass: existing
+      // comment cards never had a pic (only Messenger PSID pics were
+      // synced). Seen/unread/ordering timestamps untouched.
+      const fromId = String(c.from?.id || conv.commenterId || '');
+      if (fromId && conv.commenterId !== fromId) { conv.commenterId = fromId; dirty = true; }
+      let pic = commenterPicFrom(c.from);
+      if (!pic && fromId && profilePicStale(conv) && picLookups < 5) {
+        const attemptTs = Date.parse(conv.customerProfilePicAttemptAt || '');
+        if (!Number.isFinite(attemptTs) || Date.now() - attemptTs >= 3600 * 1000) {
+          picLookups++;
+          conv.customerProfilePicAttemptAt = new Date().toISOString(); dirty = true;
+          const prof = await fetchCommenterProfile(cfg, fromId, fetchImpl);
+          pic = prof.profilePic;
+          if (!pic && prof.error) debug.commentPicError = prof.error;
+        }
+      }
+      if (pic && (conv.customerProfilePic !== pic || profilePicStale(conv))) {
+        if (applyCustomerProfilePic(conv, pic, true)) { dirty = true; debug.commentPicUpdated++; }
+      }
     }
     if (dirty) await saveConversationsStore(env, targetEnv, store, fetchImpl);
   } catch (e) { debug.countsError = String(e?.message || e).slice(0, 200); }
@@ -458,6 +500,9 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     if (replyText) { sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl); if (sendResult.ok) debug.aiReplied++; else debug.error = debug.error || ('reply: ' + String(sendResult.error || '').slice(0, 180)); }
     try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const conv = store.items.find(x => x.id === convId);
       if (conv) { conv.channel = 'comment'; conv.channelLabel = 'কমেন্ট'; conv.commentId = commentId; conv.postId = String(post.id || ''); conv.pageId = cfg.pageId; conv.customerName = customerName;
+        if (fromId) conv.commenterId = fromId;
+        const cPic = commenterPicFrom(c.from) || (fromId ? (await fetchCommenterProfile(cfg, fromId, fetchImpl)).profilePic : '');
+        if (cPic) applyCustomerProfilePic(conv, cPic, true);
         if (post.message) conv.postMessage = String(post.message).slice(0, 300); if (post.permalink_url) conv.postUrl = String(post.permalink_url);
         applyCommentStats(conv, post, c);
         for (const m of conv.messages || []) if (m.externalMessageId === commentId) { m.channel = 'comment'; if (photo) { m.imageUrl = photo; m.attachments = [{ type: 'image', url: photo }]; } }
@@ -655,7 +700,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const cfg = await loadMessengerConfig(env, kvPrefix);
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       const poll = cfg?.meta?.lastCommentPoll || null;
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastProfilePicBackfill: cfg?.meta?.lastProfilePicBackfill || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastProfilePicBackfill: cfg?.meta?.lastProfilePicBackfill || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
     }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');
@@ -819,6 +864,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const tsIso = v.created_time ? new Date(Number(v.created_time) * 1000).toISOString() : undefined;
         const postCtx = await fetchPostContext(cfg, postId, fetchImpl);
         const cStats = await fetchCommentStats(cfg, commentId, fetchImpl);
+        const commenterPic = commenterPicFrom(v.from) || (fromId ? (await fetchCommenterProfile(cfg, fromId, fetchImpl)).profilePic : '');
         let aiAllowed = typeof generateAiReply === 'function';
         if (aiAllowed) {
           try {
@@ -855,6 +901,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (c) {
             c.channel = 'comment'; c.channelLabel = 'কমেন্ট'; c.commentId = commentId;
             c.postId = postId; c.pageId = cfg.pageId; c.customerName = customerName;
+            if (fromId) c.commenterId = fromId;
+            if (commenterPic) applyCustomerProfilePic(c, commenterPic, true);
             if (postCtx.postMessage) c.postMessage = postCtx.postMessage;
             if (postCtx.postUrl) c.postUrl = postCtx.postUrl;
             for (const k of ['postImageUrl','postLikeCount','postCommentCount','postShareCount']) if (postCtx[k] !== undefined) c[k] = postCtx[k];
