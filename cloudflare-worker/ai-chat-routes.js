@@ -2532,6 +2532,13 @@ export async function handleAiAndChatRoutes({
           imageUrl: typeof body.imageUrl === 'string' && /^https?:|^data:image\/(png|jpeg|jpg|webp);base64,/i.test(body.imageUrl) ? body.imageUrl : undefined,
           timestamp: now,
         };
+        // Backfill legacy staff messages stored with username/generic label
+        // so admin inbox shows the real staff name after reload too.
+        if (msg.staffName && !/^[a-z0-9._-]+$/i.test(msg.staffName)) {
+          for (const m of conv.messages || []) {
+            if (m.sender === 'staff' && (!m.staffName || /^[a-z0-9._-]+$/i.test(String(m.staffName)) || ['সাপোর্ট টিম','support team','staff','human'].includes(String(m.staffName).toLowerCase()))) m.staffName = msg.staffName;
+          }
+        }
         conv.messages = [...(conv.messages || []), msg].slice(-MAX_MESSAGES_PER_CONVERSATION);
         conv.messageCount = conv.messages.length;
         conv.lastMessageText = msg.text;
