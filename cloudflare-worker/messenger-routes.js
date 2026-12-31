@@ -19,6 +19,16 @@ const GRAPH = 'https://graph.facebook.com/v20.0';
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
 function pageIds(cfg){ return [cfg?.pageId, ...(PAGE_ID_ALIASES[cfg?.pageId]||[])].filter(Boolean).map(String); }
 function isOurPage(cfg,id){ return !id || pageIds(cfg).includes(String(id)); }
+// Own-comment check must NOT skip by alias id alone: the alias/profile id can
+// also be the owner's personal profile commenting as himself (test comments
+// were skipped as "own" -> poll 0). Page's own AI/staff replies carry the
+// Page name, the owner commenting personally carries his own name.
+function isOwnComment(cfg, fromId, fromName){
+  if (fromId && String(fromId) === String(cfg?.pageId || '')) return true;
+  const pageName = String(cfg?.meta?.pageName || '').trim().toLowerCase();
+  const name = String(fromName || '').trim().toLowerCase();
+  return Boolean(pageIds(cfg).includes(String(fromId || '')) && pageName && name && name === pageName);
+}
 
 function b64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s); }
 function unb64(v) { const s = atob(v); const o = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i); return o; }
@@ -118,48 +128,77 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     if (Date.now() - last < 45000) return { ok: true, throttled: true, ingested: 0 };
   }
   if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(throttleKey, String(Date.now())).catch(() => {});
-  let posts = null, pollError = '';
-  for (const pid of pageIds(cfg)) {
+  const debug = { at: new Date().toISOString(), ok: false, error: '', posts: 0, totalComments: 0, found: 0, ingested: 0, aiReplied: 0, skippedOwn: 0, skippedOld: 0, skippedSeen: 0, attempts: [], permissions: [] };
+  const graphGet = async (path) => {
+    const r = await fetchImpl(`${GRAPH}${path}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+    const d = await r.json().catch(() => null);
+    return { r, d, error: r.ok ? '' : [d?.error?.code ? `code ${d.error.code}` : '', d?.error?.error_subcode ? `sub ${d.error.error_subcode}` : '', d?.error?.message || ('Graph HTTP ' + r.status)].filter(Boolean).join(': ').slice(0, 220) };
+  };
+  // Surface granted token permissions in summary so a missing
+  // pages_read_user_content / pages_manage_engagement is visible, not guessed.
+  try { const pm = await graphGet('/me/permissions'); debug.permissions = (pm.d?.data || []).filter(x => x.status === 'granted').map(x => x.permission); } catch {}
+  // Try me + configured id + alias and MERGE: an empty ok response from one
+  // id form must not stop the others (that was a poll-0 cause). Comments are
+  // fetched per post on their own edge so a comments-field error is visible
+  // instead of silently returning posts with no comments.
+  const postMap = new Map(); const commentMap = new Map();
+  for (const pid of ['me', ...pageIds(cfg)]) {
     try {
-      const r = await fetchImpl(`${GRAPH}/${encodeURIComponent(pid)}/posts?fields=id,message,permalink_url,comments.limit(20){id,message,from,created_time,attachment}&limit=5`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
-      const d = await r.json().catch(() => null);
-      if (r.ok && Array.isArray(d?.data)) { posts = d.data; pollError = ''; break; }
-      pollError = String(d?.error?.message || ('Graph HTTP ' + r.status)).slice(0, 200);
-    } catch (e) { pollError = String(e?.message || e).slice(0, 200); }
+      const { r, d, error } = await graphGet(`/${encodeURIComponent(pid)}/posts?fields=id,message,permalink_url,created_time&limit=5`);
+      const list = r.ok && Array.isArray(d?.data) ? d.data : [];
+      debug.attempts.push({ pid, posts: list.length, error });
+      for (const post of list) if (post.id && !postMap.has(String(post.id))) postMap.set(String(post.id), post);
+    } catch (e) { debug.attempts.push({ pid, posts: 0, error: String(e?.message || e).slice(0, 160) }); }
   }
-  const debug = { at: new Date().toISOString(), ok: Boolean(posts), error: pollError, posts: posts ? posts.length : 0, found: 0, ingested: 0, aiReplied: 0 };
-  if (!posts) { await savePollDebug(env, kvPrefix, cfg, debug); return { ok: false, error: pollError, ingested: 0, debug }; }
-  const candidates = [];
-  for (const post of posts) for (const c of post.comments?.data || []) candidates.push({ post, c });
-  candidates.sort((a, b) => String(b.c.created_time || '').localeCompare(String(a.c.created_time || '')));
+  for (const post of postMap.values()) {
+    let got = null;
+    for (const fields of ['id,message,from,created_time,attachment', 'id,message,from,created_time']) {
+      try {
+        const { r, d, error } = await graphGet(`/${encodeURIComponent(post.id)}/comments?fields=${fields}&limit=20&order=reverse_chronological`);
+        if (r.ok && Array.isArray(d?.data)) { got = d.data; break; }
+        debug.attempts.push({ post: String(post.id), comments: 0, error });
+      } catch (e) { debug.attempts.push({ post: String(post.id), comments: 0, error: String(e?.message || e).slice(0, 160) }); }
+    }
+    for (const c of got || []) if (c.id && !commentMap.has(String(c.id))) commentMap.set(String(c.id), { post, c });
+  }
+  debug.posts = postMap.size; debug.totalComments = commentMap.size;
+  debug.ok = postMap.size > 0;
+  if (!debug.ok) { debug.error = debug.attempts.map(a => a.error).filter(Boolean)[0] || 'no_posts_returned'; await savePollDebug(env, kvPrefix, cfg, debug); return { ok: false, error: debug.error, ingested: 0, debug }; }
+  const candidates = [...commentMap.values()].sort((a, b) => String(b.c.created_time || '').localeCompare(String(a.c.created_time || '')));
   const cutoff = Date.now() - 7 * 86400000;
+  let existingIds = new Set();
+  try { existingIds = new Set((await loadConversationsStore(env, targetEnv, fetchImpl)).items.map(x => x.id)); } catch {}
   for (const { post, c } of candidates.slice(0, 20)) {
     if (debug.ingested >= 5) break;
     const commentId = String(c.id || ''); const fromId = String(c.from?.id || '');
     const photo = String(c.attachment?.media?.image?.src || '');
     const text = String(c.message || '').trim() || (photo ? '[ছবি]' : '');
-    if (!commentId || !text || pageIds(cfg).includes(fromId)) continue;
+    if (!commentId || !text) continue;
+    if (isOwnComment(cfg, fromId, c.from?.name)) { debug.skippedOwn++; continue; }
     const ts = c.created_time ? Date.parse(c.created_time) : NaN;
-    if (Number.isFinite(ts) && ts < cutoff) continue;
+    if (Number.isFinite(ts) && ts < cutoff) { debug.skippedOld++; continue; }
     debug.found++;
-    const dedupeKey = `${kvPrefix}comment_id:${commentId}`;
-    if (env.INTEGRATIONS_KV) { const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null); if (seen) continue;
-      await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {}); }
-    const convId = `comment-${commentId}`; const customerName = String(c.from?.name || '').trim() || 'Facebook ক্রেতা';
+    const convId = `comment-${commentId}`;
+    // Seen = conversation actually in inbox. A dedupe key alone (set by an
+    // earlier failed attempt) must not block re-ingest forever.
+    if (existingIds.has(convId)) { debug.skippedSeen++; continue; }
+    const customerName = String(c.from?.name || '').trim() || 'Facebook ক্রেতা';
     const tsIso = Number.isFinite(ts) ? new Date(ts).toISOString() : undefined;
     let aiResult = null;
     if (typeof generateAiReply === 'function') { try { aiResult = await generateAiReply({ conversationId: convId, message: text, customerName, customerExternalMessageId: commentId, timestamp: tsIso, channel: 'comment', isTest: targetEnv === 'test' }); } catch {} }
     const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
     if (!aiResult?.appended) await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: commentId, timestamp: tsIso, isTest: targetEnv === 'test' }, request, fetchImpl);
     let sendResult = null;
-    if (replyText) { sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl); if (sendResult.ok) debug.aiReplied++; }
+    if (replyText) { sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl); if (sendResult.ok) debug.aiReplied++; else debug.error = debug.error || ('reply: ' + String(sendResult.error || '').slice(0, 180)); }
     try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const conv = store.items.find(x => x.id === convId);
       if (conv) { conv.channel = 'comment'; conv.channelLabel = 'কমেন্ট'; conv.commentId = commentId; conv.postId = String(post.id || ''); conv.pageId = cfg.pageId; conv.customerName = customerName;
         if (post.message) conv.postMessage = String(post.message).slice(0, 300); if (post.permalink_url) conv.postUrl = String(post.permalink_url);
         for (const m of conv.messages || []) if (m.externalMessageId === commentId) { m.channel = 'comment'; if (photo) { m.imageUrl = photo; m.attachments = [{ type: 'image', url: photo }]; } }
         if (replyText) { const b = [...(conv.messages || [])].reverse().find(x => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
           if (b) { b.channel = 'comment'; b.commentDelivered = Boolean(sendResult?.ok); if (sendResult?.messageId) b.commentReplyId = sendResult.messageId; if (sendResult && !sendResult.ok) b.commentError = String(sendResult.error || '').slice(0, 200); } }
-        await saveConversationsStore(env, targetEnv, store, fetchImpl); } } catch {}
+        await saveConversationsStore(env, targetEnv, store, fetchImpl); existingIds.add(convId); } } catch {}
+    // Dedupe only AFTER ingest, shared with webhook so no double reply.
+    if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(`${kvPrefix}comment_id:${commentId}`, '1', { expirationTtl: 604800 }).catch(() => {});
     debug.ingested++;
   }
   await savePollDebug(env, kvPrefix, cfg, debug);
@@ -172,6 +211,19 @@ async function savePollDebug(env, kvPrefix, cfg, debug) {
 
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
+
+  // Poll trigger: inbox load + integrations summary load run the throttled
+  // (45s) comment poll BEFORE the downstream handler reads the store/meta,
+  // so a comment lands in the same load. Previously poll only ran on
+  // connect/reconnect Save — Test Connection and inbox refresh never called
+  // it, so poll stayed 0. Admin-auth only; then fall through (return null).
+  if (request.method === 'GET' && (pathname === '/api/admin/chatbot/conversations' || pathname === '/api/admin/integrations/summary')) {
+    try {
+      const auth = await authorizeAdminRequest(request, env, fetchImpl);
+      if (auth?.ok) await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
+    } catch {}
+    return null;
+  }
 
   if (pathname === '/api/messenger/webhook' && request.method === 'GET') {
     const cfg = await loadMessengerConfig(env, kvPrefix);
@@ -298,8 +350,9 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const commentPhoto = String(v.photo || v.attachment?.media?.image?.src || ''); const text = String(v.message || '').trim() || (commentPhoto ? '[ছবি]' : '');
         const fromId = String(v.from?.id || '');
         const customerName = String(v.from?.name || '').trim() || 'Facebook ক্রেতা';
-        // Ignore Page's own comments (incl. our AI/staff replies echoing back).
-        if (!commentId || !text || pageIds(cfg).includes(fromId)) { debug.skipped.push('comment_skip:'+(commentId?'own_or_empty':'no_id')); continue; }
+        // Ignore Page's own comments (incl. our AI/staff replies echoing back),
+        // but not the owner commenting personally under the alias/profile id.
+        if (!commentId || !text || isOwnComment(cfg, fromId, v.from?.name)) { debug.skipped.push('comment_skip:'+(commentId?'own_or_empty':'no_id')); continue; }
         const dedupeKey = `${kvPrefix}comment_id:${commentId}`;
         if (env.INTEGRATIONS_KV) {
           const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
