@@ -132,7 +132,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       for (const ev of Array.isArray(entry.messaging) ? entry.messaging : []) {
         const psid = String(ev.sender?.id || '');
         const mid = String(ev.message?.mid || '');
-        const text = String(ev.message?.text || '').trim();
+        const atts = (Array.isArray(ev.message?.attachments) ? ev.message.attachments : [])
+          .map(a => ({ type: String(a?.type || 'file'), url: String(a?.payload?.url || '') })).filter(a => a.url);
+        const attLabel = atts.some(a=>a.type==='audio') ? '[ভয়েস বার্তা]' : atts.some(a=>a.type==='image') ? '[ছবি]' : atts.length ? '[ফাইল]' : '';
+        const text = String(ev.message?.text || '').trim() || attLabel;
         // Echo = Page's own (staff/AI) message coming back — never reply to it.
         if (!psid || !text || ev.message?.is_echo) continue;
         if (pageIds(cfg).includes(psid) || !isOurPage(cfg, entry.id)) continue;
@@ -198,7 +201,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (c) {
             c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) c.customerProfilePic = customerProfilePic;
             for (const m of c.messages || []) {
-              if (mid && m.externalMessageId === mid) m.channel = 'messenger';
+              if (mid && m.externalMessageId === mid) { m.channel = 'messenger';
+                if (atts.length) { m.attachments = atts;
+                  const img = atts.find(a=>a.type==='image'); if (img) m.imageUrl = img.url;
+                  const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url; } }
             }
             if (replyText) {
               const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC'));
@@ -297,6 +303,64 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       const meta = { ...cfg.meta, lastWebhookAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastWebhookDebug: debug };
       await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
     } catch {}
+    return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
+  }
+
+
+  // ---- WhatsApp Cloud API webhook (same inbox, channel:'whatsapp') ----
+  if (pathname === '/api/whatsapp/webhook' && request.method === 'GET') {
+    const cfg = await loadMessengerConfig(env, kvPrefix);
+    const expected = String(env?.WHATSAPP_VERIFY_TOKEN || cfg?.verifyToken || '');
+    if (url.searchParams.get('hub.mode') === 'subscribe' && expected && url.searchParams.get('hub.verify_token') === expected)
+      return new Response(url.searchParams.get('hub.challenge') || '', { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    return new Response('verification_failed', { status: 403 });
+  }
+  if (pathname === '/api/whatsapp/webhook' && request.method === 'POST') {
+    const parsed = await safeReadJson(request);
+    const body = parsed.ok ? parsed.data || {} : {};
+    if (body.object !== 'whatsapp_business_account') return jsonResponse({ ok: true, ignored: true }, 200, request);
+    let stored = 0, aiReplied = 0;
+    for (const entry of Array.isArray(body.entry) ? body.entry : []) {
+      for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
+        if (change.field !== 'messages') continue;
+        const v = change.value || {};
+        const phoneNumberId = String(v.metadata?.phone_number_id || env?.WHATSAPP_PHONE_NUMBER_ID || '');
+        const contactName = String(v.contacts?.[0]?.profile?.name || '').trim();
+        for (const msg of Array.isArray(v.messages) ? v.messages : []) {
+          const from = String(msg.from || ''); if (!from) continue;
+          const mid = String(msg.id || '');
+          const dedupeKey = `${kvPrefix}whatsapp_mid:${mid || from + ':' + (msg.timestamp || '')}`;
+          if (env.INTEGRATIONS_KV) { const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(()=>null); if (seen) continue; await env.INTEGRATIONS_KV.put(dedupeKey,'1',{expirationTtl:604800}).catch(()=>{}); }
+          const media = msg.image || msg.audio || msg.voice || msg.video || msg.document || null;
+          const mediaType = msg.image ? 'image' : (msg.audio || msg.voice) ? 'audio' : msg.video ? 'video' : media ? 'file' : '';
+          const text = String(msg.text?.body || media?.caption || '').trim() || (mediaType==='audio' ? '[ভয়েস বার্তা]' : mediaType==='image' ? '[ছবি]' : '[ফাইল]');
+          const convId = `whatsapp-${from}`;
+          const customerName = contactName || 'WhatsApp ক্রেতা';
+          const tsIso = msg.timestamp ? new Date(Number(msg.timestamp)*1000).toISOString() : undefined;
+          let aiAllowed = typeof generateAiReply === 'function';
+          try { const ex = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find(x=>x.id===convId);
+            if (ex && (ex.humanTakeover || ex.humanRequested || ex.aiEnabled===false || ex.customerBlocked || ex.outcome==='agent_handoff')) aiAllowed=false; } catch {}
+          let aiResult = null;
+          if (aiAllowed) { try { aiResult = await generateAiReply({ conversationId: convId, message: text, customerName, customerExternalMessageId: mid||undefined, timestamp: tsIso, channel: 'whatsapp', isTest: targetEnv==='test' }); } catch {} }
+          const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
+          if (!aiResult?.appended) await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: mid||undefined, timestamp: tsIso, isTest: targetEnv==='test' }, request, fetchImpl);
+          let sendResult = null;
+          const waToken = String(env?.WHATSAPP_ACCESS_TOKEN || '');
+          if (replyText && waToken && phoneNumberId) {
+            try { const r = await fetchImpl(`${GRAPH}/${encodeURIComponent(phoneNumberId)}/messages`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${waToken}`}, body: JSON.stringify({ messaging_product:'whatsapp', to: from, type:'text', text:{ body: replyText.slice(0,4000) } }) });
+              const d = await r.json().catch(()=>null); sendResult = r.ok ? { ok:true, messageId:String(d?.messages?.[0]?.id||'') } : { ok:false, error:String(d?.error?.message||r.status) };
+              if (sendResult.ok) aiReplied++; } catch { sendResult = { ok:false, error:'graph_unreachable' }; }
+          }
+          try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const c = store.items.find(x=>x.id===convId);
+            if (c) { c.channel='whatsapp'; c.channelLabel='WhatsApp'; c.whatsappFrom=from; c.customerPhone=from; if (contactName) c.customerName=contactName;
+              for (const m of c.messages||[]) if (mid && m.externalMessageId===mid) { m.channel='whatsapp'; if (media?.id) m.attachments=[{type:mediaType, mediaId:String(media.id)}]; }
+              if (replyText) { const b=[...(c.messages||[])].reverse().find(x=>x.sender==='bot'&&x.text===replyText.normalize('NFC'));
+                if (b) { b.channel='whatsapp'; b.whatsappDelivered=Boolean(sendResult?.ok); if (sendResult&&!sendResult.ok) b.whatsappError=String(sendResult.error||'').slice(0,200); } }
+              await saveConversationsStore(env, targetEnv, store, fetchImpl); } } catch {}
+          stored++;
+        }
+      }
+    }
     return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
   }
 

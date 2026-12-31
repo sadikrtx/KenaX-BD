@@ -16,16 +16,23 @@ interface ChatProductCardRowProps {
   className?: string;
 }
 
-const ProductCardImage: React.FC<{ src?: string; alt: string }> = ({ src, alt }) => {
+const ProductCardImage: React.FC<{ src?: string; alt: string; productId?: string }> = ({ src, alt, productId }) => {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [triedFallback, setTriedFallback] = useState(false);
+  // Product photos are often base64 in Firestore and get stripped from card
+  // snapshots; the Worker serves them as real bytes at /catalog-image/:id/0.
+  const fallback = productId ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(productId)}/0` : '';
+  const usable = src && /^https?:\/\//.test(src) ? src : '';
+  const effectiveSrc = usable && !triedFallback ? usable : fallback;
 
   useEffect(() => {
     setLoaded(false);
     setFailed(false);
-  }, [src]);
+    setTriedFallback(false);
+  }, [src, productId]);
 
-  if (!src || failed) {
+  if (!effectiveSrc || failed) {
     return (
       <div className="w-full aspect-square bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
         <Package className="w-8 h-8 stroke-[1.5]" />
@@ -39,11 +46,11 @@ const ProductCardImage: React.FC<{ src?: string; alt: string }> = ({ src, alt })
         <div className="absolute inset-0 bg-slate-100 dark:bg-slate-800 animate-pulse" aria-hidden="true" />
       )}
       <img
-        src={src}
+        src={effectiveSrc}
         alt={alt}
         loading="lazy"
         onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
+        onError={() => { if (!triedFallback && fallback && effectiveSrc !== fallback) { setTriedFallback(true); setLoaded(false); } else setFailed(true); }}
         className={`w-full h-full object-cover transition-opacity duration-200 ${
           loaded ? 'opacity-100' : 'opacity-0'
         }`}
@@ -102,7 +109,7 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
 
         const bodyContent = (
           <>
-            <ProductCardImage src={card.image} alt={card.name} />
+            <ProductCardImage src={card.image} alt={card.name} productId={card.id} />
             <div className="px-2.5 pt-2.5 pb-2 flex flex-col gap-1 flex-1 min-w-0">
               <p className="text-[12px] font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2 min-h-[2.45em]">
                 {card.name}

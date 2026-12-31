@@ -1706,6 +1706,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             />
                           </a>
                         )}
+                        {(msg as any).audioUrl && (<audio controls src={(msg as any).audioUrl} className="block mb-2 w-56 max-w-full" />)}
                         {renderRichMessageText(msg.text)}
                       </div>
 
