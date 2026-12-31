@@ -381,7 +381,7 @@ async function savePollDebug(env, kvPrefix, cfg, debug) {
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta)); } catch {}
 }
 
-export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply }) {
+export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
   // Poll trigger: inbox load + integrations summary load run the throttled
@@ -393,6 +393,14 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     try {
       const auth = await authorizeAdminRequest(request, env, fetchImpl);
       if (auth?.ok) await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
+      if (auth?.ok && typeof transcribeVoice === 'function') { try {
+        const store = await loadConversationsStore(env, targetEnv, fetchImpl); let changed = false, done = 0;
+        for (const c of store.items || []) { if (done >= 3) break;
+          for (const m of c.messages || []) { if (done >= 3) break;
+            if (m.audioUrl && !m.transcript) { const tr = await transcribeVoice(m.audioUrl); done++;
+              if (tr?.transcript) { m.transcript = tr.transcript; m.text = '[ভয়েস বার্তা]\n' + tr.transcript; changed = true; } } } }
+        if (changed) await saveConversationsStore(env, targetEnv, store, fetchImpl);
+      } catch {} }
     } catch {}
     return null;
   }
@@ -466,7 +474,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             aiResult = await generateAiReply({
               conversationId: convId, message: text, customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
-              channel: 'messenger', isTest: targetEnv === 'test',
+              channel: 'messenger', isTest: targetEnv === 'test', audioUrl: (atts.find(a=>a.type==='audio')||{}).url || '',
             });
           } catch { aiResult = null; }
         }
@@ -498,7 +506,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               if (mid && m.externalMessageId === mid) { m.channel = 'messenger';
                 if (atts.length) { m.attachments = atts;
                   const img = atts.find(a=>a.type==='image'); if (img) m.imageUrl = img.url;
-                  const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url; } }
+                  const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url;
+                  if (aiResult?.transcript) { m.transcript = aiResult.transcript; m.text = '[ভয়েস বার্তা]\n' + aiResult.transcript; } } }
             }
             if (replyText) {
               const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC'));

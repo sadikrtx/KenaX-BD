@@ -1267,6 +1267,35 @@ function buildChatProductCards(productsList, question, replyText, resolvedProduc
   for (const p of picked) { const c=toChatProductCard(p); if(!c||seen.has(c.id)) continue; seen.add(c.id); out.push(c); }
   return out.slice(0,6);
 }
+
+export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, audioUrl, fetchImpl = fetch) {
+  try {
+    let cfg = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl);
+    if (!cfg?.apiKey) cfg = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl);
+    if (!cfg?.apiKey) return { ok: false, transcript: '', error: 'gemini_not_configured' };
+    const audioRes = await fetchImpl(String(audioUrl || ''));
+    if (!audioRes.ok) return { ok: false, transcript: '', error: 'audio_fetch_' + audioRes.status };
+    const buf = new Uint8Array(await audioRes.arrayBuffer());
+    if (!buf.length || buf.length > 10 * 1024 * 1024) return { ok: false, transcript: '', error: 'audio_size' };
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
+    const mime = String(audioRes.headers.get('content-type') || 'audio/mp4').split(';')[0].trim() || 'audio/mp4';
+    const model = cfg.model || AI_PROVIDER_DEFAULTS.kenax;
+    const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [
+        { text: 'Transcribe this customer voice message exactly as spoken (Bangla/Banglish/English). Output only the transcript text, nothing else.' },
+        { inline_data: { mime_type: mime, data: btoa(bin) } },
+      ] }], generationConfig: { temperature: 0, maxOutputTokens: 1000 } }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, transcript: '', error: 'gemini_' + res.status };
+    const transcript = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
+    return transcript ? { ok: true, transcript, error: '' } : { ok: false, transcript: '', error: 'empty_transcript' };
+  } catch (e) { return { ok: false, transcript: '', error: String(e?.message || e).slice(0, 160) }; }
+}
+
 export async function handleAiAndChatRoutes({
   request,
   env,

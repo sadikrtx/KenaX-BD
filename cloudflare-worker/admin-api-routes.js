@@ -27,7 +27,7 @@
  *   POST   /api/courier/check-fraud
  */
 
-import { handleAiAndChatRoutes, readXadikWidgetConfig, buildConnectedAiBrains } from './ai-chat-routes.js';
+import { handleAiAndChatRoutes, readXadikWidgetConfig, buildConnectedAiBrains, transcribeVoiceWithGemini } from './ai-chat-routes.js';
 import { handleMessengerRoutes, messengerSummaryEntry } from './messenger-routes.js';
 
 const DEFAULT_META_PIXEL_ID = '1860090335274653';
@@ -1076,7 +1076,14 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson,
     // Messenger AI reply: reuse the exact website grounded/XADIK respond
     // handler (active engine, knowledge, rules, unanswered queue, XADIK sync).
+    transcribeVoice: async (audioUrl) => transcribeVoiceWithGemini(env, targetEnv, decryptSecret, audioUrl, fetchImpl),
     generateAiReply: async (payload) => {
+      let transcript = '';
+      if (payload?.audioUrl) {
+        const tr = await transcribeVoiceWithGemini(env, targetEnv, decryptSecret, payload.audioUrl, fetchImpl);
+        transcript = tr.transcript || '';
+        payload = { ...payload, transcript, message: transcript || 'আমি একটি ভয়েস বার্তা পাঠিয়েছি।' };
+      }
       const aiRequest = new Request(new URL('/api/chatbot/respond', url.origin), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1094,7 +1101,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
         reply: data.reply || '',
         // Respond handler logs the exchange unless chatbot is OFF (403).
         appended: Boolean(data.conversationId),
-        provider: data.provider, answerSource: data.answerSource, error: data.error,
+        provider: data.provider, answerSource: data.answerSource, error: data.error, transcript,
       };
     },
   });
