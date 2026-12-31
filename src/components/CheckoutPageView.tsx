@@ -31,6 +31,9 @@ interface CheckoutPageViewProps {
   onOrderPlaced: (order: Order) => void;
   onClose: () => void;
   savedAddresses?: DeliveryAddress[];
+  onAddAddress?: (addr: DeliveryAddress) => void;
+  onUpdateAddress?: (addr: DeliveryAddress) => void;
+  onDeleteAddress?: (id: string) => void;
   defaultInsideCityFee?: number;
   defaultOutsideCityFee?: number;
   currentCustomer?: CustomerRecord | null;
@@ -52,6 +55,9 @@ export const CheckoutPageView: React.FC<CheckoutPageViewProps> = ({
   onOrderPlaced,
   onClose,
   savedAddresses = [],
+  onAddAddress,
+  onUpdateAddress,
+  onDeleteAddress,
   defaultInsideCityFee = 60,
   defaultOutsideCityFee = 120,
   currentCustomer,
@@ -176,6 +182,9 @@ export const CheckoutPageView: React.FC<CheckoutPageViewProps> = ({
               orderSource={orderSource}
               onOrderPlaced={onOrderPlaced}
               savedAddresses={savedAddresses}
+              onAddAddress={onAddAddress}
+              onUpdateAddress={onUpdateAddress}
+              onDeleteAddress={onDeleteAddress}
               defaultInsideCityFee={defaultInsideCityFee}
               defaultOutsideCityFee={defaultOutsideCityFee}
               currentCustomer={currentCustomer}

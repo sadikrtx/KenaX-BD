@@ -66,6 +66,8 @@ function getStatusBadge(status: SMSLog['status']) {
       return { label: 'অনুমতি বন্ধ', cls: 'bg-slate-100 text-slate-700 border-slate-300' };
     case 'queued':
       return { label: 'অপেক্ষমাণ', cls: 'bg-sky-50 text-sky-800 border-sky-200' };
+    case 'simulated':
+      return { label: 'স্যান্ডবক্স', cls: 'bg-amber-50 text-amber-900 border-amber-300' };
     default:
       return { label: 'পেন্ডিং', cls: 'bg-slate-100 text-slate-700 border-slate-200' };
   }
@@ -175,10 +177,14 @@ export const SmsTestPanel: React.FC<SmsTestPanelProps> = ({
         </span>
       </div>
 
-      {/* Mandatory Plain Warning (§4) */}
+      {/* Mandatory Plain Warning (§4) — honest sandbox wording when in sandbox mode */}
       <div className="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-3 text-xs sm:text-sm font-bold text-amber-950 flex items-center gap-2.5">
         <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
-        <span>এটা আসল SMS — balance থেকে টাকা কাটবে</span>
+        <span>
+          {balance?.isSandbox
+            ? 'স্যান্ডবক্স মোড — সিমুলেটেড টেস্ট (আসল SMS যাবে না, ব্যালেন্স কাটবে না)'
+            : 'এটা আসল SMS — balance থেকে টাকা কাটবে'}
+        </span>
       </div>
 
       {balanceHealth.isBlocked && (
@@ -258,7 +264,11 @@ export const SmsTestPanel: React.FC<SmsTestPanelProps> = ({
           className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
         >
           <Send className="w-4 h-4" />
-          {sending ? 'পাঠানো হচ্ছে...' : 'আসল টেস্ট SMS পাঠান'}
+          {sending
+            ? 'পাঠানো হচ্ছে...'
+            : balance?.isSandbox
+              ? 'স্যান্ডবক্স টেস্ট SMS পাঠান'
+              : 'আসল টেস্ট SMS পাঠান'}
         </button>
       </div>
     </div>
@@ -464,6 +474,7 @@ export const SmsLogsPanel: React.FC<SmsLogsPanelProps> = ({
           >
             <option value="all">সব স্ট্যাটাস</option>
             <option value="sent">সফল</option>
+            <option value="simulated">স্যান্ডবক্স (Simulated)</option>
             <option value="failed">ব্যর্থ</option>
             <option value="balance_blocked">ব্যালেন্স নেই</option>
             <option value="cap_paused">সীমা স্থগিত</option>

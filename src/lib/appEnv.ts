@@ -240,6 +240,15 @@ export function getPayVerifyRecordKeyForEnv(env: AppEnv = APP_ENV): 'payverify' 
 }
 
 /**
+ * Per-environment storage ID for SendX BD inside the integrations vault & registry.
+ * In test mode: 'sendx_bd_test' (sandbox/test API key ONLY).
+ * In production mode: 'sendx_bd' (live production API key ONLY).
+ */
+export function getSendXRecordKeyForEnv(env: AppEnv = APP_ENV): 'sendx_bd' | 'sendx_bd_test' {
+  return env === 'production' ? 'sendx_bd' : 'sendx_bd_test';
+}
+
+/**
  * Checks whether a courier API base URL explicitly targets a sandbox/test/staging endpoint.
  * Used to guarantee test environment NEVER creates a real courier consignment.
  */

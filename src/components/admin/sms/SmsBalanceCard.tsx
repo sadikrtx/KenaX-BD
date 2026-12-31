@@ -7,6 +7,9 @@ import {
   ShieldAlert,
   CheckCircle2,
   Info,
+  FlaskConical,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type { SMSBalanceSnapshot, SMSMonthlyTally } from '../../../types/index.ts';
 import { computeBalanceHealthState } from '../../../lib/smsAutomationHelpers.ts';
@@ -126,6 +129,29 @@ export const SmsBalanceCard: React.FC<SmsBalanceCardProps> = ({
               <span className="text-xs font-semibold text-[#0F766E] bg-[#FFF9EC] border border-[#EAE0C8] px-2 py-0.5 rounded-md">
                 {balance?.providerNameBn || 'SMS গেটওয়ে'}
               </span>
+              {balance?.isSandbox && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-md">
+                  <FlaskConical className="w-3 h-3" />
+                  স্যান্ডবক্স (TEST)
+                </span>
+              )}
+              {typeof balance?.gatewayOnline === 'boolean' && (
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                    balance.gatewayOnline
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
+                  }`}
+                >
+                  {balance.gatewayOnline ? (
+                    <Wifi className="w-3 h-3" />
+                  ) : (
+                    <WifiOff className="w-3 h-3" />
+                  )}
+                  {balance.gatewayOnline ? 'গেটওয়ে অনলাইন' : 'গেটওয়ে অফলাইন'}
+                  {balance.gatewayDeviceLabel ? ` · ${balance.gatewayDeviceLabel}` : ''}
+                </span>
+              )}
             </div>
             <div className="text-xs text-slate-500 mt-0.5">
               সর্বশেষ যাচাই: {formatDhakaTime(balance?.lastCheckedAt)}
@@ -169,6 +195,16 @@ export const SmsBalanceCard: React.FC<SmsBalanceCardProps> = ({
         </div>
       )}
 
+      {/* Sandbox Notice Banner */}
+      {balance?.isSandbox && (
+        <div className="rounded-xl bg-amber-50 border border-amber-300 px-4 py-2.5 text-xs font-semibold text-amber-950 flex items-center gap-2">
+          <FlaskConical className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>
+            স্যান্ডবক্স মোড চালু — ডেলিভারি সিমুলেটেড হয়, আসল SMS পাঠানো হয় না এবং ব্যালেন্স কাটা হয় না।
+          </span>
+        </div>
+      )}
+
       {/* Main Figures Grid */}
       {supportsApi ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -176,35 +212,49 @@ export const SmsBalanceCard: React.FC<SmsBalanceCardProps> = ({
             <div className="text-xs text-slate-500">বর্তমান ব্যালেন্স</div>
             <div
               className={`text-xl font-extrabold mt-1 ${
-                health.tone === 'zero'
-                  ? 'text-rose-600'
-                  : health.tone === 'low'
-                    ? 'text-amber-700'
-                    : 'text-slate-900'
+                balance?.isSandbox
+                  ? 'text-amber-700'
+                  : health.tone === 'zero'
+                    ? 'text-rose-600'
+                    : health.tone === 'low'
+                      ? 'text-amber-700'
+                      : 'text-slate-900'
               }`}
             >
-              {balance?.balanceBdt !== null && balance?.balanceBdt !== undefined
-                ? `৳${toBanglaDigits(balance.balanceBdt.toFixed(2))}`
-                : 'যাচাই হয়নি'}
+              {balance?.isSandbox
+                ? 'স্যান্ডবক্স'
+                : balance?.balanceBdt !== null && balance?.balanceBdt !== undefined
+                  ? `৳${toBanglaDigits(balance.balanceBdt.toFixed(2))}`
+                  : 'যাচাই হয়নি'}
             </div>
           </div>
 
           <div className="rounded-xl bg-white border border-slate-200/80 p-3.5">
-            <div className="text-xs text-slate-500">প্রতি SMS রেট</div>
-            <div className="text-lg font-bold text-slate-900 mt-1">
-              {balance?.perSmsRateBdt
-                ? `৳${toBanglaDigits(balance.perSmsRateBdt.toFixed(2))}`
-                : 'দেওয়া নেই'}
+            <div className="text-xs text-slate-500">
+              {balance?.planName ? 'প্ল্যান' : 'প্রতি SMS রেট'}
+            </div>
+            <div className="text-lg font-bold text-slate-900 mt-1 truncate">
+              {balance?.planName
+                ? balance.planName
+                : balance?.perSmsRateBdt
+                  ? `৳${toBanglaDigits(balance.perSmsRateBdt.toFixed(2))}`
+                  : 'দেওয়া নেই'}
             </div>
           </div>
 
           <div className="rounded-xl bg-white border border-slate-200/80 p-3.5">
-            <div className="text-xs text-slate-500">আনুমানিক বাকি SMS</div>
+            <div className="text-xs text-slate-500">
+              {typeof balance?.remainingSms === 'number' ? 'বাকি SMS' : 'আনুমানিক বাকি SMS'}
+            </div>
             <div className="text-lg font-bold text-[#0F766E] mt-1">
-              {balance?.estimatedSmsRemaining !== null &&
-              balance?.estimatedSmsRemaining !== undefined
-                ? `${toBanglaDigits(balance.estimatedSmsRemaining)} টি`
-                : 'রেট দিলে দেখাবে'}
+              {balance?.isSandbox
+                ? 'সিমুলেটেড'
+                : typeof balance?.remainingSms === 'number'
+                  ? `${toBanglaDigits(balance.remainingSms)} টি`
+                  : balance?.estimatedSmsRemaining !== null &&
+                      balance?.estimatedSmsRemaining !== undefined
+                    ? `${toBanglaDigits(balance.estimatedSmsRemaining)} টি`
+                    : 'রেট দিলে দেখাবে'}
             </div>
           </div>
 

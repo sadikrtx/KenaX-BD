@@ -69,6 +69,7 @@ import {
 } from './integrations/IntegrationKeyModals.tsx';
 import { IntegrationLogo } from './integrations/IntegrationLogo.tsx';
 import { XadikManageModal } from './integrations/XadikAiCard.tsx';
+import { SendXBdConnectDialog } from './integrations/SendXBdConnectDialog.tsx';
 import {
   AiAssistantSetupPanel,
   TelegramStaffAlertsCard,
@@ -136,7 +137,7 @@ const DISPLAY_GROUPS: DisplayGroupDef[] = [
     id: 'sms',
     titleBn: 'SMS ও মেসেজিং',
     titleEn: 'SMS',
-    ids: ['sms_gateway', 'gmail', 'resend', 'fcm_push'],
+    ids: ['sendx_bd', 'sms_gateway', 'gmail', 'resend', 'fcm_push'],
     fallbackKinds: ['communication'],
   },
   {
@@ -277,6 +278,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   // Modals
   const [setupTargetId, setSetupTargetId] = useState<string | null>(null);
   const [xadikManageTarget, setXadikManageTarget] = useState<IntegrationPublicState | null>(null);
+  const [sendxManageOpen, setSendxManageOpen] = useState<boolean>(false);
   const [showCustomCourierModal, setShowCustomCourierModal] = useState<boolean>(false);
   const [showCustomWizardModal, setShowCustomWizardModal] = useState<boolean>(false);
   const [keyModalTarget, setKeyModalTarget] = useState<IntegrationPublicState | null>(null);
@@ -290,6 +292,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
 
   useHistoryModal(Boolean(setupTargetId), () => setSetupTargetId(null), 'integrations-setup-modal');
   useHistoryModal(Boolean(xadikManageTarget), () => setXadikManageTarget(null), 'integrations-xadik-modal');
+  useHistoryModal(sendxManageOpen, () => setSendxManageOpen(false), 'integrations-sendx-modal');
   useHistoryModal(showCustomCourierModal, () => setShowCustomCourierModal(false), 'integrations-custom-courier-modal');
   useHistoryModal(showCustomWizardModal, () => setShowCustomWizardModal(false), 'integrations-custom-wizard-modal');
   useHistoryModal(Boolean(keyModalTarget), () => setKeyModalTarget(null), 'integrations-key-modal');
@@ -1066,6 +1069,10 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
   };
 
   const openManageOrConnect = (item: IntegrationPublicState) => {
+    if (item.id === 'sendx_bd') {
+      setSendxManageOpen(true);
+      return;
+    }
     if (item.id === 'xadik_ai') {
       setXadikManageTarget(item);
       return;
@@ -1136,9 +1143,16 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
         <div className="flex items-center justify-between gap-3 min-w-0">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <IntegrationLogo id={item.id} size="md" uniform />
-            <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate block min-w-0">
-              {item.name}
-            </span>
+            <div className="min-w-0 flex items-center gap-1.5">
+              <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate block min-w-0">
+                {item.name}
+              </span>
+              {item.id === 'sendx_bd' && isConnected && Boolean(item.publicConfig?.isSandbox) && (
+                <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 border border-amber-300 text-amber-900">
+                  {t('স্যান্ডবক্স', 'Sandbox')}
+                </span>
+              )}
+            </div>
           </div>
 
           {hasMenuActions && (
@@ -1808,6 +1822,16 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
           onNavigateToPermissions={onNavigateToPermissions}
           onFeedback={setActionBanner}
           onRefreshHub={loadHub}
+        />
+      )}
+
+      {/* SendX BD Connect / Replace Key / Test SMS / Disconnect Dialog */}
+      {sendxManageOpen && (
+        <SendXBdConnectDialog
+          currentState={integrationById['sendx_bd']}
+          onClose={() => setSendxManageOpen(false)}
+          onChanged={loadHub}
+          onOpenSmsPage={() => onNavigateToTab?.('sms-gateway')}
         />
       )}
 

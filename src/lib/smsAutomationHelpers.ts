@@ -34,6 +34,14 @@ export interface SMSProviderMeta {
 }
 
 export const SMS_PROVIDER_CATALOG: Record<SMSServiceProvider, SMSProviderMeta> = {
+  sendx_bd: {
+    id: 'sendx_bd',
+    nameBn: 'SendX BD',
+    supportsBalanceApi: true,
+    defaultEndpoint: 'https://sendxbd.web.app',
+    rechargeGuideBn: 'sendxbd.web.app ড্যাশবোর্ডে লগইন করে প্ল্যান বা ব্যালেন্স রিচার্জ করুন। স্যান্ডবক্স কী শুধু টেস্টে ব্যবহার করুন (আসল SMS যায় না)।',
+    rechargeUrl: 'https://sendxbd.web.app',
+  },
   greenweb: {
     id: 'greenweb',
     nameBn: 'Greenweb BD',
@@ -646,6 +654,13 @@ export function computeBalanceHealthState(
   labelBn: string;
   isBlocked: boolean;
 } {
+  if (balance?.isSandbox) {
+    return {
+      tone: 'healthy',
+      labelBn: 'স্যান্ডবক্স মোড — সিমুলেটেড ডেলিভারি (আসল ব্যালেন্স কাটা হয় না)',
+      isBlocked: false,
+    };
+  }
   if (!balance || !balance.supportsBalanceApi || balance.balanceBdt === null) {
     return {
       tone: 'unknown',
@@ -716,8 +731,10 @@ export function evaluateSmsSendGuard(params: {
   }
 
   // 2. Balance Guard (t): if provider exposes real balance and it cannot afford this SMS -> BLOCK BOTH customer & admin!
+  // Sandbox mode uses simulated delivery without balance deduction, so never block on 0 sandbox balance.
   if (
     params.balanceSnapshot &&
+    !params.balanceSnapshot.isSandbox &&
     params.balanceSnapshot.supportsBalanceApi &&
     params.balanceSnapshot.balanceBdt !== null
   ) {
@@ -845,6 +862,7 @@ export interface SMSLogFigures {
   totalParts: number;
   testCount: number;
   manualCount: number;
+  simulatedCount?: number;
 }
 
 export function computeSmsLogFigures(logs: SMSLog[]): SMSLogFigures {
@@ -855,6 +873,7 @@ export function computeSmsLogFigures(logs: SMSLog[]): SMSLogFigures {
   let totalParts = 0;
   let testCount = 0;
   let manualCount = 0;
+  let simulatedCount = 0;
 
   for (const log of logs) {
     if (log.isTest || log.eventType === 'test_sms') testCount++;
@@ -864,6 +883,9 @@ export function computeSmsLogFigures(logs: SMSLog[]): SMSLogFigures {
       totalSent++;
       successCount++;
       totalParts += Math.max(1, Number(log.parts || computeSmsSegmentsAndCost(log.message).parts || 1));
+    } else if (log.status === 'simulated') {
+      // Honest separation: sandbox simulated deliveries NEVER inflate live sent/delivered counts.
+      simulatedCount++;
     } else if (log.status === 'failed') {
       totalSent++;
       failedCount++;
@@ -885,6 +907,7 @@ export function computeSmsLogFigures(logs: SMSLog[]): SMSLogFigures {
     totalParts,
     testCount,
     manualCount,
+    simulatedCount,
   };
 }
 

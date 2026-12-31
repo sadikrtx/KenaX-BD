@@ -365,6 +365,189 @@ function parseNumericBalance(raw: unknown): number | null {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// 6b. SENDX BD HARD ALLOWLIST + SANDBOX DETECTION (Strictly https://sendxbd.web.app)
+// ---------------------------------------------------------------------------
+
+export const SENDX_API_BASE = 'https://sendxbd.web.app';
+
+export function buildSendxSafeUrl(apiPath: string): string {
+  const raw = String(apiPath || '').trim();
+  if (!raw.startsWith('/api/v1/') || raw.includes('://') || raw.includes('\\') || raw.startsWith('//')) {
+    throw new Error('অবৈধ SendX BD এন্ডপয়েন্ট।');
+  }
+  const url = new URL(raw, SENDX_API_BASE);
+  if (url.origin !== SENDX_API_BASE || !url.pathname.startsWith('/api/v1/')) {
+    throw new Error('অবৈধ SendX BD এন্ডপয়েন্ট।');
+  }
+  return url.toString();
+}
+
+export function detectSendxSandboxMode(apiKey?: string | null, payload?: any): boolean {
+  const root = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+  if (
+    payload?.sandbox === true ||
+    payload?.is_sandbox === true ||
+    payload?.simulated === true ||
+    root?.sandbox === true ||
+    root?.is_sandbox === true ||
+    root?.simulated === true
+  ) {
+    return true;
+  }
+  const modeStr = String(
+    payload?.mode ??
+      payload?.environment ??
+      payload?.status ??
+      root?.mode ??
+      root?.environment ??
+      root?.status ??
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  if (modeStr === 'sandbox' || modeStr === 'test' || modeStr === 'simulated') {
+    return true;
+  }
+  const keyLower = String(apiKey || '').trim().toLowerCase();
+  if (
+    keyLower.startsWith('sx_test_') ||
+    keyLower.startsWith('sendx_test_') ||
+    keyLower.startsWith('sk_test_') ||
+    keyLower.startsWith('sandbox_') ||
+    keyLower.startsWith('test_')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function fetchSendxSenderIds(params: {
+  apiKey: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; senderIds: string[]; errorBn?: string }> {
+  const doFetch = params.fetchImpl || fetch;
+  const key = String(params.apiKey || '').trim();
+  if (!key) {
+    return { ok: false, senderIds: [], errorBn: 'SendX BD API Key পাওয়া যায়নি।' };
+  }
+  try {
+    const resp = await doFetch(buildSendxSafeUrl('/api/v1/sender-ids'), {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    const json: any = await resp.json().catch(() => null);
+    if (!resp.ok || json?.ok === false || json?.success === false) {
+      return {
+        ok: false,
+        senderIds: [],
+        errorBn: json?.message || json?.error || `Sender ID তালিকা আনা যায়নি (HTTP ${resp.status})।`,
+      };
+    }
+    const rawList = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.sender_ids)
+        ? json.sender_ids
+        : Array.isArray(json?.senderIds)
+          ? json.senderIds
+          : Array.isArray(json?.data)
+            ? json.data
+            : Array.isArray(json?.data?.sender_ids)
+              ? json.data.sender_ids
+              : [];
+    const senderIds = rawList
+      .map((entry: any) =>
+        typeof entry === 'string'
+          ? entry.trim()
+          : String(entry?.sender_id || entry?.senderId || entry?.id || entry?.name || '').trim()
+      )
+      .filter(Boolean);
+    return { ok: true, senderIds };
+  } catch (err: any) {
+    return { ok: false, senderIds: [], errorBn: err?.message || 'SendX BD Sender ID যাচাই ব্যর্থ হয়েছে।' };
+  }
+}
+
+export async function fetchSendxSmsStatus(params: {
+  apiKey: string;
+  messageId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; status?: string; raw?: any; errorBn?: string }> {
+  const doFetch = params.fetchImpl || fetch;
+  const key = String(params.apiKey || '').trim();
+  const safeId = String(params.messageId || '').trim();
+  if (!key || !safeId) {
+    return { ok: false, errorBn: 'API Key এবং messageId প্রয়োজন।' };
+  }
+  try {
+    const resp = await doFetch(
+      buildSendxSafeUrl(`/api/v1/sms/status/${encodeURIComponent(safeId)}`),
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    const json: any = await resp.json().catch(() => null);
+    if (!resp.ok || json?.ok === false || json?.success === false) {
+      return {
+        ok: false,
+        errorBn: json?.message || json?.error || `স্ট্যাটাস যাচাই ব্যর্থ (HTTP ${resp.status})।`,
+      };
+    }
+    const root = json?.data && typeof json.data === 'object' ? json.data : json;
+    return {
+      ok: true,
+      status: String(root?.status || json?.status || '').trim() || undefined,
+      raw: json,
+    };
+  } catch (err: any) {
+    return { ok: false, errorBn: err?.message || 'SendX BD স্ট্যাটাস যাচাই ব্যর্থ হয়েছে।' };
+  }
+}
+
+export async function testSendxWebhook(params: {
+  apiKey: string;
+  webhookUrl?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; messageBn: string; raw?: any }> {
+  const doFetch = params.fetchImpl || fetch;
+  const key = String(params.apiKey || '').trim();
+  if (!key) {
+    return { ok: false, messageBn: 'SendX BD API Key পাওয়া যায়নি।' };
+  }
+  try {
+    const resp = await doFetch(buildSendxSafeUrl('/api/v1/webhook/test'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(
+        params.webhookUrl ? { url: String(params.webhookUrl).trim() } : {}
+      ),
+      signal: AbortSignal.timeout(8000),
+    });
+    const json: any = await resp.json().catch(() => null);
+    if (!resp.ok || json?.ok === false || json?.success === false) {
+      return {
+        ok: false,
+        messageBn: json?.message || json?.error || `ওয়েবহুক টেস্ট ব্যর্থ (HTTP ${resp.status})।`,
+        raw: json,
+      };
+    }
+    return {
+      ok: true,
+      messageBn: json?.message || 'SendX BD ওয়েবহুক টেস্ট সফল হয়েছে।',
+      raw: json,
+    };
+  } catch (err: any) {
+    return { ok: false, messageBn: err?.message || 'SendX BD ওয়েবহুক টেস্ট ব্যর্থ হয়েছে।' };
+  }
+}
+
 export async function fetchProviderRealBalance(params: {
   provider: SMSServiceProvider | string;
   apiKey: string;
@@ -421,6 +604,147 @@ export async function fetchProviderRealBalance(params: {
   try {
     let parsedBalance: number | null = null;
     let rawText = '';
+
+    if (meta.id === 'sendx_bd') {
+      const resp = await doFetch(buildSendxSafeUrl('/api/v1/balance'), {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      const json: any = await resp.json().catch(() => null);
+      rawText = json ? JSON.stringify(json) : await resp.text().catch(() => '');
+      const root = json?.data && typeof json.data === 'object' ? json.data : json;
+      const explicitFail =
+        json?.ok === false ||
+        json?.success === false ||
+        Boolean(json?.error && !root?.balance && root?.balance !== 0);
+
+      if (!resp.ok || explicitFail) {
+        const errText =
+          (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
+          json?.message ||
+          (resp.status === 401 || resp.status === 403
+            ? 'SendX BD API Key সঠিক নয় বা বাতিল হয়েছে।'
+            : `SendX BD যাচাই ব্যর্থ হয়েছে (HTTP ${resp.status})।`);
+        return {
+          ok: false,
+          snapshot: {
+            ...baseSnapshot,
+            integrationId: 'sendx_bd',
+            lastError: errText,
+          },
+          errorBn: errText,
+        };
+      }
+
+      if (!json || typeof json !== 'object') {
+        return {
+          ok: false,
+          snapshot: {
+            ...baseSnapshot,
+            integrationId: 'sendx_bd',
+            lastError: 'SendX BD থেকে অপ্রত্যাশিত উত্তর এসেছে।',
+          },
+          errorBn: 'SendX BD ব্যালেন্স API থেকে সঠিক JSON উত্তর পাওয়া যায়নি।',
+        };
+      }
+
+      const rawBal =
+        root?.balance ??
+        root?.balance_bdt ??
+        root?.wallet_balance ??
+        root?.credit ??
+        root?.credits ??
+        json?.balance ??
+        json?.balance_bdt;
+      parsedBalance = rawBal !== undefined ? parseNumericBalance(rawBal) : null;
+
+      const rawRem =
+        root?.remaining_sms ??
+        root?.sms_remaining ??
+        root?.remaining ??
+        root?.credits_remaining ??
+        json?.remaining_sms ??
+        json?.sms_remaining;
+      const parsedRemaining = rawRem !== undefined ? parseNumericBalance(rawRem) : null;
+
+      const isSandbox = detectSendxSandboxMode(key, json) || detectSendxSandboxMode(key, root);
+
+      const rawOnline =
+        root?.gateway_online ??
+        root?.device_online ??
+        root?.phone_online ??
+        root?.online ??
+        json?.gateway_online ??
+        json?.device_online ??
+        json?.phone_online;
+      const gatewayOnline = typeof rawOnline === 'boolean' ? rawOnline : null;
+
+      const deviceLabelRaw =
+        root?.gateway_device ??
+        root?.device_name ??
+        root?.device_label ??
+        json?.gateway_device ??
+        json?.device_name;
+      const gatewayDeviceLabel =
+        typeof deviceLabelRaw === 'string' && deviceLabelRaw.trim()
+          ? deviceLabelRaw.trim().slice(0, 80)
+          : null;
+
+      const planRaw = root?.plan_name ?? root?.plan ?? json?.plan_name ?? json?.plan;
+      const planName =
+        typeof planRaw === 'string' && planRaw.trim()
+          ? planRaw.trim().slice(0, 60)
+          : null;
+
+      const estimatedSmsRemaining =
+        parsedRemaining !== null
+          ? Math.max(0, Math.floor(parsedRemaining))
+          : parsedBalance !== null && rate !== null && rate > 0
+            ? Math.max(0, Math.floor(parsedBalance / rate))
+            : null;
+
+      // Require at least one valid balance/credit/status field so an unrelated 200 HTML/JSON never fakes Connected.
+      const hasRecognizedField =
+        parsedBalance !== null ||
+        parsedRemaining !== null ||
+        json?.ok === true ||
+        json?.success === true ||
+        typeof rawOnline === 'boolean' ||
+        isSandbox;
+
+      if (!hasRecognizedField) {
+        return {
+          ok: false,
+          snapshot: {
+            ...baseSnapshot,
+            integrationId: 'sendx_bd',
+            lastError: 'SendX BD উত্তরটি যাচাই করা যায়নি।',
+          },
+          errorBn: 'SendX BD API উত্তরটি সঠিক নয় — কোনো তথ্য সংযুক্ত হিসেবে সেভ হয়নি।',
+        };
+      }
+
+      return {
+        ok: true,
+        snapshot: {
+          ...baseSnapshot,
+          integrationId: 'sendx_bd',
+          supportsBalanceApi: true,
+          balanceBdt: parsedBalance,
+          remainingSms: parsedRemaining !== null ? Math.max(0, Math.floor(parsedRemaining)) : null,
+          estimatedSmsRemaining,
+          isSandbox,
+          gatewayOnline,
+          gatewayDeviceLabel,
+          planName,
+          rawResponse: rawText.slice(0, 140),
+        },
+      };
+    }
 
     if (meta.id === 'greenweb') {
       const resp = await doFetch(
@@ -509,13 +833,21 @@ export async function sendRawProviderSms(params: {
   apiUrl?: string;
   to: string;
   message: string;
+  category?: string;
+  idempotencyKey?: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ ok: boolean; gatewayResponse: string; errorReasonBn?: string }> {
+}): Promise<{
+  ok: boolean;
+  gatewayResponse: string;
+  errorReasonBn?: string;
+  externalMessageId?: string;
+  isSandbox?: boolean;
+}> {
   const doFetch = params.fetchImpl || fetch;
   const provider = String(params.provider || 'greenweb').toLowerCase();
   const key = String(params.apiKey || '').trim();
   const secret = String(params.apiSecret || '').trim();
-  const sender = String(params.senderId || 'KenaX BD').trim();
+  const sender = String(params.senderId || '').trim();
   const resolvedUrl = String(params.apiUrl || '').trim();
 
   const localPhone = normalizeBDPhoneComparable(params.to);
@@ -535,6 +867,70 @@ export async function sendRawProviderSms(params: {
   }
 
   try {
+    if (provider === 'sendx_bd') {
+      if (!key) {
+        return { ok: false, gatewayResponse: '', errorReasonBn: 'SendX BD API Key কনফিগার করা হয়নি।' };
+      }
+      const recipientForSendx = localPhone.startsWith('01') ? localPhone : formattedPhone;
+      const bodyPayload: Record<string, string> = {
+        to: recipientForSendx,
+        message: params.message,
+      };
+      if (sender && sender !== 'KenaX BD') {
+        bodyPayload.sender_id = sender;
+      }
+      if (params.category) {
+        bodyPayload.category = String(params.category);
+      }
+      if (params.idempotencyKey) {
+        bodyPayload.idempotency_key = String(params.idempotencyKey);
+      }
+
+      const r = await doFetch(buildSendxSafeUrl('/api/v1/sms/send'), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(bodyPayload),
+        signal: AbortSignal.timeout(10000),
+      });
+      const json: any = await r.json().catch(() => null);
+      const txt = json ? JSON.stringify(json) : await r.text().catch(() => '');
+      const root = json?.data && typeof json.data === 'object' ? json.data : json;
+      const explicitFail =
+        json?.ok === false ||
+        json?.success === false ||
+        String(root?.status || json?.status || '').toLowerCase() === 'failed' ||
+        String(root?.status || json?.status || '').toLowerCase() === 'error';
+      const ok = r.ok && !explicitFail;
+      const externalMessageId =
+        String(
+          root?.messageId ??
+            root?.message_id ??
+            root?.id ??
+            json?.messageId ??
+            json?.message_id ??
+            json?.id ??
+            ''
+        ).trim() || undefined;
+      const isSandbox = detectSendxSandboxMode(key, json) || detectSendxSandboxMode(key, root);
+      const errMsg =
+        (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
+        json?.message ||
+        txt.slice(0, 140) ||
+        `SendX BD HTTP ${r.status}`;
+
+      return {
+        ok,
+        gatewayResponse: txt.slice(0, 180),
+        errorReasonBn: ok ? undefined : errMsg,
+        externalMessageId,
+        isSandbox,
+      };
+    }
+
     if (provider === 'greenweb') {
       const u = new URL(resolvedUrl || 'https://api.greenweb.com.bd/api.php');
       u.searchParams.set('token', key);

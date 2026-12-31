@@ -85,8 +85,9 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
   const [flushingQuiet, setFlushingQuiet] = useState(false);
 
   const [connected, setConnected] = useState(false);
-  const [providerNameBn, setProviderNameBn] = useState('Greenweb BD');
-  const [senderIdLabel, setSenderIdLabel] = useState('KenaX BD');
+  const [providerNameBn, setProviderNameBn] = useState('SMS গেটওয়ে');
+  const [senderIdLabel, setSenderIdLabel] = useState('');
+  const [isSandboxMode, setIsSandboxMode] = useState(false);
   const [balance, setBalance] = useState<SMSBalanceSnapshot | null>(null);
   const [quietQueueCount, setQuietQueueCount] = useState(0);
 
@@ -132,7 +133,8 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
       if (statusRes?.success) {
         setConnected(Boolean(statusRes.connected));
         setProviderNameBn(statusRes.integration?.providerNameBn || 'SMS গেটওয়ে');
-        setSenderIdLabel(statusRes.integration?.senderId || 'KenaX BD');
+        setSenderIdLabel(String(statusRes.integration?.senderId || '').trim());
+        setIsSandboxMode(Boolean(statusRes.integration?.isSandbox || statusRes.balance?.isSandbox));
         setBalance(statusRes.balance || null);
         setQuietQueueCount(Number(statusRes.quietQueueCount || 0));
       } else {
@@ -382,8 +384,16 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
                 connected ? 'bg-emerald-500' : 'bg-slate-400'
               }`}
             />
-            {connected ? `${providerNameBn} · ${senderIdLabel}` : 'সংযুক্ত নয়'}
+            {connected
+              ? `${providerNameBn}${senderIdLabel ? ` · ${senderIdLabel}` : ''}`
+              : 'সংযুক্ত নয়'}
           </span>
+
+          {connected && isSandboxMode && (
+            <span className="inline-flex items-center px-2.5 py-1.5 rounded-xl text-xs font-bold border bg-amber-50 border-amber-300 text-amber-900">
+              স্যান্ডবক্স (TEST)
+            </span>
+          )}
 
           {onNavigateToIntegration && (
             <button
@@ -441,6 +451,11 @@ export const AdminSMSGateway: React.FC<AdminSMSGatewayProps> = ({
           <div className="text-2xl font-extrabold text-emerald-700 mt-1">
             {toBanglaDigits(figures.successCount)}
           </div>
+          {(figures.simulatedCount ?? 0) > 0 && (
+            <div className="text-[11px] font-semibold text-amber-800 mt-0.5">
+              স্যান্ডবক্স: {toBanglaDigits(figures.simulatedCount ?? 0)}
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl border border-[#EAE0C8] bg-white p-4 shadow-2xs">

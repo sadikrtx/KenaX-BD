@@ -265,7 +265,7 @@ import {
   stripStaffSecrets,
   getStaffSessionRemainingMs,
 } from './lib/passwordHash';
-import { addAddressWithoutDuplicates } from './utils/addressUtils';
+import { addAddressWithoutDuplicates, isSameAddress } from './utils/addressUtils';
 import {
   buildAdminUrlWithDestination,
   isAdminRoutePath,
@@ -1716,7 +1716,13 @@ export default function App() {
   };
 
   const handleDeleteAddress = (id: string) => {
-    setSavedAddresses((prev) => prev.filter((a) => a.id !== id));
+    setSavedAddresses((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (!target) return prev.filter((a) => a.id !== id);
+      // Remove the deleted address and any hidden duplicate of the same physical address
+      // so deleting does not resurrect a hidden copy after explicit user confirmation.
+      return prev.filter((a) => a.id !== id && !isSameAddress(a, target));
+    });
   };
 
   // Customer Dashboard active tab control (orders / addresses / wishlist / cart)
@@ -3995,7 +4001,7 @@ export default function App() {
     if (newOrder.fullAddress && newOrder.fullAddress.trim().length > 3) {
       const orderDeliveryAddr: DeliveryAddress = {
         id: 'addr-' + Date.now(),
-        label: 'Home / Delivery',
+        label: 'ডেলিভারি',
         fullName: newOrder.deliveryName || newOrder.customerName,
         recipientName: newOrder.deliveryName || newOrder.customerName,
         mobileNumber: newOrder.deliveryMobile || newOrder.customerMobile,
@@ -5944,6 +5950,9 @@ export default function App() {
             onOrderPlaced={handleOrderPlaced}
             onClose={handleCloseCheckout}
             savedAddresses={savedAddresses}
+            onAddAddress={handleAddAddress}
+            onUpdateAddress={handleUpdateAddress}
+            onDeleteAddress={handleDeleteAddress}
             defaultInsideCityFee={siteSettings.insideDhakaDeliveryFee}
             defaultOutsideCityFee={siteSettings.outsideDhakaDeliveryFee}
             currentCustomer={currentCustomer}
@@ -6127,6 +6136,9 @@ export default function App() {
             orderSource={checkoutOrderSource}
             onOrderPlaced={handleOrderPlaced}
             savedAddresses={savedAddresses}
+            onAddAddress={handleAddAddress}
+            onUpdateAddress={handleUpdateAddress}
+            onDeleteAddress={handleDeleteAddress}
             defaultInsideCityFee={siteSettings.insideDhakaDeliveryFee}
             defaultOutsideCityFee={siteSettings.outsideDhakaDeliveryFee}
             currentCustomer={currentCustomer}

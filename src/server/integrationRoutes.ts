@@ -27,10 +27,16 @@ import { appendActivityLogToStore } from '../db/activityLogs.ts';
 import { getAdminFirestore } from '../lib/firebase-admin.ts';
 import { generateMuseApiKey, readMuseIntegrationConfig, verifyMuseApiKey } from '../db/museIntegration.ts';
 import { getAllProductsFromSQL } from '../db/products.ts';
-import { fetchProviderRealBalance, saveStoredSmsBalanceSnapshot } from '../db/sms.ts';
+import {
+  fetchProviderRealBalance,
+  getStoredSmsBalanceSnapshot,
+  saveStoredSmsBalanceSnapshot,
+  SENDX_API_BASE,
+} from '../db/sms.ts';
 import { getSmsProviderMeta } from '../lib/smsAutomationHelpers.ts';
 import {
   getPayVerifyRecordKeyForEnv,
+  getSendXRecordKeyForEnv,
   prefixAlertMessageForEnv,
   resolveServerRequestEnv,
   type AppEnv,
@@ -821,6 +827,81 @@ export async function runConnectorTest(params: {
         status: 'error',
         httpStatus: resp.status,
         messageBn: json?.description || 'Telegram Bot Token সঠিক নয় — কোনো তথ্য সংযুক্ত হিসেবে সেভ হয়নি।',
+      };
+    }
+
+    if (id === 'sendx_bd') {
+      const apiKey = String(secrets.apiKey || '').trim();
+      const senderId = String(publicConfig.senderId || '').trim();
+      if (!apiKey) {
+        return {
+          ok: false,
+          status: 'error',
+          messageBn: 'SendX BD API Key দিন — কোনো তথ্য সংযুক্ত হিসেবে সেভ হয়নি।',
+        };
+      }
+
+      const balRes = await fetchProviderRealBalance({
+        provider: 'sendx_bd',
+        apiKey,
+        apiUrl: SENDX_API_BASE,
+        fetchImpl: doFetch,
+      });
+
+      if (!balRes.ok) {
+        return {
+          ok: false,
+          status: 'error',
+          messageBn:
+            balRes.errorBn ||
+            'SendX BD সংযোগ যাচাই ব্যর্থ হয়েছে — API Key সঠিক নয় বা সার্ভার সাড়া দেয়নি।',
+        };
+      }
+
+      const snap = balRes.snapshot;
+      saveStoredSmsBalanceSnapshot(snap);
+      const isSandbox = Boolean(snap.isSandbox);
+      const balLabel =
+        isSandbox
+          ? 'স্যান্ডবক্স (ব্যালেন্স কাটা হয় না)'
+          : snap.balanceBdt !== null
+            ? `৳${snap.balanceBdt.toFixed(2)}`
+            : snap.remainingSms !== null
+              ? `${snap.remainingSms} টি SMS`
+              : 'তথ্য পাওয়া যায়নি';
+
+      return {
+        ok: true,
+        status: 'connected',
+        publicPatch: {
+          provider: 'sendx_bd',
+          providerNameBn: 'SendX BD',
+          senderId,
+          apiUrl: SENDX_API_BASE,
+          supportsBalanceApi: true,
+          isSandbox,
+          lastBalanceBdt: snap.balanceBdt,
+          remainingSms: snap.remainingSms ?? null,
+          gatewayOnline: snap.gatewayOnline ?? null,
+          gatewayDeviceLabel: snap.gatewayDeviceLabel ?? null,
+          planName: snap.planName ?? null,
+          lastBalanceCheckedAt: snap.lastCheckedAt,
+          rechargeGuideBn: snap.rechargeGuideBn,
+          rechargeUrl: snap.rechargeUrl || SENDX_API_BASE,
+        },
+        extraMetrics: {
+          provider: 'SendX BD',
+          mode: isSandbox ? 'sandbox' : 'live',
+          isSandbox,
+          balance: balLabel,
+          remainingSms: snap.remainingSms ?? null,
+          gatewayOnline: snap.gatewayOnline ?? null,
+          gatewayDeviceLabel: snap.gatewayDeviceLabel ?? null,
+          planName: snap.planName ?? null,
+        },
+        messageBn: isSandbox
+          ? 'SendX BD স্যান্ডবক্স মোডে যাচাই ও সংযুক্ত হয়েছে (সিমুলেটেড ডেলিভারি — আসল SMS যাবে না, ব্যালেন্স কাটা হবে না)।'
+          : `SendX BD সংযোগ যাচাই সফল হয়েছে${snap.balanceBdt !== null ? ` (ব্যালেন্স: ৳${snap.balanceBdt.toFixed(2)})` : ''}।`,
       };
     }
 
@@ -1991,8 +2072,12 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
   // =========================================================================
   // AUTHENTICATED STAFF ROUTES (Sidebar Gating & Couriers — NO SECRETS)
   // =========================================================================
-  app.get('/api/integrations/gated-tabs', deps.requireAuthenticatedStaff, (_req, res) => {
-    const snapshot = store.getAllPublicStates();
+  app.get('/api/integrations/gated-tabs', deps.requireAuthenticatedStaff, (req, res) => {
+    const appEnv = resolveServerRequestEnv({
+      headers: req?.headers,
+      queryEnv: req?.query?.env,
+    });
+    const snapshot = store.getAllPublicStates(appEnv);
     res.json({
       ok: true,
       gatedTabs: snapshot.gatedTabs,
@@ -2014,7 +2099,11 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
     });
 
   const resolveRecordStorageId = (id: string, appEnv: AppEnv): string =>
-    id === 'payverify' ? getPayVerifyRecordKeyForEnv(appEnv) : id;
+    id === 'payverify'
+      ? getPayVerifyRecordKeyForEnv(appEnv)
+      : id === 'sendx_bd'
+        ? getSendXRecordKeyForEnv(appEnv)
+        : id;
 
   // =========================================================================
   // SUPER ADMIN ONLY INTEGRATION HUB ROUTES
@@ -2454,10 +2543,23 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         }
         reg.records[storageId].lastTestMessageBn = 'সংযোগ বিচ্ছিন্ন করা হয়েছে এবং Store Key মুছে ফেলা হয়েছে';
       }
+      if (id === 'sendx_bd') {
+        const storedSnap = getStoredSmsBalanceSnapshot();
+        if (storedSnap?.integrationId === 'sendx_bd' || storedSnap?.provider === 'sendx_bd') {
+          saveStoredSmsBalanceSnapshot(null);
+        }
+        reg.records[storageId].lastTestMessageBn = 'SendX BD সংযোগ বিচ্ছিন্ন করা হয়েছে — SMS পাঠানো বন্ধ আছে।';
+      }
       store.writeRegistry(reg);
     } else if (cat) {
       if (id === 'payverify') {
         store.revokeSecrets(storageId);
+      }
+      if (id === 'sendx_bd') {
+        const storedSnap = getStoredSmsBalanceSnapshot();
+        if (storedSnap?.integrationId === 'sendx_bd' || storedSnap?.provider === 'sendx_bd') {
+          saveStoredSmsBalanceSnapshot(null);
+        }
       }
       store.upsertRecord({
         id: storageId,
@@ -2468,7 +2570,7 @@ export function mountIntegrationRoutes(app: express.Express, deps: IntegrationRo
         lastTestMessageBn: 'সংযোগ বিচ্ছিন্ন করা হয়েছে',
         lastActivityAt: null,
         lastActivitySummary: null,
-        publicConfig: id === 'payverify' ? { environment: appEnv } : {},
+        publicConfig: id === 'payverify' || id === 'sendx_bd' ? { environment: appEnv } : {},
         secretMeta: {},
         updatedAt: now,
       });

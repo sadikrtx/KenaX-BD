@@ -1,4 +1,5 @@
 import type { CustomerRecord, DeliveryAddress, Order } from '../types/index.ts';
+import { dedupeAddressesForDisplay } from './addressUtils.ts';
 
 const BENGALI_DIGITS: Record<string, string> = {
   '০': '0',
@@ -201,23 +202,15 @@ export function mergeAliasList(
 export function mergeDeliveryAddresses(
   ...addressLists: Array<Array<DeliveryAddress | any> | undefined | null>
 ): DeliveryAddress[] {
-  const result: DeliveryAddress[] = [];
-  const seen = new Set<string>();
-
+  const combined: DeliveryAddress[] = [];
   for (const list of addressLists) {
     if (!Array.isArray(list)) continue;
     for (const addr of list) {
       if (!addr || typeof addr !== 'object') continue;
-      const full = String(addr.fullAddress || addr.address || '').trim();
-      if (!full) continue;
-      const key = `${full.toLowerCase()}|${String(addr.district || '').trim().toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(addr);
+      combined.push(addr);
     }
   }
-
-  return result;
+  return dedupeAddressesForDisplay(combined);
 }
 
 export function buildAddressFromOrder(order?: Partial<Order> | any | null): DeliveryAddress | null {

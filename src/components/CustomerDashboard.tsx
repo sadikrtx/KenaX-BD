@@ -34,6 +34,13 @@ import { useLanguage } from '../context/LanguageContext';
 import { formatOrderItemVariantLabel } from '../utils/variantSystem';
 import { useHistoryModal } from '../utils/navigationHistory';
 import emptyCartFlatlayImg from '../assets/images/empty_cart_flatlay_1795335560566.jpg';
+import {
+  dedupeAddressesForDisplay,
+  findMatchingAddress,
+  formatShortAddressLine,
+  getAddressTypeLabel,
+  maskPhoneForDisplay,
+} from '../utils/addressUtils';
 
 interface CustomerDashboardProps {
   orders: Order[];
@@ -110,7 +117,15 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
   const [district, setDistrict] = useState('Dhaka');
   const [upazila, setUpazila] = useState('Dhanmondi');
   const [fullAddress, setFullAddress] = useState('');
+  const [postalCode, setPostalCode] = useState('');
   const [isDefaultAddr, setIsDefaultAddr] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [addressNotice, setAddressNotice] = useState<string | null>(null);
+
+  const visibleSavedAddresses = useMemo(
+    () => dedupeAddressesForDisplay(savedAddresses || []),
+    [savedAddresses]
+  );
 
   const availableDistricts =
     division && BANGLADESH_LOCATIONS[division]
@@ -166,7 +181,9 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     setDistrict('Dhaka');
     setUpazila('Dhanmondi');
     setFullAddress('');
-    setIsDefaultAddr(savedAddresses.length === 0);
+    setPostalCode('');
+    setIsDefaultAddr(visibleSavedAddresses.length === 0);
+    setAddressNotice(null);
     setShowAddressModal(true);
   };
 
@@ -192,7 +209,9 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     setDistrict(dist);
     setUpazila(upz);
     setFullAddress(addr.fullAddress || '');
+    setPostalCode(addr.postalCode || '');
     setIsDefaultAddr(Boolean(addr.isDefault));
+    setAddressNotice(null);
     setShowAddressModal(true);
   };
 
@@ -224,8 +243,14 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
         district,
         upazila,
         fullAddress: fullAddress.trim(),
+        postalCode: postalCode.trim() || undefined,
         isDefault: isDefaultAddr,
       };
+      const otherAddrs = savedAddresses.filter((a) => a.id !== editingAddressId);
+      if (findMatchingAddress(otherAddrs, updatedAddr)) {
+        setAddressFormError('এই ঠিকানা আগেই সেভ করা আছে');
+        return;
+      }
       if (onUpdateAddress) onUpdateAddress(updatedAddr);
       else onAddAddress(updatedAddr);
     } else {
@@ -238,14 +263,26 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
         district,
         upazila,
         fullAddress: fullAddress.trim(),
-        isDefault: savedAddresses.length === 0 || isDefaultAddr,
+        postalCode: postalCode.trim() || undefined,
+        isDefault: visibleSavedAddresses.length === 0 || isDefaultAddr,
       };
+      if (findMatchingAddress(savedAddresses, newAddr)) {
+        setAddressFormError(null);
+        setAddressNotice('এই ঠিকানা আগেই সেভ করা আছে');
+        setShowAddressModal(false);
+        setEditingAddressId(null);
+        setFullAddress('');
+        setPostalCode('');
+        return;
+      }
       onAddAddress(newAddr);
     }
 
+    setAddressNotice(null);
     setShowAddressModal(false);
     setEditingAddressId(null);
     setFullAddress('');
+    setPostalCode('');
   };
 
   const [isSyncing, setIsSyncing] = useState(false);
@@ -496,7 +533,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
           {[
             { id: 'orders' as const, label: t('অর্ডারসমূহ', 'Orders'), count: customerOrders.length, icon: Package },
             { id: 'cart' as const, label: t('কার্ট', 'Cart'), count: totalCartCount, icon: ShoppingCart },
-            { id: 'addresses' as const, label: t('ঠিকানা', 'Addresses'), count: savedAddresses.length, icon: MapPin },
+            { id: 'addresses' as const, label: t('ঠিকানা', 'Addresses'), count: visibleSavedAddresses.length, icon: MapPin },
             { id: 'wishlist' as const, label: t('উইশলিস্ট', 'Wishlist'), count: wishlist.length, icon: Heart },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -777,7 +814,24 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
               </button>
             </div>
 
-            {savedAddresses.length === 0 ? (
+            {addressNotice && (
+              <div
+                role="status"
+                className="px-3.5 py-2.5 rounded-xl bg-[#FFF9EC] border border-[#F2A007]/45 text-[#9A3412] text-xs font-semibold flex items-center justify-between gap-2"
+              >
+                <span>{addressNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setAddressNotice(null)}
+                  className="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                  aria-label={t('বন্ধ করুন', 'Close')}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {visibleSavedAddresses.length === 0 ? (
               <div className="bg-white rounded-xl border border-[#EDE7DD] p-8 text-center space-y-3">
                 <p className="text-sm text-[#5C5A57]">
                   {t('এখনও কোনো ঠিকানা সংরক্ষণ করা হয়নি।', 'No saved addresses yet.')}
@@ -785,54 +839,100 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {savedAddresses.map((addr) => (
-                  <div
-                    key={addr.id}
-                    className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] p-5 flex flex-col justify-between gap-3"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C]">
-                          {addr.label === 'Office' ? (
-                            <Briefcase className="w-3.5 h-3.5" />
-                          ) : (
-                            <Home className="w-3.5 h-3.5" />
-                          )}
-                          <span>{addr.label}</span>
-                        </span>
-                        {addr.isDefault && (
-                          <span className="px-2 py-0.5 rounded-md bg-[#ECF5F3] text-[#0E6B5C] text-[10px] font-bold">
-                            {t('ডিফল্ট', 'Default')}
+                {visibleSavedAddresses.map((addr) => {
+                  const isConfirming = confirmDeleteId === addr.id;
+                  const typeLabel = getAddressTypeLabel(addr.label, language === 'bn');
+                  const rawLblLow = String(addr.label || '').trim().toLowerCase();
+                  const recipient = String(
+                    addr.recipientName || addr.fullName || currentCustomer?.name || ''
+                  ).trim();
+                  const maskedPhone = maskPhoneForDisplay(
+                    addr.recipientPhone || addr.mobileNumber || ''
+                  );
+                  const shortLine = formatShortAddressLine(addr);
+
+                  return (
+                    <div
+                      key={addr.id}
+                      className="bg-white rounded-xl border border-[#EDE7DD] shadow-[0_4px_20px_-4px_rgba(27,27,27,0.06)] p-5 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0E6B5C]">
+                            {rawLblLow === 'office' || rawLblLow === 'অফিস' ? (
+                              <Briefcase className="w-3.5 h-3.5" />
+                            ) : rawLblLow === 'home' || rawLblLow === 'বাসা' ? (
+                              <Home className="w-3.5 h-3.5" />
+                            ) : (
+                              <MapPin className="w-3.5 h-3.5" />
+                            )}
+                            <span>{typeLabel}</span>
                           </span>
+                          {addr.isDefault && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#ECF5F3] text-[#0E6B5C] text-[10px] font-bold">
+                              {t('ডিফল্ট', 'Default')}
+                            </span>
+                          )}
+                        </div>
+                        {recipient && <p className="text-sm font-bold text-[#1B1B1B]">{recipient}</p>}
+                        {maskedPhone && (
+                          <p className="text-xs font-mono text-[#5C5A57] tabular-nums">{maskedPhone}</p>
+                        )}
+                        <p className="text-xs text-[#5C5A57] leading-relaxed break-words">
+                          {shortLine}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#EDE7DD]">
+                        {isConfirming ? (
+                          <>
+                            <span className="text-xs font-semibold text-[#9A3412]">
+                              {t('মুছে ফেলবেন?', 'Delete address?')}
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-3 py-1.5 rounded-lg border border-[#EDE7DD] text-xs font-semibold text-[#5C5A57] hover:text-[#1B1B1B] cursor-pointer"
+                              >
+                                {t('না', 'Cancel')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (addr.id) onDeleteAddress(addr.id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer"
+                              >
+                                {t('হ্যাঁ, মুছুন', 'Delete')}
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditModal(addr)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] text-xs font-semibold cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{t('এডিট', 'Edit')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(addr.id || null)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[#EDE7DD] text-[#5C5A57] hover:text-[#B91C1C] text-xs font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t('মুছুন', 'Delete')}</span>
+                            </button>
+                          </div>
                         )}
                       </div>
-                      <p className="text-sm font-bold text-[#1B1B1B]">{addr.recipientName}</p>
-                      <p className="text-xs text-[#5C5A57]">{addr.recipientPhone}</p>
-                      <p className="text-xs text-[#5C5A57]">
-                        {addr.fullAddress}, {addr.upazila}, {addr.district}, {addr.division}
-                      </p>
                     </div>
-
-                    <div className="flex items-center gap-2 pt-3 border-t border-[#EDE7DD]">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditModal(addr)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border-[1.5px] border-[#0E6B5C] text-[#0E6B5C] text-xs font-semibold cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>{t('এডিট', 'Edit')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteAddress(addr.id)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[#EDE7DD] text-[#5C5A57] hover:text-[#1B1B1B] text-xs font-semibold cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{t('মুছুন', 'Delete')}</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1111,6 +1211,21 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                   onChange={(e) => setFullAddress(e.target.value)}
                   placeholder={t('বাসা নং, রোড নং, এলাকার নাম...', 'House, road, landmark...')}
                   className="w-full px-3 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#1B1B1B] mb-1">
+                  {t('পোস্ট কোড (ঐচ্ছিক)', 'Postal Code (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={postalCode}
+                  onChange={(e) => setPostalCode(e.target.value.replace(/[^\d০-৯]/g, ''))}
+                  placeholder="1207"
+                  className="w-full sm:w-40 px-3 py-2.5 rounded-xl border border-[#EDE7DD] bg-white text-xs text-[#1B1B1B] focus:outline-none focus:border-[#0E6B5C]"
                 />
               </div>
 

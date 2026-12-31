@@ -22,6 +22,8 @@ import {
   Wallet,
   FileText,
   Loader2,
+  MapPin,
+  Pencil,
 } from 'lucide-react';
 import {
   Order,
@@ -124,6 +126,13 @@ import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
 import { PayVerifyCheckoutModal } from './PayVerifyCheckoutModal';
 import { resolveSurfacePaymentOptions } from '../utils/paymentOptionsMaster';
 import { formatTaka } from '../utils/formatters';
+import {
+  dedupeAddressesForDisplay,
+  findMatchingAddress,
+  formatShortAddressLine,
+  getAddressTypeLabel,
+  maskPhoneForDisplay,
+} from '../utils/addressUtils';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -134,6 +143,9 @@ interface CheckoutModalProps {
   couponCode?: string;
   onOrderPlaced: (order: Order) => Promise<Order | void> | void;
   savedAddresses?: DeliveryAddress[];
+  onAddAddress?: (addr: DeliveryAddress) => void;
+  onUpdateAddress?: (addr: DeliveryAddress) => void;
+  onDeleteAddress?: (id: string) => void;
   defaultInsideCityFee?: number;
   defaultOutsideCityFee?: number;
   currentCustomer?: CustomerRecord | null;
@@ -193,6 +205,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   couponCode,
   onOrderPlaced,
   savedAddresses = [],
+  onAddAddress,
+  onUpdateAddress,
+  onDeleteAddress,
   defaultInsideCityFee = 60,
   defaultOutsideCityFee = 120,
   currentCustomer,
@@ -816,6 +831,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Address presets
   const [selectedAddressPreset, setSelectedAddressPreset] = useState<string>('custom');
+  const [newAddressLabel, setNewAddressLabel] = useState<'Home' | 'Office' | 'Other'>('Home');
+  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
+  const [confirmDeleteAddressId, setConfirmDeleteAddressId] = useState<string | null>(null);
+  const [addressActionNotice, setAddressActionNotice] = useState<{
+    type: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const visibleSavedAddresses = useMemo(
+    () => dedupeAddressesForDisplay(savedAddresses || []),
+    [savedAddresses]
+  );
 
   // Quiet Incomplete Order Lead Capture Session (Store Checkout -> /incompleteOrders)
   const createSessionState = () => {
@@ -860,13 +887,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setDeliveryName(currentCustomer.name || '');
       setDeliveryMobile(currentCustomer.mobile || '');
 
-      const defaultAddr = currentCustomer.savedAddresses?.find((a) => a.isDefault) || currentCustomer.savedAddresses?.[0];
+      const sourceAddrs =
+        visibleSavedAddresses.length > 0
+          ? visibleSavedAddresses
+          : dedupeAddressesForDisplay(currentCustomer.savedAddresses || []);
+      const defaultAddr = sourceAddrs.find((a) => a.isDefault) || sourceAddrs[0];
       if (defaultAddr) {
+        setSelectedAddressPreset(defaultAddr.id || '');
         setDivision(defaultAddr.division || 'Dhaka');
         setDistrict(defaultAddr.district || 'Dhaka');
         setUpazila(defaultAddr.upazila || 'Dhanmondi');
         setArea(defaultAddr.area || '');
+        setHouseRoad(defaultAddr.houseRoad || '');
         setFullAddress(defaultAddr.fullAddress || '');
+        setPostalCode(defaultAddr.postalCode || '');
       }
     }
   }, [currentCustomer, isOpen]);
@@ -912,16 +946,106 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Handle Preset Address Selection from actual saved addresses
   const applyPresetAddress = (addr: DeliveryAddress) => {
-    setSelectedAddressPreset(addr.id);
-    setDeliveryName(addr.recipientName || customerName);
-    setDeliveryMobile(addr.recipientPhone || customerMobile);
+    setSelectedAddressPreset(addr.id || '');
+    setEditingAddressId(null);
+    setConfirmDeleteAddressId(null);
+    setAddressActionNotice(null);
+    setDeliveryName(addr.recipientName || addr.fullName || customerName);
+    setDeliveryMobile(addr.recipientPhone || addr.mobileNumber || customerMobile);
     if (addr.division) setDivision(addr.division);
     if (addr.district) setDistrict(addr.district);
     if (addr.upazila) setUpazila(addr.upazila);
-    if (addr.area) setArea(addr.area);
-    if (addr.houseRoad) setHouseRoad(addr.houseRoad);
-    if (addr.fullAddress) setFullAddress(addr.fullAddress);
-    if (addr.postalCode) setPostalCode(addr.postalCode);
+    setArea(addr.area || '');
+    setHouseRoad(addr.houseRoad || '');
+    setFullAddress(addr.fullAddress || '');
+    setPostalCode(addr.postalCode || '');
+  };
+
+  const handleSaveCurrentAddress = () => {
+    const trimmedFull = fullAddress.trim();
+    if (trimmedFull.length < 3) {
+      setAddressActionNotice({
+        type: 'error',
+        text: t('সম্পূর্ণ ঠিকানা লিখুন।', 'Please enter the full address.'),
+      });
+      return;
+    }
+
+    const candidate: DeliveryAddress = {
+      id: editingAddressId || `addr-${Date.now()}`,
+      label: newAddressLabel,
+      fullName: (deliveryName || customerName).trim(),
+      recipientName: (deliveryName || customerName).trim() || t('ক্রেতা', 'Customer'),
+      mobileNumber: (deliveryMobile || customerMobile).trim(),
+      recipientPhone: (deliveryMobile || customerMobile).trim(),
+      division,
+      district,
+      upazila,
+      area: area.trim(),
+      houseRoad: houseRoad.trim(),
+      fullAddress: trimmedFull,
+      postalCode: postalCode.trim() || undefined,
+      isDefault:
+        editingAddressId
+          ? Boolean(savedAddresses.find((a) => a.id === editingAddressId)?.isDefault)
+          : visibleSavedAddresses.length === 0,
+    };
+
+    if (editingAddressId && onUpdateAddress) {
+      const otherAddrs = savedAddresses.filter((a) => a.id !== editingAddressId);
+      const dupMatch = findMatchingAddress(otherAddrs, candidate);
+      if (dupMatch) {
+        const displayMatch =
+          visibleSavedAddresses.find((a) => a.id === dupMatch.id) || dupMatch;
+        applyPresetAddress(displayMatch);
+        setAddressActionNotice({
+          type: 'info',
+          text: 'এই ঠিকানা আগেই সেভ করা আছে',
+        });
+        return;
+      }
+      onUpdateAddress(candidate);
+      setSelectedAddressPreset(candidate.id || '');
+      setEditingAddressId(null);
+      setAddressActionNotice({
+        type: 'success',
+        text: t('ঠিকানা আপডেট হয়েছে', 'Address updated'),
+      });
+      return;
+    }
+
+    if (!onAddAddress) return;
+    const existingMatch = findMatchingAddress(savedAddresses, candidate);
+    if (existingMatch) {
+      const displayMatch =
+        visibleSavedAddresses.find((a) => a.id === existingMatch.id) ||
+        findMatchingAddress(visibleSavedAddresses, candidate) ||
+        existingMatch;
+      setEditingAddressId(null);
+      setConfirmDeleteAddressId(null);
+      setSelectedAddressPreset(displayMatch.id || '');
+      setDeliveryName(displayMatch.recipientName || displayMatch.fullName || customerName);
+      setDeliveryMobile(displayMatch.recipientPhone || displayMatch.mobileNumber || customerMobile);
+      if (displayMatch.division) setDivision(displayMatch.division);
+      if (displayMatch.district) setDistrict(displayMatch.district);
+      if (displayMatch.upazila) setUpazila(displayMatch.upazila);
+      setArea(displayMatch.area || '');
+      setHouseRoad(displayMatch.houseRoad || '');
+      setFullAddress(displayMatch.fullAddress || '');
+      setPostalCode(displayMatch.postalCode || '');
+      setAddressActionNotice({
+        type: 'info',
+        text: 'এই ঠিকানা আগেই সেভ করা আছে',
+      });
+      return;
+    }
+
+    onAddAddress(candidate);
+    setSelectedAddressPreset(candidate.id || '');
+    setAddressActionNotice({
+      type: 'success',
+      text: t('ঠিকানা সেভ হয়েছে', 'Address saved'),
+    });
   };
 
   const subtotal = itemsList.reduce((acc, item) => acc + item.price * item.quantity, 0);
@@ -2062,49 +2186,222 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
             )}
 
-            {/* Quick Address Presets from real customer saved addresses */}
-            {savedAddresses && savedAddresses.length > 0 && (
-              <div>
-                <label className="text-xs font-semibold text-[#5C5A57] block mb-1.5">
-                  {t('সংরক্ষিত ঠিকানা:', 'Saved Address:')}
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {savedAddresses.map((addr) => (
-                    <button
-                      key={addr.id}
-                      type="button"
-                      onClick={() => applyPresetAddress(addr)}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border-[1.5px] transition-colors cursor-pointer ${
-                        selectedAddressPreset === addr.id
-                          ? 'bg-[#0E6B5C] border-[#0E6B5C] text-white'
-                          : 'bg-white border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3]'
-                      }`}
-                    >
-                      {addr.label === 'Home' ? (
-                        <Home className="w-3.5 h-3.5" />
-                      ) : (
-                        <Briefcase className="w-3.5 h-3.5" />
-                      )}
-                      <span>{addr.label === 'Home' ? t('বাসা', 'Home') : addr.label}</span>
-                    </button>
-                  ))}
+            {/* Quick Address Presets from deduplicated saved addresses */}
+            {visibleSavedAddresses.length > 0 && (
+              <div className="space-y-2" data-testid="checkout-saved-addresses">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-[#5C5A57]">
+                    {t('সংরক্ষিত ঠিকানা', 'Saved Address')}
+                  </label>
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedAddressPreset('custom');
+                      setEditingAddressId(null);
+                      setConfirmDeleteAddressId(null);
+                      setAddressActionNotice(null);
+                      setNewAddressLabel('Home');
                       setFullAddress('');
                       setHouseRoad('');
                       setArea('');
+                      setPostalCode('');
                     }}
-                    className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border-[1.5px] transition-colors cursor-pointer ${
-                      selectedAddressPreset === 'custom'
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                      selectedAddressPreset === 'custom' && !editingAddressId
                         ? 'bg-[#0E6B5C] border-[#0E6B5C] text-white'
                         : 'bg-white border-[#0E6B5C] text-[#0E6B5C] hover:bg-[#ECF5F3]'
                     }`}
                   >
-                    <span>{t('+ নতুন ঠিকানা', '+ New Address')}</span>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t('নতুন ঠিকানা', 'New Address')}</span>
                   </button>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {visibleSavedAddresses.map((addr, idx) => {
+                    const addrKey = addr.id || `saved-addr-${idx}`;
+                    const isSelected = selectedAddressPreset === addr.id;
+                    const typeLabel = getAddressTypeLabel(addr.label, isBn);
+                    const recipient = String(
+                      addr.recipientName || addr.fullName || customerName || ''
+                    ).trim();
+                    const maskedPhone = maskPhoneForDisplay(
+                      addr.recipientPhone || addr.mobileNumber || ''
+                    );
+                    const shortLine = formatShortAddressLine(addr);
+                    const isConfirmingDelete = confirmDeleteAddressId === addr.id;
+                    const rawLblLow = String(addr.label || '').trim().toLowerCase();
+
+                    return (
+                      <div
+                        key={addrKey}
+                        data-testid={`checkout-saved-address-card-${idx}`}
+                        className={`rounded-xl border transition-colors overflow-hidden ${
+                          isSelected
+                            ? 'bg-[#ECF5F3] border-[#0E6B5C] ring-1 ring-[#0E6B5C]/25'
+                            : 'bg-white border-[#EDE7DD] hover:border-[#0E6B5C]/60'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => applyPresetAddress(addr)}
+                          aria-pressed={isSelected}
+                          className="w-full text-left p-3 space-y-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0E6B5C]/40"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`inline-flex items-center gap-1 text-xs font-bold shrink-0 ${
+                                  isSelected ? 'text-[#0E6B5C]' : 'text-[#1B1B1B]'
+                                }`}
+                              >
+                                {rawLblLow === 'office' || rawLblLow === 'অফিস' ? (
+                                  <Briefcase className="w-3.5 h-3.5 text-[#0E6B5C]" />
+                                ) : rawLblLow === 'home' || rawLblLow === 'বাসা' ? (
+                                  <Home className="w-3.5 h-3.5 text-[#0E6B5C]" />
+                                ) : (
+                                  <MapPin className="w-3.5 h-3.5 text-[#0E6B5C]" />
+                                )}
+                                <span className="truncate">{typeLabel}</span>
+                              </span>
+                              {addr.isDefault && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#0E6B5C]/12 text-[#0E6B5C] text-[10px] font-bold whitespace-nowrap shrink-0">
+                                  {t('ডিফল্ট', 'Default')}
+                                </span>
+                              )}
+                            </div>
+
+                            <span
+                              className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                isSelected
+                                  ? 'bg-[#0E6B5C] border-[#0E6B5C] text-white'
+                                  : 'border-[#CBC5BB] bg-white'
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {isSelected && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
+                            </span>
+                          </div>
+
+                          {(recipient || maskedPhone) && (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                              {recipient && (
+                                <span className="font-semibold text-[#1B1B1B] truncate max-w-full">
+                                  {recipient}
+                                </span>
+                              )}
+                              {maskedPhone && (
+                                <span className="text-[11px] font-mono text-[#5C5A57] tabular-nums">
+                                  {maskedPhone}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          <p className="text-[11.5px] leading-[1.45] text-[#5C5A57] line-clamp-2 break-words">
+                            {shortLine}
+                          </p>
+                        </button>
+
+                        {(onUpdateAddress || onDeleteAddress) && addr.id && (
+                          <div className="px-3 py-1.5 border-t border-[#EDE7DD]/80 bg-[#FAF6F0]/60 flex items-center justify-between gap-2">
+                            {isConfirmingDelete ? (
+                              <div className="flex items-center justify-between gap-2 w-full">
+                                <span className="text-[11px] font-semibold text-[#9A3412]">
+                                  {t('মুছে ফেলবেন?', 'Delete this?')}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteAddressId(null)}
+                                    className="px-2 py-1 rounded-md border border-[#EDE7DD] bg-white text-[11px] font-semibold text-[#5C5A57] hover:text-[#1B1B1B] cursor-pointer"
+                                  >
+                                    {t('না', 'Cancel')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteAddress?.(addr.id!);
+                                      setConfirmDeleteAddressId(null);
+                                      if (selectedAddressPreset === addr.id) {
+                                        setSelectedAddressPreset('custom');
+                                      }
+                                      if (editingAddressId === addr.id) {
+                                        setEditingAddressId(null);
+                                      }
+                                    }}
+                                    className="px-2 py-1 rounded-md bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {t('হ্যাঁ, মুছুন', 'Delete')}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-end gap-3 w-full">
+                                {onUpdateAddress && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      applyPresetAddress(addr);
+                                      setEditingAddressId(addr.id || null);
+                                      const lblLow = String(addr.label || '').toLowerCase();
+                                      setNewAddressLabel(
+                                        lblLow === 'office' || lblLow === 'অফিস'
+                                          ? 'Office'
+                                          : lblLow === 'other' || lblLow === 'অন্যান্য'
+                                            ? 'Other'
+                                            : 'Home'
+                                      );
+                                      setAddressActionNotice(null);
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0E6B5C] hover:underline cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>{t('এডিট', 'Edit')}</span>
+                                  </button>
+                                )}
+                                {onDeleteAddress && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteAddressId(addr.id || null)}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5C5A57] hover:text-[#B91C1C] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>{t('মুছুন', 'Delete')}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {addressActionNotice && (
+                  <div
+                    role="status"
+                    data-testid="checkout-address-notice"
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                      addressActionNotice.type === 'error'
+                        ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                        : addressActionNotice.type === 'info'
+                          ? 'bg-[#FFF9EC] border-[#F2A007]/45 text-[#9A3412]'
+                          : 'bg-[#ECF5F3] border-[#0E6B5C]/30 text-[#0E6B5C]'
+                    }`}
+                  >
+                    <span>{addressActionNotice.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAddressActionNotice(null)}
+                      aria-label={t('বন্ধ করুন', 'Close')}
+                      className="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2479,6 +2776,57 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                 return nodes;
               })()}
+
+              {/* Save / Update Address Action Bar (when adding a new address or editing a saved one) */}
+              {((onAddAddress && selectedAddressPreset === 'custom' && fullAddress.trim().length > 0) ||
+                (onUpdateAddress && editingAddressId)) && (
+                <div className="pt-2.5 border-t border-[#EDE7DD] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(['Home', 'Office', 'Other'] as const).map((lbl) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() => setNewAddressLabel(lbl)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          newAddressLabel === lbl
+                            ? 'bg-[#0E6B5C] border-[#0E6B5C] text-white'
+                            : 'bg-white border-[#EDE7DD] text-[#5C5A57] hover:border-[#0E6B5C]/60'
+                        }`}
+                      >
+                        {lbl === 'Home'
+                          ? t('বাসা', 'Home')
+                          : lbl === 'Office'
+                            ? t('অফিস', 'Office')
+                            : t('অন্যান্য', 'Other')}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {editingAddressId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAddressId(null);
+                          setAddressActionNotice(null);
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-[#EDE7DD] bg-white text-xs font-semibold text-[#5C5A57] hover:text-[#1B1B1B] cursor-pointer"
+                      >
+                        {t('বাতিল', 'Cancel')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="checkout-save-address-btn"
+                      onClick={handleSaveCurrentAddress}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#0E6B5C] hover:bg-[#0B564A] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {editingAddressId
+                        ? t('ঠিকানা আপডেট করুন', 'Update Address')
+                        : t('ঠিকানা সেভ করুন', 'Save Address')}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Create an Account Checkbox for Guests */}
               {!currentCustomer ? (

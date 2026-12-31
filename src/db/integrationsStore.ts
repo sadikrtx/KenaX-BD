@@ -20,7 +20,7 @@ import {
 } from '../lib/integrationCatalogue.ts';
 import { readMuseIntegrationConfig } from './museIntegration.ts';
 import { getAdminFirestore } from '../lib/firebase-admin.ts';
-import { getPayVerifyRecordKeyForEnv, type AppEnv } from '../lib/appEnv.ts';
+import { getPayVerifyRecordKeyForEnv, getSendXRecordKeyForEnv, type AppEnv } from '../lib/appEnv.ts';
 
 export interface StoredIntegrationRecord {
   id: string;
@@ -958,7 +958,11 @@ export class IntegrationsStore {
 
     const builtIns: IntegrationPublicState[] = INTEGRATION_CATALOGUE.map((item) => {
       const storageId =
-        item.id === 'payverify' ? getPayVerifyRecordKeyForEnv(appEnv) : item.id;
+        item.id === 'payverify'
+          ? getPayVerifyRecordKeyForEnv(appEnv)
+          : item.id === 'sendx_bd'
+            ? getSendXRecordKeyForEnv(appEnv)
+            : item.id;
       const rec = reg.records[storageId];
       const status: IntegrationConnectionStatus = rec
         ? rec.disconnected
@@ -967,7 +971,7 @@ export class IntegrationsStore {
         : 'not_connected';
 
       const extraMetrics: Record<string, any> = { ...(rec?.extraMetrics || {}) };
-      if (item.id === 'payverify') {
+      if (item.id === 'payverify' || item.id === 'sendx_bd') {
         extraMetrics.environment = appEnv;
       }
       if (item.id === 'fcm_push') {
@@ -1115,7 +1119,7 @@ export class IntegrationsStore {
         chatBot: anyAiConnected,
         whatsapp: isTabLive('whatsapp'),
         telegram: isTabLive('telegram'),
-        sms: isTabLive('sms_gateway'),
+        sms: isTabLive('sendx_bd') || isTabLive('sms_gateway'),
         gmail: isTabLive('gmail'),
         resend: isTabLive('resend'),
         metaAds: isTabLive('meta_ads'),

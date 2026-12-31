@@ -3136,7 +3136,7 @@ export interface RolePermissions {
 
 export type PolicyTab = 'return' | 'exchange' | 'privacy' | 'terms' | 'refund' | 'faq' | string;
 
-export type SMSServiceProvider = 'android_sim' | 'greenweb' | 'mimsms' | 'reve' | 'bulksmsbd' | 'custom';
+export type SMSServiceProvider = 'sendx_bd' | 'android_sim' | 'greenweb' | 'mimsms' | 'reve' | 'bulksmsbd' | 'custom';
 
 export type SMSEventType =
   | 'order_placed'
@@ -3232,6 +3232,8 @@ export interface SMSLog {
   isTest?: boolean;
   isManual?: boolean;
   isAdminAlert?: boolean;
+  isSandbox?: boolean;
+  externalMessageId?: string;
   attemptCount?: number;
   retryAttempted?: boolean;
   retryReason?: string;
@@ -3268,10 +3270,16 @@ export interface SMSPermissionsConfig {
 export interface SMSBalanceSnapshot {
   provider: SMSServiceProvider;
   providerNameBn: string;
+  integrationId?: 'sendx_bd' | 'sms_gateway';
   supportsBalanceApi: boolean;
   balanceBdt: number | null;
   perSmsRateBdt: number | null;
   estimatedSmsRemaining: number | null;
+  remainingSms?: number | null;
+  isSandbox?: boolean;
+  gatewayOnline?: boolean | null;
+  gatewayDeviceLabel?: string | null;
+  planName?: string | null;
   lastCheckedAt: string | null;
   lastError?: string | null;
   rawResponse?: string;

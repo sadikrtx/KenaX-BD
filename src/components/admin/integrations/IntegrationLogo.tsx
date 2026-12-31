@@ -319,6 +319,15 @@ export const IntegrationLogo: React.FC<IntegrationLogoProps> = ({
         </svg>
       );
 
+    case 'sendx_bd':
+      return wrap(
+        'bg-[#0F766E]/12',
+        <svg viewBox="0 0 32 32" className={sz.icon} fill="none">
+          <path d="M5 9.5L26.5 6L18.5 26L14 17.5L5 9.5Z" fill="#0F766E" />
+          <path d="M26.5 6L14 17.5" stroke="#ECFDF5" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
+
     case 'sms_gateway':
       return wrap('bg-emerald-500/12', <MessageSquareText className={sz.icon} color="#059669" />);
 
