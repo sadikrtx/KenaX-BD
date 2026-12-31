@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v9-learning-v1-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v10-profilepic-v1-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -151,14 +151,45 @@ async function findExistingCommentReply(cfg, commentId, text, fetchImpl, custome
   return (await checkExistingCommentReply(cfg, commentId, text, fetchImpl, customerName)).id;
 }
 
+// PSID profile (name + profile picture). One invalid/permission-blocked
+// field must not kill the whole lookup: the old single request asked for
+// `name,first_name,last_name,profile_pic` and discarded everything unless a
+// name came back, so a pic-only success was lost. Try the documented PSID
+// fields first, then narrower variants, merging whatever Graph returns.
 async function fetchMessengerProfile(cfg, psid, fetchImpl) {
-  try {
-    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(psid)}?fields=name,first_name,last_name,profile_pic`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok || !data) return null;
-    const name = String(data.name || [data.first_name, data.last_name].filter(Boolean).join(' ') || '').trim();
-    return name ? { name, profilePic: String(data.profile_pic || '') } : null;
-  } catch { return null; }
+  let name = ''; let profilePic = ''; let error = '';
+  for (const fields of ['first_name,last_name,profile_pic', 'profile_pic', 'name,profile_pic']) {
+    if (name && profilePic) break;
+    try {
+      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(psid)}?fields=${fields}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.error) {
+        error = [data?.error?.code ? `code ${data.error.code}` : '', data?.error?.message || ('Graph HTTP ' + resp.status)].filter(Boolean).join(': ').slice(0, 220);
+        continue;
+      }
+      if (!name) name = String(data.name || [data.first_name, data.last_name].filter(Boolean).join(' ') || '').trim();
+      if (!profilePic) profilePic = String(data.profile_pic || data.picture?.data?.url || '').trim();
+    } catch (e) { error = String(e?.message || e).slice(0, 220); }
+  }
+  return { name, profilePic, error: (name || profilePic) ? '' : error };
+}
+// Save the picture under every alias the inbox/XADIK surfaces may read, so
+// no consumer has to guess the field name. `fresh` stamps the fetch time
+// (profile_pic CDN URLs expire, so staleness must be measurable).
+function applyCustomerProfilePic(conv, pic, fresh = false) {
+  const url = String(pic || '').trim();
+  if (!conv || !url) return false;
+  conv.customerProfilePic = url;
+  conv.customerAvatarUrl = url;
+  conv.avatarUrl = url;
+  conv.profilePictureUrl = url;
+  if (fresh) conv.customerProfilePicUpdatedAt = new Date().toISOString();
+  return true;
+}
+function profilePicStale(conv) {
+  if (!String(conv?.customerProfilePic || '').trim()) return true;
+  const ts = Date.parse(conv?.customerProfilePicUpdatedAt || '');
+  return !Number.isFinite(ts) || (Date.now() - ts > 24 * 3600 * 1000);
 }
 
 // Comment-card stats (Prompt 108 data contract): post photo + like/comment/
@@ -448,6 +479,54 @@ async function savePollDebug(env, kvPrefix, cfg, debug) {
     await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta)); } catch {}
 }
 
+// Profile-picture backfill for EXISTING Messenger conversations. The webhook
+// only fetched the profile while the customer name was still the default,
+// so a conversation that already had a name but no picture never got one.
+// Runs on admin inbox load: max 5 lookups, failed attempts throttled 1h per
+// conversation, seen/unread/ordering timestamps untouched.
+async function backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl = fetch }) {
+  const debug = { at: new Date().toISOString(), attempted: 0, updated: 0, errors: [] };
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken) return debug;
+  const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+  const candidates = [];
+  for (const conv of store.items || []) {
+    if (candidates.length >= 5) break;
+    const isMessenger = conv.channel === 'messenger' || String(conv.id || '').startsWith('messenger-');
+    if (!isMessenger || String(conv.customerProfilePic || '').trim()) continue;
+    const psid = String(conv.messengerPsid || String(conv.id || '').slice('messenger-'.length) || '').trim();
+    if (!psid) continue;
+    const attemptTs = Date.parse(conv.customerProfilePicAttemptAt || '');
+    if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 3600 * 1000) continue;
+    candidates.push({ id: conv.id, psid });
+  }
+  if (!candidates.length) return debug;
+  const results = await Promise.all(candidates.map(async (c) => ({ ...c, profile: await fetchMessengerProfile(cfg, c.psid, fetchImpl) })));
+  debug.attempted = results.length;
+  // Reload before saving: Graph lookups took time, and saving the pre-lookup
+  // snapshot would erase anything appended meanwhile.
+  const fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
+  let changed = false;
+  for (const r of results) {
+    const conv = (fresh.items || []).find((x) => x.id === r.id);
+    if (!conv) continue;
+    conv.customerProfilePicAttemptAt = debug.at; changed = true;
+    if (r.profile?.profilePic) {
+      applyCustomerProfilePic(conv, r.profile.profilePic, true);
+      if (r.profile.name && (!conv.customerName || conv.customerName === 'Messenger ক্রেতা')) conv.customerName = r.profile.name;
+      debug.updated++;
+    } else {
+      debug.errors.push(r.profile?.error || 'profile_pic_empty');
+    }
+  }
+  if (changed) await saveConversationsStore(env, targetEnv, fresh, fetchImpl);
+  try {
+    const cfg2 = await loadMessengerConfig(env, kvPrefix);
+    if (cfg2?.meta && env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastProfilePicBackfill: debug }));
+  } catch {}
+  return debug;
+}
+
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
@@ -564,6 +643,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (cfg2?.meta) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: vdebug })); } catch {} }
       } catch (e) { try { const cfg2 = await loadMessengerConfig(env, kvPrefix);
         if (cfg2?.meta && env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify({ ...cfg2.meta, lastVoiceBackfill: { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [String(e?.message || e).slice(0, 300)] } })); } catch {} } }
+      // Messenger profile-picture backfill (existing conversations whose
+      // picture never arrived): same inbox load, before the handler reads
+      // the store, so the picture shows in this very load.
+      if (auth?.ok) { try { await backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }); } catch {} }
     } catch {}
     return null;
   }
@@ -572,7 +655,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const cfg = await loadMessengerConfig(env, kvPrefix);
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       const poll = cfg?.meta?.lastCommentPoll || null;
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: cfg?.meta?.lastVoiceBackfill || null, lastProfilePicBackfill: cfg?.meta?.lastProfilePicBackfill || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
     }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');
@@ -613,14 +696,20 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const convId = `messenger-${psid}`;
         let customerName = 'Messenger ক্রেতা';
         let customerProfilePic = '';
+        let existingConv = null;
         try {
-          const existingConv = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId);
+          existingConv = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find((x) => x.id === convId) || null;
           if (existingConv?.customerName && existingConv.customerName !== 'Messenger ক্রেতা') customerName = existingConv.customerName;
           customerProfilePic = String(existingConv?.customerProfilePic || '');
         } catch {}
-        if (customerName === 'Messenger ক্রেতা') {
+        // Fetch when the name is unknown OR the picture is missing/stale:
+        // previously a known name blocked the lookup forever, so the
+        // profile picture never arrived for existing conversations.
+        let profilePicFresh = false;
+        if (customerName === 'Messenger ক্রেতা' || profilePicStale(existingConv)) {
           const profile = await fetchMessengerProfile(cfg, psid, fetchImpl);
-          if (profile?.name) { customerName = profile.name; customerProfilePic = profile.profilePic || customerProfilePic; }
+          if (profile?.name) customerName = profile.name;
+          if (profile?.profilePic) { customerProfilePic = profile.profilePic; profilePicFresh = true; }
         }
         const tsIso = ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined;
         // Human handoff / takeover / blocked => AI stays silent, staff only.
@@ -682,7 +771,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           const store = await loadConversationsStore(env, targetEnv, fetchImpl);
           const c = store.items.find((x) => x.id === convId);
           if (c) {
-            c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) c.customerProfilePic = customerProfilePic;
+            c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) applyCustomerProfilePic(c, customerProfilePic, profilePicFresh);
             for (const m of c.messages || []) {
               if (mid && m.externalMessageId === mid) { m.channel = 'messenger';
                 if (atts.length) { m.attachments = atts;
