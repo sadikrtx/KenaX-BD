@@ -1104,21 +1104,27 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
               ...(Array.isArray(body.suggestedProductIds) && body.suggestedProductIds.length > 0
                 ? { suggestedProductIds: body.suggestedProductIds.map((id: any) => String(id)).slice(0, 8) }
                 : {}),
-              ...(Array.isArray(body.suggestedProducts) && body.suggestedProducts.length > 0
-                ? {
-                    suggestedProducts: body.suggestedProducts.slice(0, 6).map((p: any) => ({
-                      id: String(p?.id || p?.slug || p?.name || ''),
-                      name: String(p?.name || ''),
-                      price: Number.isFinite(Number(p?.price)) ? Math.round(Number(p.price)) : 0,
-                      ...(Number(p?.originalPrice) > Number(p?.price || 0)
-                        ? { originalPrice: Math.round(Number(p.originalPrice)) }
-                        : {}),
-                      ...(p?.image ? { image: String(p.image) } : {}),
-                      ...(p?.slug ? { slug: String(p.slug) } : {}),
-                      inStock: p?.inStock !== false,
-                    })),
-                  }
-                : {}),
+              ...(() => {
+                const rawCards =
+                  Array.isArray(body.suggestedProducts) && body.suggestedProducts.length > 0
+                    ? body.suggestedProducts
+                    : Array.isArray(body.productCards) && body.productCards.length > 0
+                      ? body.productCards
+                      : [];
+                if (rawCards.length === 0) return {};
+                const normalized = rawCards.slice(0, 6).map((p: any) => ({
+                  id: String(p?.id || p?.slug || p?.name || ''),
+                  name: String(p?.name || ''),
+                  price: Number.isFinite(Number(p?.price)) ? Math.round(Number(p.price)) : 0,
+                  ...(Number(p?.originalPrice) > Number(p?.price || 0)
+                    ? { originalPrice: Math.round(Number(p.originalPrice)) }
+                    : {}),
+                  ...(p?.image ? { image: String(p.image) } : {}),
+                  ...(p?.slug ? { slug: String(p.slug) } : {}),
+                  inStock: p?.inStock !== false,
+                }));
+                return { suggestedProducts: normalized, productCards: normalized };
+              })(),
               };
             })()
           : undefined,
@@ -1410,7 +1416,17 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   // Take over conversation without sending a reply yet
   app.post('/api/admin/chatbot/conversations/:id/takeover', requireAuthenticatedStaff, (req: any, res) => {
     try {
-      const staffName = req.verifiedStaff?.name || 'Admin';
+      const isGenericName = (val?: string) => {
+        const low = String(val || '').trim().toLowerCase();
+        return !low || low === 'admin' || low === 'staff' || low === 'support team' || low === 'সাপোর্ট টিম' || low === 'xadik';
+      };
+      const verifiedName = String(req.verifiedStaff?.name || '').trim();
+      const bodyStaffName = String(req.body?.staffName || '').trim();
+      const staffName = !isGenericName(verifiedName)
+        ? verifiedName
+        : !isGenericName(bodyStaffName)
+          ? bodyStaffName.slice(0, 80)
+          : verifiedName || 'Admin';
       const updated = store.takeoverConversation(req.params.id, staffName);
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
       void pushKenaXStateToXadikAndFirestore({

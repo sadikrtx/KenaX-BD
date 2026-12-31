@@ -38,6 +38,7 @@ import type {
   ChatBotConversation,
   ChatBotMessage,
   ChatBotRetentionConfig,
+  Product,
 } from '../../../types';
 import {
   blockConversationCustomer,
@@ -62,11 +63,13 @@ import {
   filterAndSearchConversations,
   mergeConversationsWithUnified,
   mergeDuplicateCustomerThreads,
+  pickPreferredStaffName,
   readCachedInboxSnapshot,
   reconcileUnifiedConversationFromServer,
   setUnifiedHumanTakeover,
   subscribeChatBotUnifiedSync,
 } from '../../../lib/chatBotUnifiedSync';
+import { canonicalizeBdPhone } from '../../../utils/phoneUtils';
 import {
   formatDhakaTime,
   getCalibratedNowIso,
@@ -77,7 +80,10 @@ import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { ChatProductCardRow } from '../../chat/ChatProductCardRow';
-import { normalizeMessageProductCards } from '../../../lib/chatBotProductCards';
+import {
+  enrichProductCardSnapshots,
+  normalizeMessageProductCards,
+} from '../../../lib/chatBotProductCards';
 import {
   XADIK_SYNC_STATUS_EVENT,
   flushXadikSyncOutbox,
@@ -97,20 +103,19 @@ import {
 } from '../../../lib/chatBotDisplayLabels';
 import {
   CHANNEL_META,
+  CHANNEL_ORDER,
   computeChannelCounts,
   getCommentContextLabel,
-  getVisibleChannelChips,
   resolveConversationChannel,
   resolveCustomerDisplayName,
   type InboxChannelKey,
-  type SpecificChannelKey,
 } from '../../../lib/chatBotChannelHelpers';
-import { fetchIntegrationsSummary } from '../../../lib/integrationsApiClient';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
   activeBrain?: AiBrainConfig | null;
   retention: ChatBotRetentionConfig;
+  products?: Product[];
   initialOpenConversationId?: string | null;
   currentStaffName?: string;
   currentStaffId?: string;
@@ -277,6 +282,7 @@ function getPreviewLine(
 export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps> = ({
   brains,
   activeBrain,
+  products = [],
   initialOpenConversationId,
   currentStaffName = 'Admin',
   currentStaffId,
@@ -329,9 +335,6 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const [search, setSearch] = useState('');
   const [activeFilter, setActiveFilter] = useState<InboxFilterKey>('all');
   const [activeChannel, setActiveChannel] = useState<InboxChannelKey>('all');
-  const [connectedChannels, setConnectedChannels] = useState<Set<SpecificChannelKey>>(
-    () => new Set()
-  );
   const [activeConvId, setActiveConvId] = useState<string | null>(
     initialOpenConversationId || null
   );
@@ -345,38 +348,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     getXadikSyncStatusSnapshot(readXadikHandshakeSnapshot()?.widgetId || 'default')
   );
 
-  // Silent read of connected messaging integrations so channel chips appear when connected
-  useEffect(() => {
-    let alive = true;
-    fetchIntegrationsSummary()
-      .then((res) => {
-        if (!alive || !Array.isArray(res?.integrations)) return;
-        const next = new Set<SpecificChannelKey>();
-        for (const item of res.integrations) {
-          if (item.status !== 'connected' || item.disconnected) continue;
-          const id = String(item.id || '').toLowerCase();
-          if (id === 'messenger') next.add('messenger');
-          else if (id === 'whatsapp') next.add('whatsapp');
-          else if (id === 'instagram') next.add('instagram');
-          else if (id === 'tiktok' || id === 'tiktok_ads') next.add('tiktok');
-        }
-        setConnectedChannels(next);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
-
   const allConversations = useMemo(() => Array.from(allConvsById.values()), [allConvsById]);
   const channelCounts = useMemo(
     () => computeChannelCounts(allConversations),
     [allConversations]
   );
-  const visibleChannelKeys = useMemo(
-    () => getVisibleChannelChips(channelCounts.total, connectedChannels),
-    [channelCounts.total, connectedChannels]
-  );
+  // Always show all 8 channel filter icons regardless of conversation counts
+  const visibleChannelKeys = CHANNEL_ORDER;
   const channelFilteredConversations = useMemo(
     () =>
       activeChannel === 'all'
@@ -426,6 +404,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const requestSeqRef = useRef(0);
   const syncInFlightRef = useRef(false);
   const didInitialAutoSelectRef = useRef(false);
+  const selectedConvMetaRef = useRef<{ id: string; mergedIds: string[]; phone: string } | null>(
+    null
+  );
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
@@ -459,19 +440,71 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
       if (seq !== requestSeqRef.current) return;
       const list = mergeDuplicateCustomerThreads(res.items || []);
-      const fresh = new Map<string, ChatBotConversation>();
-      for (const c of list) {
-        fresh.set(c.id, { ...c, messages: dedupeConversationMessages(c.messages || []) });
-      }
-      setAllConvsById(fresh);
+      const freshIds = new Set(list.map((c) => c.id));
+      setAllConvsById((prev) => {
+        const fresh = new Map<string, ChatBotConversation>();
+        for (const c of list) {
+          const prevEntry =
+            prev.get(c.id) ||
+            (c.mergedIds || []).map((id) => prev.get(id)).find(Boolean);
+          const mergedMessages = dedupeConversationMessages([
+            ...(prevEntry?.messages || []),
+            ...(c.messages || []),
+          ]);
+          const latestStaffMsg = [...mergedMessages]
+            .reverse()
+            .find((m) => m.sender === 'staff' || m.senderType === 'staff');
+          const bestTakenOverBy = pickPreferredStaffName(
+            c.takenOverBy,
+            prevEntry?.takenOverBy,
+            latestStaffMsg?.staffName
+          );
+          fresh.set(c.id, {
+            ...c,
+            ...(bestTakenOverBy ? { takenOverBy: bestTakenOverBy } : {}),
+            messages: mergedMessages,
+          });
+        }
+        return fresh;
+      });
       setActiveConvId((prev) => {
-        if (initialOpenConversationId && fresh.has(initialOpenConversationId)) {
+        if (initialOpenConversationId && freshIds.has(initialOpenConversationId)) {
           didInitialAutoSelectRef.current = true;
           return initialOpenConversationId;
         }
-        // Keep the user's currently selected thread locked even when switching filters!
-        if (prev && fresh.has(prev)) return prev;
-        if (prev) return prev;
+        // Keep the user's currently selected thread locked even when IDs merge or polls fire
+        if (prev && freshIds.has(prev)) return prev;
+        if (prev) {
+          const targetPhone = selectedConvMetaRef.current?.phone || '';
+          const targetMerged = new Set<string>([
+            prev,
+            ...(selectedConvMetaRef.current?.mergedIds || []),
+          ]);
+          for (const c of list) {
+            if (c.mergedIds?.some((id) => targetMerged.has(id))) {
+              selectedConvMetaRef.current = {
+                id: c.id,
+                mergedIds: Array.from(new Set([c.id, ...(c.mergedIds || [])])),
+                phone: canonicalizeBdPhone(c.customerPhone) || targetPhone,
+              };
+              return c.id;
+            }
+          }
+          if (targetPhone) {
+            for (const c of list) {
+              const cPhone = canonicalizeBdPhone(c.customerPhone);
+              if (cPhone && cPhone === targetPhone) {
+                selectedConvMetaRef.current = {
+                  id: c.id,
+                  mergedIds: Array.from(new Set([c.id, ...(c.mergedIds || [])])),
+                  phone: cPhone,
+                };
+                return c.id;
+              }
+            }
+          }
+          return prev;
+        }
         if (
           !didInitialAutoSelectRef.current &&
           typeof window !== 'undefined' &&
@@ -479,7 +512,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           list.length > 0
         ) {
           didInitialAutoSelectRef.current = true;
-          return list[0].id;
+          const first = list[0];
+          selectedConvMetaRef.current = {
+            id: first.id,
+            mergedIds: Array.from(new Set([first.id, ...(first.mergedIds || [])])),
+            phone: canonicalizeBdPhone(first.customerPhone) || '',
+          };
+          return first.id;
         }
         return null;
       });
@@ -772,8 +811,34 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   const activeConv = useMemo(() => {
     if (!activeConvId) return null;
-    return allConvsById.get(activeConvId) || items.find((c) => c.id === activeConvId) || null;
-  }, [allConvsById, items, activeConvId]);
+    const direct = allConvsById.get(activeConvId) || items.find((c) => c.id === activeConvId);
+    if (direct) return direct;
+    const meta = selectedConvMetaRef.current;
+    const targetIds = new Set<string>([activeConvId, ...(meta?.mergedIds || [])]);
+    for (const c of allConversations) {
+      if (c.mergedIds?.some((id) => targetIds.has(id))) return c;
+    }
+    if (meta?.phone) {
+      for (const c of allConversations) {
+        const cPhone = canonicalizeBdPhone(c.customerPhone);
+        if (cPhone && cPhone === meta.phone) return c;
+      }
+    }
+    return null;
+  }, [allConvsById, allConversations, items, activeConvId]);
+
+  useEffect(() => {
+    if (activeConv) {
+      selectedConvMetaRef.current = {
+        id: activeConv.id,
+        mergedIds: Array.from(new Set([activeConv.id, ...(activeConv.mergedIds || [])])),
+        phone:
+          canonicalizeBdPhone(activeConv.customerPhone) ||
+          selectedConvMetaRef.current?.phone ||
+          '',
+      };
+    }
+  }, [activeConv]);
 
   useEffect(() => {
     // Scroll ONLY the inner messages container so the outer page and sync bar stay put
@@ -784,6 +849,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   }, [activeConv?.id, activeConv?.messages?.length]);
 
   const handleSelectConversation = async (conv: ChatBotConversation) => {
+    selectedConvMetaRef.current = {
+      id: conv.id,
+      mergedIds: Array.from(new Set([conv.id, ...(conv.mergedIds || [])])),
+      phone: canonicalizeBdPhone(conv.customerPhone) || '',
+    };
     setActiveConvId(conv.id);
     setMobileShowThread(true);
     setShowActionMenu(false);
@@ -1124,14 +1194,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             </div>
           </div>
 
-          {/* Channel Filter Row — ICON ONLY (20px icons in 36px round buttons, no visible text names) */}
-          <div className="px-4 pt-1.5 pb-2 shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {/* Channel Filter Row — ALL 8 channels, ICON ONLY (24px icons in 42px round buttons), UNREAD-only badge */}
+          <div className="px-4 pt-2 pb-2 shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div className="flex items-center gap-2 min-w-max pr-4">
               {visibleChannelKeys.map((chKey) => {
                 const isChActive = activeChannel === chKey;
-                const chTotal = channelCounts.total[chKey] || 0;
                 const chUnread = channelCounts.unread[chKey] || 0;
-                const labelText = `${CHANNEL_META[chKey].labelBn} (${toBanglaDigits(chTotal)})${
+                const labelText = `${CHANNEL_META[chKey].labelBn}${
                   chUnread > 0 ? ` · ${toBanglaDigits(chUnread)}টি অপঠিত` : ''
                 }`;
                 return (
@@ -1143,7 +1212,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     aria-label={labelText}
                     title={labelText}
                     onClick={() => setActiveChannel(chKey)}
-                    className={`relative w-9 h-9 rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                    className={`relative w-[42px] h-[42px] rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                       isChActive
                         ? 'bg-[#0F766E] text-white border-[#0F766E]'
                         : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
@@ -1151,27 +1220,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   >
                     <ChannelIcon
                       channel={chKey}
-                      className="w-5 h-5 shrink-0"
+                      className="w-6 h-6 shrink-0"
                       monochrome={isChActive}
                     />
-                    {chTotal > 0 && (
-                      <span
-                        data-testid={`chat-channel-count-${chKey}`}
-                        className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold inline-flex items-center justify-center leading-none tabular-nums ring-2 ring-white dark:ring-slate-900 ${
-                          isChActive
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-slate-600 text-white dark:bg-slate-700'
-                        }`}
-                      >
-                        {toBanglaDigits(chTotal)}
-                      </span>
-                    )}
                     {chUnread > 0 && (
                       <span
                         data-testid={`chat-channel-unread-${chKey}`}
-                        aria-hidden="true"
-                        className="absolute -top-0.5 -left-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
-                      />
+                        className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center leading-none tabular-nums ring-2 ring-white dark:ring-slate-900"
+                      >
+                        {toBanglaDigits(chUnread)}
+                      </span>
                     )}
                   </button>
                 );
@@ -1290,9 +1348,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         </span>
                       </div>
 
-                      {(conv.customerPhone || conv.visitorIp) && (
+                      {(conv.customerPhone || (convChannel === 'website' && conv.visitorIp)) && (
                         <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
-                          <span className="truncate">{conv.customerPhone || conv.visitorIp}</span>
+                          <span className="truncate">
+                            {conv.customerPhone || (convChannel === 'website' ? conv.visitorIp : '')}
+                          </span>
                         </div>
                       )}
 
@@ -1399,21 +1459,25 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5 font-mono">
-                      <span>IP: {activeConv.visitorIp || 'unknown'}</span>
-                      {activeConv.visitorIp && activeConv.visitorIp !== 'unknown' && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyIp(activeConv.visitorIp)}
-                          aria-label="IP কপি করুন"
-                          title="IP কপি করুন"
-                          className="p-0.5 rounded hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#94A3B8] hover:text-[#334155] cursor-pointer"
-                        >
-                          {copiedIp ? (
-                            <Check className="w-3 h-3 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
+                      {resolveConversationChannel(activeConv) === 'website' && (
+                        <>
+                          <span>IP: {activeConv.visitorIp || 'unknown'}</span>
+                          {activeConv.visitorIp && activeConv.visitorIp !== 'unknown' && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyIp(activeConv.visitorIp)}
+                              aria-label="IP কপি করুন"
+                              title="IP কপি করুন"
+                              className="p-0.5 rounded hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#94A3B8] hover:text-[#334155] cursor-pointer"
+                            >
+                              {copiedIp ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
                           )}
-                        </button>
+                        </>
                       )}
                       <span
                         data-no-translate="true"
@@ -1455,7 +1519,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     const hasPhone = cleanDigits.length >= 7;
                     const waDigits = cleanDigits.startsWith('88') ? cleanDigits : `88${cleanDigits.replace(/^0+/, '0')}`;
                     const aiEnabledForChat = !activeConv.humanTakeover;
-                    const hasIp = Boolean(activeConv.visitorIp && activeConv.visitorIp !== 'unknown');
+                    const activeCh = resolveConversationChannel(activeConv);
+                    const hasIp =
+                      activeCh === 'website' &&
+                      Boolean(activeConv.visitorIp && activeConv.visitorIp !== 'unknown');
 
                     return (
                       <div
@@ -1622,23 +1689,33 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
 
               {/* Human Takeover Active Strip */}
-              {activeConv.humanTakeover && (
-                <div className="px-4 sm:px-5 py-2 bg-[#FFF1F4] dark:bg-[#B23A55]/15 border-b border-[#F3D2DA] dark:border-[#B23A55]/30 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7D2238] dark:text-[#F48AA4]">
-                  <span className="flex items-center gap-1.5 font-medium">
-                    <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      মানব সাপোর্ট চালু ({resolveDisplayStaffName(activeConv.takenOverBy)}) — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ আছে
+              {activeConv.humanTakeover && (() => {
+                const latestStaffNames = [...(activeConv.messages || [])]
+                  .reverse()
+                  .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+                  .map((m) => m.staffName);
+                const bannerStaff = pickPreferredStaffName(
+                  activeConv.takenOverBy,
+                  ...latestStaffNames
+                );
+                return (
+                  <div className="px-4 sm:px-5 py-2 bg-[#FFF1F4] dark:bg-[#B23A55]/15 border-b border-[#F3D2DA] dark:border-[#B23A55]/30 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7D2238] dark:text-[#F48AA4]">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        মানব সাপোর্ট চালু ({resolveDisplayStaffName(bannerStaff)}) — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ আছে
+                      </span>
                     </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleReleaseToBot}
-                    className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[#B23A55] text-[11.5px] font-semibold hover:bg-[#FFF8FA] cursor-pointer"
-                  >
-                    AI চালু করুন
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={handleReleaseToBot}
+                      className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[#B23A55] text-[11.5px] font-semibold hover:bg-[#FFF8FA] cursor-pointer"
+                    >
+                      AI চালু করুন
+                    </button>
+                  </div>
+                );
+              })()}
 
               {/* Messages Canvas */}
               <div
@@ -1711,7 +1788,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       </div>
 
                       {!isCustomer && !isStaff && (() => {
-                        const msgCards = normalizeMessageProductCards(msg);
+                        const msgCards = enrichProductCardSnapshots(
+                          normalizeMessageProductCards(msg),
+                          products
+                        );
                         if (msgCards.length === 0) return null;
                         return (
                           <div className="w-full max-w-[92%] sm:max-w-[78%] flex justify-end">

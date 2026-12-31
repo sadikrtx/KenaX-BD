@@ -31,6 +31,33 @@ import {
 } from './chatBotChannelHelpers.ts';
 import { normalizeAiEngineMeta } from './chatBotDisplayLabels.ts';
 
+export function isGenericStaffFallback(v?: string | null): boolean {
+  const s = String(v || '').trim().toLowerCase();
+  return (
+    !s ||
+    s === 'admin' ||
+    s === 'staff' ||
+    s === 'xadik' ||
+    s === 'xadik ai' ||
+    s === 'human' ||
+    s === 'মানুষ' ||
+    s === 'support' ||
+    s === 'support team' ||
+    s === 'সাপোর্ট টিম'
+  );
+}
+
+export function pickPreferredStaffName(...candidates: Array<string | null | undefined>): string | undefined {
+  for (const c of candidates) {
+    if (!isGenericStaffFallback(c)) return String(c).trim();
+  }
+  for (const c of candidates) {
+    const trimmed = String(c || '').trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
 const PLACEHOLDER_NAMES = new Set([
   '',
   'ভিজিটর',
@@ -314,7 +341,15 @@ export function mergeDuplicateCustomerThreads(
       outcome: resolvedOutcome,
       orderId: orderId || primary.orderId,
       humanTakeover: latestTakeover,
-      takenOverBy: latestTakeover ? newest.takenOverBy || primary.takenOverBy : undefined,
+      takenOverBy: latestTakeover
+        ? pickPreferredStaffName(
+            ...sorted.map((item) => item.takenOverBy).reverse(),
+            ...mergedMessages
+              .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+              .map((m) => m.staffName)
+              .reverse()
+          )
+        : undefined,
       takenOverAt: latestTakeover ? newest.takenOverAt || primary.takenOverAt : undefined,
       humanRequested,
       humanRequestedAt: humanRequested ? latestHumanReqAt : undefined,
@@ -686,7 +721,10 @@ export function recordStorefrontChatExchange(params: {
       readStatus: 'read',
       timestamp: new Date(nowMs + 1).toISOString(),
       ...(Array.isArray(params.suggestedProducts) && params.suggestedProducts.length > 0
-        ? { suggestedProducts: params.suggestedProducts }
+        ? {
+            suggestedProducts: params.suggestedProducts,
+            productCards: params.suggestedProducts,
+          }
         : {}),
       ...(Array.isArray(params.suggestedProductIds) && params.suggestedProductIds.length > 0
         ? { suggestedProductIds: params.suggestedProductIds }
@@ -1132,7 +1170,17 @@ export function reconcileUnifiedConversationFromServer(
       humanTakeover: preferLocalHumanState ? Boolean(c.humanTakeover) : Boolean(serverConv.humanTakeover),
       humanRequested: preferLocalHumanState ? Boolean(c.humanRequested) : Boolean(serverConv.humanRequested),
       aiEnabled: preferLocalHumanState ? c.aiEnabled : serverConv.aiEnabled,
-      takenOverBy: preferLocalHumanState ? c.takenOverBy : serverConv.takenOverBy,
+      takenOverBy:
+        (preferLocalHumanState ? c.humanTakeover : serverConv.humanTakeover)
+          ? pickPreferredStaffName(
+              c.takenOverBy,
+              serverConv.takenOverBy,
+              ...mergedMessages
+                .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+                .map((m) => m.staffName)
+                .reverse()
+            )
+          : undefined,
       takenOverAt: preferLocalHumanState ? c.takenOverAt : serverConv.takenOverAt,
       messages: mergedMessages.slice(-80),
       updatedAt:
@@ -1271,13 +1319,32 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
               sourceBot: nextMsg.sourceBot || prevBot.sourceBot,
               sourceBotLabel: nextMsg.sourceBotLabel || prevBot.sourceBotLabel,
               senderType: nextMsg.senderType || prevBot.senderType,
-              staffName: nextMsg.staffName || prevBot.staffName,
+              staffName: pickPreferredStaffName(nextMsg.staffName, prevBot.staffName),
               staffId: nextMsg.staffId || prevBot.staffId,
               aiEngine: nextMsg.aiEngine || prevBot.aiEngine,
               aiEngineLabel: nextMsg.aiEngineLabel || prevBot.aiEngineLabel,
               suggestedProducts:
                 (Array.isArray(nextMsg.suggestedProducts) && nextMsg.suggestedProducts.length > 0
                   ? nextMsg.suggestedProducts
+                  : undefined) ||
+                (Array.isArray(nextMsg.productCards) && nextMsg.productCards.length > 0
+                  ? nextMsg.productCards
+                  : undefined) ||
+                (Array.isArray(prevBot.suggestedProducts) && prevBot.suggestedProducts.length > 0
+                  ? prevBot.suggestedProducts
+                  : undefined) ||
+                (Array.isArray(prevBot.productCards) && prevBot.productCards.length > 0
+                  ? prevBot.productCards
+                  : undefined),
+              productCards:
+                (Array.isArray(nextMsg.productCards) && nextMsg.productCards.length > 0
+                  ? nextMsg.productCards
+                  : undefined) ||
+                (Array.isArray(nextMsg.suggestedProducts) && nextMsg.suggestedProducts.length > 0
+                  ? nextMsg.suggestedProducts
+                  : undefined) ||
+                (Array.isArray(prevBot.productCards) && prevBot.productCards.length > 0
+                  ? prevBot.productCards
                   : undefined) ||
                 (Array.isArray(prevBot.suggestedProducts) && prevBot.suggestedProducts.length > 0
                   ? prevBot.suggestedProducts
@@ -1361,15 +1428,7 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
         externalMessageId: m.externalMessageId || existing.externalMessageId,
         text: keepMText ? m.text : existing.text,
         timestamp: chosenTimestamp,
-        staffName: (() => {
-          const isGeneric = (v?: string | null) => {
-            const s = String(v || '').trim().toLowerCase();
-            return !s || s === 'admin' || s === 'staff' || s === 'xadik' || s === 'support team' || s === 'সাপোর্ট টিম';
-          };
-          if (!isGeneric(m.staffName)) return m.staffName;
-          if (!isGeneric(existing.staffName)) return existing.staffName;
-          return m.staffName || existing.staffName;
-        })(),
+        staffName: pickPreferredStaffName(m.staffName, existing.staffName),
         senderType: m.senderType || existing.senderType,
         staffId: m.staffId || existing.staffId,
         aiEngine: m.aiEngine || existing.aiEngine,
@@ -1378,6 +1437,25 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
         suggestedProducts:
           (Array.isArray(m.suggestedProducts) && m.suggestedProducts.length > 0
             ? m.suggestedProducts
+            : undefined) ||
+          (Array.isArray(m.productCards) && m.productCards.length > 0
+            ? m.productCards
+            : undefined) ||
+          (Array.isArray(existing.suggestedProducts) && existing.suggestedProducts.length > 0
+            ? existing.suggestedProducts
+            : undefined) ||
+          (Array.isArray(existing.productCards) && existing.productCards.length > 0
+            ? existing.productCards
+            : undefined),
+        productCards:
+          (Array.isArray(m.productCards) && m.productCards.length > 0
+            ? m.productCards
+            : undefined) ||
+          (Array.isArray(m.suggestedProducts) && m.suggestedProducts.length > 0
+            ? m.suggestedProducts
+            : undefined) ||
+          (Array.isArray(existing.productCards) && existing.productCards.length > 0
+            ? existing.productCards
             : undefined) ||
           (Array.isArray(existing.suggestedProducts) && existing.suggestedProducts.length > 0
             ? existing.suggestedProducts

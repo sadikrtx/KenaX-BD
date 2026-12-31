@@ -28,6 +28,30 @@ export function isProductManuallyOutOfStock(prod: any): boolean {
 }
 
 /**
+ * Normalize a product image URL so relative paths and nested image objects load reliably.
+ * Keeps valid http(s) and data:image/ URLs; resolves leading-slash paths against window.location.origin.
+ */
+export function normalizeProductImageUrl(raw: any): string {
+  if (!raw) return '';
+  if (typeof raw === 'object') {
+    const nested = raw.url || raw.src || raw.secure_url || raw.imageUrl || raw.image || '';
+    return normalizeProductImageUrl(nested);
+  }
+  const s = String(raw).trim();
+  if (!s || s === 'null' || s === 'undefined') return '';
+  if (/^https?:\/\//i.test(s) || /^data:image\//i.test(s)) return s;
+  if (s.startsWith('//')) return `https:${s}`;
+  if (s.startsWith('/')) {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return `${window.location.origin}${s}`;
+    }
+    return s;
+  }
+  if (/^[a-z0-9.-]+\.[a-z]{2,}\//i.test(s)) return `https://${s}`;
+  return '';
+}
+
+/**
  * Convert a live Product (or partial snapshot) into a lightweight, JSON-safe snapshot
  * suitable for storing on ChatBotMessage and rendering identically in storefront & admin inbox.
  * Deliberately strips numeric stock counts and verbose descriptions.
@@ -45,10 +69,16 @@ export function toProductCardSnapshot(prod: any): ChatProductCardSnapshot | null
     Number.isFinite(rawOriginal) && rawOriginal > price ? Math.round(rawOriginal) : undefined;
 
   const rawImg =
-    (typeof prod.featuredImage === 'string' && prod.featuredImage.trim()) ||
-    (typeof prod.image === 'string' && prod.image.trim()) ||
-    (Array.isArray(prod.images) && typeof prod.images[0] === 'string' && prod.images[0].trim()) ||
-    '';
+    normalizeProductImageUrl(prod.featuredImage) ||
+    normalizeProductImageUrl(prod.featured_image) ||
+    normalizeProductImageUrl(prod.image) ||
+    normalizeProductImageUrl(prod.imageUrl) ||
+    normalizeProductImageUrl(prod.thumbnail) ||
+    normalizeProductImageUrl(prod.img) ||
+    normalizeProductImageUrl(prod.photo) ||
+    (Array.isArray(prod.images)
+      ? prod.images.map((item: any) => normalizeProductImageUrl(item)).find(Boolean) || ''
+      : '');
 
   const slug = typeof prod.slug === 'string' && prod.slug.trim() ? prod.slug.trim() : undefined;
   const inStock = !isProductManuallyOutOfStock(prod);
@@ -81,6 +111,47 @@ export function toProductCardSnapshots(items: any[] | undefined | null, limit = 
     if (out.length >= limit) break;
   }
   return out;
+}
+
+/**
+ * Enrich card snapshots with live catalog photo/price/slug when a stored snapshot has an empty or relative image.
+ */
+export function enrichProductCardSnapshots(
+  cards: ChatProductCardSnapshot[],
+  products: any[] = []
+): ChatProductCardSnapshot[] {
+  if (!Array.isArray(cards) || cards.length === 0) return [];
+  if (!Array.isArray(products) || products.length === 0) {
+    return cards.map((c) => {
+      const normalized = normalizeProductImageUrl(c.image);
+      return normalized && normalized !== c.image ? { ...c, image: normalized } : c;
+    });
+  }
+  return cards.map((card) => {
+    const cId = String(card.id || '').toLowerCase();
+    const cSlug = String(card.slug || '').toLowerCase();
+    const cName = String(card.name || '').trim().toLowerCase();
+    const live = products.find((p) => {
+      if (!p) return false;
+      if (cId && String(p.id || '').toLowerCase() === cId) return true;
+      if (cSlug && String(p.slug || '').toLowerCase() === cSlug) return true;
+      if (cName && String(p.name || p.banglaName || '').trim().toLowerCase() === cName) return true;
+      return false;
+    });
+    const normCardImg = normalizeProductImageUrl(card.image);
+    if (!live) {
+      return normCardImg && normCardImg !== card.image ? { ...card, image: normCardImg } : card;
+    }
+    const liveSnap = toProductCardSnapshot(live);
+    return {
+      ...card,
+      image: normCardImg || liveSnap?.image || undefined,
+      slug: card.slug || liveSnap?.slug || undefined,
+      price: card.price > 0 ? card.price : liveSnap?.price || 0,
+      originalPrice: card.originalPrice || liveSnap?.originalPrice || undefined,
+      inStock: typeof card.inStock === 'boolean' ? card.inStock : liveSnap?.inStock ?? true,
+    };
+  });
 }
 
 /**
