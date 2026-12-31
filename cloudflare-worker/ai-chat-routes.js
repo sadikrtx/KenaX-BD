@@ -1289,7 +1289,7 @@ export async function handleAiAndChatRoutes({
         const cfg = await readXadikHandshakeState(env, bucket, fetchImpl);
         return jsonResponse({ ok: true, ...formatXadikResponse(cfg) }, 200, request, env);
       }
-      const polled = await pollXadikRemoteStatus({ env, targetEnv: bucket, decryptSecret, fetchImpl });
+      const polled = await pollXadikRemoteStatus({ env, targetEnv: bucket, decryptSecret, encryptSecret, fetchImpl });
       return jsonResponse(
         {
           ok: polled.ok,

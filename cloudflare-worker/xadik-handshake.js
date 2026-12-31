@@ -212,7 +212,12 @@ function buildPublicState(raw, bucket) {
   const b = resolveBucket(bucket);
   const cfg = raw && typeof raw === 'object' ? raw : {};
   const widgetId = String(cfg.widgetId || cfg.storeId || '').trim();
-  const xadikConfirmed = cfg.xadikConfirmed === true;
+  const manuallyDisconnected = cfg.manuallyDisconnected === true;
+  // Owner rule: once connected, stay connected until owner manually disconnects.
+  const stickyConnected = !manuallyDisconnected && Boolean(widgetId) &&
+    (cfg.stickyConnected === true || cfg.xadikConfirmed === true ||
+     (cfg.apiKeyConfigured === true && cfg.lastConnectedAt));
+  const xadikConfirmed = cfg.xadikConfirmed === true || stickyConnected;
   const remoteStatus = String(
     cfg.remoteStatus ||
       (xadikConfirmed
@@ -221,7 +226,7 @@ function buildPublicState(raw, bucket) {
           ? 'disconnected'
           : 'not_connected')
   ).toLowerCase();
-  const enabled = Boolean(widgetId && xadikConfirmed && cfg.widgetEnabled !== false && remoteStatus === 'connected');
+  const enabled = Boolean(widgetId && stickyConnected && cfg.widgetEnabled !== false);
   const botOnline = Boolean(enabled && cfg.botOnline !== false);
   let status = 'not_connected';
   if (enabled) status = 'connected';
@@ -241,7 +246,11 @@ function buildPublicState(raw, bucket) {
     botOnline,
     error: enabled ? null : (lastErrorCode || lastError || null),
     xadikConfirmed,
-    remoteStatus,
+    stickyConnected,
+    manuallyDisconnected,
+    stale: Boolean(enabled && cfg.stale === true),
+    lastReconnectAttemptAt: cfg.lastReconnectAttemptAt || null,
+    remoteStatus: enabled ? 'connected' : remoteStatus,
     status,
     storeBaseUrl: String(cfg.storeBaseUrl || (b === 'test' ? TEST_STORE_BASE_URL : 'https://kenaxbd.web.app')),
     workerBaseUrl: String(cfg.workerBaseUrl || (b === 'test' ? TEST_WORKER_BASE_URL : 'https://kenax-bd.sadikrtx3060.workers.dev/production')),
@@ -580,6 +589,14 @@ function buildXadikHeaders(env, apiKey, hasBody = false) {
   return headers;
 }
 
+async function writeStickyStale(env, bucket, current, patch, fetchImpl) {
+  return writeXadikHandshakeState(env, bucket, {
+    ...current, ...patch,
+    widgetEnabled: true, xadikConfirmed: true, stickyConnected: true,
+    manuallyDisconnected: false, stale: true, remoteStatus: 'connected',
+  }, fetchImpl);
+}
+
 export async function performXadikConnectHandshake({
   env,
   targetEnv,
@@ -663,6 +680,16 @@ export async function performXadikConnectHandshake({
   );
 
   if (!remote.ok) {
+    if (current.stickyConnected) {
+      const saved = await writeStickyStale(env, bucket, current, {
+        widgetId: cleanId, apiKeyConfigured: true, apiKeyLast4: storeRes.last4,
+        lastCheckedAt: nowIso, lastAttemptedUrl: remote.calledUrl || calledUrl,
+        lastError: remote.message, lastErrorCode: remote.code,
+        lastReconnectAttemptAt: nowIso,
+      }, fetchImpl);
+      return { ok: true, status: 200, confirmed: true, connected: true, stale: true,
+        calledUrl: remote.calledUrl || calledUrl, message: remote.message, state: saved.state };
+    }
     const saved = await writeXadikHandshakeState(
       env,
       bucket,
@@ -706,6 +733,9 @@ export async function performXadikConnectHandshake({
         widgetId: cleanId,
         widgetEnabled: true,
         xadikConfirmed: true,
+        stickyConnected: true,
+        manuallyDisconnected: false,
+        stale: false,
         botOnline,
         remoteStatus: 'connected',
         storeBaseUrl: endpoints.storeBaseUrl,
@@ -823,6 +853,7 @@ export async function pollXadikRemoteStatus({
   env,
   targetEnv,
   decryptSecret,
+  encryptSecret,
   fetchImpl = fetch,
 }) {
   const bucket = resolveBucket(targetEnv);
@@ -858,6 +889,14 @@ export async function pollXadikRemoteStatus({
 
   const secret = await readDecryptedXadikApiKey(env, bucket, decryptSecret, fetchImpl);
   if (!secret.ok || !secret.apiKey) {
+    if (current.stickyConnected) {
+      const saved = await writeStickyStale(env, bucket, current, {
+        lastCheckedAt: new Date().toISOString(),
+        lastError: 'Handshake key check pending; connection kept.',
+        lastErrorCode: 'handshake_key_check_pending',
+      }, fetchImpl);
+      return { ok: true, status: 200, connected: true, stale: true, state: saved.state };
+    }
     const saved = await writeXadikHandshakeState(
       env,
       bucket,
@@ -892,6 +931,13 @@ export async function pollXadikRemoteStatus({
   );
 
   if (!remote.ok) {
+    if (current.stickyConnected) {
+      const saved = await writeStickyStale(env, bucket, current, {
+        lastCheckedAt: nowIso, lastAttemptedUrl: remote.calledUrl || calledUrl,
+        lastError: remote.message, lastErrorCode: remote.code,
+      }, fetchImpl);
+      return { ok: true, status: 200, connected: true, stale: true, state: saved.state };
+    }
     const saved = await writeXadikHandshakeState(
       env,
       bucket,
@@ -929,6 +975,9 @@ export async function pollXadikRemoteStatus({
         ...current,
         widgetEnabled: true,
         xadikConfirmed: true,
+        stickyConnected: true,
+        manuallyDisconnected: false,
+        stale: false,
         botOnline,
         remoteStatus: 'connected',
         healthChecked: Boolean(remote.data.healthChecked ?? true),
@@ -951,6 +1000,23 @@ export async function pollXadikRemoteStatus({
     return { ok: true, status: 200, confirmed: true, connected: true, botOnline, error: null, state: saved.state };
   }
 
+  if (isExplicitOffline && current.stickyConnected) {
+    // Transient/remote offline must not disconnect. Keep key, mark stale,
+    // and auto re-handshake at most once per 5 minutes when possible.
+    const lastTry = Date.parse(current.lastReconnectAttemptAt || '') || 0;
+    if (typeof encryptSecret === 'function' && Date.now() - lastTry > 5 * 60 * 1000) {
+      const re = await performXadikConnectHandshake({
+        env, targetEnv: bucket, widgetId: current.widgetId, encryptSecret, fetchImpl,
+      });
+      if (re && re.state) return { ok: true, status: 200, connected: true, stale: !re.confirmed, state: re.state };
+    }
+    const saved = await writeStickyStale(env, bucket, current, {
+      lastCheckedAt: nowIso,
+      lastError: 'XADIK status check pending; connection kept.',
+      lastErrorCode: 'remote_status_pending',
+    }, fetchImpl);
+    return { ok: true, status: 200, connected: true, stale: true, state: saved.state };
+  }
   if (isExplicitOffline) {
     await revokeXadikStoredKey(env, bucket, fetchImpl);
     const saved = await writeXadikHandshakeState(
@@ -975,6 +1041,10 @@ export async function pollXadikRemoteStatus({
   }
 
   if (isPending) {
+    if (current.stickyConnected) {
+      const saved = await writeStickyStale(env, bucket, current, { lastCheckedAt: nowIso }, fetchImpl);
+      return { ok: true, status: 200, connected: true, stale: true, state: saved.state };
+    }
     const saved = await writeXadikHandshakeState(
       env,
       bucket,
@@ -992,6 +1062,14 @@ export async function pollXadikRemoteStatus({
     return { ok: true, status: 200, confirmed: false, pending: true, state: saved.state };
   }
 
+  if (current.stickyConnected) {
+    const saved = await writeStickyStale(env, bucket, current, {
+      lastCheckedAt: nowIso,
+      lastError: `Unexpected XADIK status response (${rawStatus || 'unknown'}); connection kept.`,
+      lastErrorCode: 'xadik_unexpected_status',
+    }, fetchImpl);
+    return { ok: true, status: 200, connected: true, stale: true, state: saved.state };
+  }
   const saved = await writeXadikHandshakeState(
     env,
     bucket,
@@ -1069,6 +1147,9 @@ export async function disconnectXadikTwoWay({
       ...current,
       widgetEnabled: false,
       xadikConfirmed: false,
+      stickyConnected: false,
+      manuallyDisconnected: true,
+      stale: false,
       remoteStatus: 'disconnected',
       apiKeyConfigured: false,
       apiKeyLast4: '',
