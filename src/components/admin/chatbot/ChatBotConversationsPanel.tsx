@@ -1194,9 +1194,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             </div>
           </div>
 
-          {/* Channel Filter Row — ALL 8 channels, ICON ONLY (24px icons in 42px round buttons), UNREAD-only badge */}
-          <div className="px-4 pt-2 pb-2 shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            <div className="flex items-center gap-2 min-w-max pr-4">
+          {/* Channel Filter Row — ALL 8 channels always visible, ICON ONLY, UNREAD-only badge */}
+          <div className="px-4 pt-2 pb-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
               {visibleChannelKeys.map((chKey) => {
                 const isChActive = activeChannel === chKey;
                 const chUnread = channelCounts.unread[chKey] || 0;
@@ -1212,7 +1212,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     aria-label={labelText}
                     title={labelText}
                     onClick={() => setActiveChannel(chKey)}
-                    className={`relative w-[42px] h-[42px] rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                    className={`relative w-[35px] h-[35px] rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                       isChActive
                         ? 'bg-[#0F766E] text-white border-[#0F766E]'
                         : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
@@ -1220,13 +1220,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   >
                     <ChannelIcon
                       channel={chKey}
-                      className="w-6 h-6 shrink-0"
+                      className="w-[18px] h-[18px] shrink-0"
                       monochrome={isChActive}
                     />
                     {chUnread > 0 && (
                       <span
                         data-testid={`chat-channel-unread-${chKey}`}
-                        className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center leading-none tabular-nums ring-2 ring-white dark:ring-slate-900"
+                        className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9.5px] font-bold inline-flex items-center justify-center leading-none tabular-nums ring-2 ring-white dark:ring-slate-900"
                       >
                         {toBanglaDigits(chUnread)}
                       </span>

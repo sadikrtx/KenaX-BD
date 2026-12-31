@@ -16,6 +16,8 @@ import {
   Info,
   Star,
   Copy,
+  Loader2,
+  ShieldCheck,
 } from 'lucide-react';
 import { WhatsAppIcon as SiWhatsapp, TelegramIcon as SiTelegram, MessengerIcon as SiMessenger } from './common/BrandSocialIcons';
 import { CustomerRecord, SiteSettings, Order, Product } from '../types';
@@ -49,20 +51,31 @@ import {
   sortChatBotMessagesChronologically,
   subscribeChatBotUnifiedSync,
 } from '../lib/chatBotUnifiedSync';
-import { canonicalizeBdPhone } from '../utils/phoneUtils';
+import {
+  canonicalizeBdPhone,
+  cleanBDPhoneNumber,
+  isValidBDMobileNumber,
+} from '../utils/phoneUtils';
 import {
   calibrateServerClock,
   formatDhakaTime,
   getCalibratedNowIso,
   getCalibratedNowMs,
   hasServerClockCalibrated,
+  toBanglaDigits,
 } from '../utils/formatters';
 import { enrichProductsWithPopularity, getSortedPopularProducts } from '../utils/productPopularity';
 import { useHistoryModal } from '../utils/navigationHistory';
 import {
   INTEGRATIONS_UPDATED_EVENT,
+  clearPayVerifyPendingCheckout,
+  createPayVerifyCheckoutSession,
+  fetchPayVerifySessionStatus,
   fetchStorefrontXadikWidgetConfig,
+  readPayVerifyPendingCheckout,
+  redirectToHostedPayVerify,
   usePayVerifyPublicNumbers,
+  type PayVerifyCheckoutSessionResponse,
 } from '../lib/integrationsApiClient';
 import {
   getCheckoutEligibleGateways,
@@ -70,6 +83,7 @@ import {
   resolveEffectivePaymentGateways,
   type EffectivePaymentGatewayConfig,
 } from '../utils/payverifySyncHelper';
+import { PayVerifyCheckoutModal } from './PayVerifyCheckoutModal';
 import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
 import { getEngineMeta, getSourceBotBadgeLabel, normalizeEngineKey } from '../lib/aiEngineRegistry';
 import { resolveXadikDisplayBotName } from '../lib/aiStatusSnapshot';
@@ -80,7 +94,6 @@ import {
   reconcileXadikSyncEventResult,
   recordXadikWidgetVisit,
 } from '../lib/xadikSyncOutbox';
-import { registerCustomerViaServer } from '../lib/firebase';
 import {
   buildPhoneCustomerId,
   isPseudoStaffCustomerId,
@@ -90,7 +103,9 @@ import { ChatProductCardRow } from './chat/ChatProductCardRow';
 import {
   enrichProductCardSnapshots,
   extractProductCardsFromReply,
+  formatBanglaTaka,
   normalizeMessageProductCards,
+  normalizeProductImageUrl,
   resolveLiveProductForCard,
   toProductCardSnapshots,
 } from '../lib/chatBotProductCards';
@@ -1055,7 +1070,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     if (!isSpeedDialOpen && activeChatModal === 'none') return;
 
     const handleDocumentPointerDown = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-payverify-modal="true"]')) return;
       if (chatContainerRef.current && target && !chatContainerRef.current.contains(target)) {
         setIsSpeedDialOpen(false);
         setActiveChatModal('none');
@@ -1237,16 +1253,27 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
   useHistoryModal(isOrderModalOpen, () => setIsOrderModalOpen(false), 'floating-chat-order-modal');
 
+  // PayVerify payment session state for inline chat checkout
+  const [chatPvSession, setChatPvSession] = useState<PayVerifyCheckoutSessionResponse | null>(null);
+  const [chatPvModalOpen, setChatPvModalOpen] = useState(false);
+  const [chatPvLoading, setChatPvLoading] = useState(false);
+  const [chatPvSwitching, setChatPvSwitching] = useState(false);
+  const chatPvReturnHandledRef = useRef(false);
+  const executeChatOrderRef = useRef<any>(null);
+
+  const isInlineOrderFormVisible =
+    Boolean((activeOrderProduct || orderCartItems.length > 0) && !isOrderBoxMinimized) || isOrderModalOpen;
+
   const lockedChatGatewayNumbersRef = useRef<Record<string, string>>({});
   const lockedChatSyncedAtRef = useRef<string | undefined>(undefined);
   const lockedChatSettingsUpdatedAtRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!isOrderModalOpen) {
+    if (!isInlineOrderFormVisible) {
       lockedChatGatewayNumbersRef.current = {};
       lockedChatSyncedAtRef.current = undefined;
     }
-  }, [isOrderModalOpen]);
+  }, [isInlineOrderFormVisible]);
 
   const chatEffectiveGateways = useMemo<EffectivePaymentGatewayConfig[]>(() => {
     const currentSettingsUpdatedAt = siteSettings?.paymentGatewaysUpdatedAt;
@@ -1285,7 +1312,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
     const effective = resolveEffectivePaymentGateways(manualBase, payverifyState);
     const snapshotted = effective.map((gw) => {
-      if (isOrderModalOpen) {
+      if (isInlineOrderFormVisible) {
         if (lockedChatGatewayNumbersRef.current[gw.id]) {
           return {
             ...gw,
@@ -1301,12 +1328,102 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       return gw;
     });
 
-    if (isOrderModalOpen && !lockedChatSyncedAtRef.current && payverifyState?.lastSyncedAt) {
+    if (isInlineOrderFormVisible && !lockedChatSyncedAtRef.current && payverifyState?.lastSyncedAt) {
       lockedChatSyncedAtRef.current = payverifyState.lastSyncedAt;
     }
 
     return getCheckoutEligibleGateways(snapshotted);
-  }, [siteSettings, payverifyState, isOrderModalOpen]);
+  }, [siteSettings, payverifyState, isInlineOrderFormVisible]);
+
+  // Keep selected advance gateway synced to first available configured gateway
+  useEffect(() => {
+    if (chatEffectiveGateways.length === 0) {
+      if (orderPaymentProvider) setOrderPaymentProvider('');
+      return;
+    }
+    if (!orderPaymentProvider || !chatEffectiveGateways.some((g) => g.id === orderPaymentProvider)) {
+      setOrderPaymentProvider(chatEffectiveGateways[0].id);
+    }
+  }, [chatEffectiveGateways, orderPaymentProvider]);
+
+  // Handle return from hosted PayVerify checkout (?payverifyReturn=1)
+  useEffect(() => {
+    if (chatPvReturnHandledRef.current || typeof window === 'undefined') return;
+    const pending = readPayVerifyPendingCheckout();
+    if (!pending?.sessionId || pending.surface !== 'chat') return;
+    if (!new URLSearchParams(window.location.search).has('payverifyReturn')) return;
+    chatPvReturnHandledRef.current = true;
+
+    const d = pending.draft || {};
+    if (d.customerName) setOrderCustomerName(String(d.customerName));
+    if (d.customerMobile) setOrderCustomerMobile(String(d.customerMobile));
+    if (d.deliveryZone) setOrderDeliveryZone(d.deliveryZone === 'outside' ? 'outside' : 'dhaka');
+    if (d.division) setOrderDivision(String(d.division));
+    if (d.district) setOrderDistrict(String(d.district));
+    if (d.upazila) setOrderUpazila(String(d.upazila));
+    if (d.addressDetails) setOrderAddressDetails(String(d.addressDetails));
+    if (d.paymentMethod) {
+      setOrderPaymentMethod(
+        d.paymentMethod === 'full_advance'
+          ? 'full_advance'
+          : d.paymentMethod === 'advance_delivery'
+          ? 'advance_delivery'
+          : 'cod'
+      );
+    }
+    if (pending.gatewayId) setOrderPaymentProvider(String(pending.gatewayId));
+    if (Array.isArray(d.cartItems) && d.cartItems.length > 0) {
+      setOrderCartItems(d.cartItems);
+      setActiveOrderProduct(d.cartItems[0].product || d.activeProduct || null);
+      setIsOrderBoxMinimized(false);
+    } else if (d.activeProduct) {
+      setActiveOrderProduct(d.activeProduct);
+      setOrderProductQty(Number(d.qty) || 1);
+      if (d.selectedColor) setOrderSelectedColor(String(d.selectedColor));
+      if (d.selectedColorImage) setOrderSelectedColorImage(String(d.selectedColorImage));
+      if (d.selectedSize) setOrderSelectedSize(String(d.selectedSize));
+      setIsOrderBoxMinimized(false);
+    }
+    if (d.serverConversationId) setServerConversationId(String(d.serverConversationId));
+    setActiveChatModal('ai_bot');
+
+    (async () => {
+      const st = await fetchPayVerifySessionStatus(String(pending.sessionId));
+      try {
+        window.history.replaceState({}, '', window.location.pathname);
+      } catch {}
+      if (st?.status === 'paid' || st?.verified) {
+        const doneKey = `kenax_pv_done_${pending.sessionId}`;
+        if (sessionStorage.getItem(doneKey)) {
+          clearPayVerifyPendingCheckout();
+          return;
+        }
+        sessionStorage.setItem(doneKey, '1');
+        clearPayVerifyPendingCheckout();
+        const sender = String(st.sender || d.customerMobile || '');
+        const trx = String(st.trxId || pending.sessionId);
+        setOrderSenderMobile(sender);
+        setOrderTrxId(trx);
+        setTimeout(() => {
+          executeChatOrderRef.current?.({
+            draftOverride: d,
+            forcedAdvance: {
+              gatewayId: pending.gatewayId || 'bkash',
+              gatewayName: pending.methodName || st.methodName || 'bKash',
+              senderMobile: sender,
+              transactionId: trx,
+              receivingNumber: st.receivingNumber || pending.receivingNumber || '',
+              payverifyPaymentId: String(pending.sessionId),
+              advancePaidVerified: true,
+            },
+          });
+        }, 300);
+      } else {
+        clearPayVerifyPendingCheckout();
+        setOrderFormError('PayVerify পেমেন্ট সম্পন্ন হয়নি — আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।');
+      }
+    })();
+  }, []);
 
   // Order Tracking Form State
   const [trackFormOrderId, setTrackFormOrderId] = useState('');
@@ -1439,9 +1556,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   // Close chat modal when clicking outside the chat widget
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (chatPvModalOpen || target?.closest?.('[data-payverify-modal="true"]')) return;
       if (
         chatContainerRef.current &&
-        !chatContainerRef.current.contains(event.target as Node) &&
+        target &&
+        !chatContainerRef.current.contains(target) &&
         activeChatModal !== 'none'
       ) {
         setActiveChatModal('none');
@@ -1453,7 +1573,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [activeChatModal]);
+  }, [activeChatModal, chatPvModalOpen]);
 
   // -------------------------------------------------------------
   // HIDE ORDER FORM HANDLER
@@ -1529,6 +1649,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       return;
     }
 
+    setOrderFormError('');
     setOrderProductName(pName);
     setSelectedProductId(product.id);
     setActiveOrderProduct(product);
@@ -1576,35 +1697,22 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     const userSelectMsg: ChatMessage = {
       id: `ai-u-sel-${selMs}`,
       sender: 'customer',
-      text: `আমি "${pName}" কার্টে/অর্ডারে যোগ করতে চাই।`,
+      text: `আমি "${pName}" অর্ডার করতে চাই।`,
       rawTimestamp: selUserIso,
       seq: nextMsgSeq(),
       timestamp: formatDhakaTime(selUserIso),
       status: 'sent',
     };
 
-    const unitPrice = Number(product.price) || 1200;
-
-    let variationGuide = '';
-    if (availableColors.length > 0) {
-      variationGuide += `\n🎨 **কালার:** ${availableColors.map((c) => c.name).join(', ')}`;
-    }
-    if (availableSizes.length > 0) {
-      variationGuide += `\n📏 **সাইজ:** ${availableSizes.join(', ')}`;
-    }
+    const unitPrice = Number(product.price) || 0;
 
     const botGuideMsg: ChatMessage = {
       id: `ai-b-sel-${selMs + 1}`,
       sender: 'bot',
-      text: `✨ চমৎকার পছন্দ! **${pName}** আপনার অর্ডার কার্টে যুক্ত করা হয়েছে (প্রোডাক্টের মূল্য: ৳${unitPrice.toLocaleString()})।${variationGuide}\n\nঅর্ডার কনফার্মেশন ফর্মটি নিচে শুরু থেকে খোলা হয়েছে — নাম, মোবাইল নম্বর ও ঠিকানা দিয়ে **'অর্ডার কনফার্ম করুন'** বাটনে চাপ দিন।`,
+      text: `**${pName}** অর্ডার ফর্মে যোগ করা হয়েছে (${formatBanglaTaka(unitPrice)})। নিচের ফর্মে আপনার তথ্য দিয়ে অর্ডার সম্পন্ন করুন।`,
       rawTimestamp: selBotIso,
       seq: nextMsgSeq(),
       timestamp: formatDhakaTime(selBotIso),
-      quickReplies: [
-        { label: '💵 Cash on Delivery', text: 'Cash on Delivery-তে নিতে চাই' },
-        { label: '🚚 ডেলিভারি চার্জ অগ্রিম', text: 'শুধু ডেলিভারি চার্জ অগ্রিম দেব' },
-        { label: '💳 ফুল পেমেন্ট করব', text: 'সম্পূর্ণ টাকা অগ্রিম দেব' },
-      ],
     };
 
     setAiMessages((prev) => sortWidgetMessages([...prev, userSelectMsg, botGuideMsg]));
@@ -1902,6 +2010,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     });
     setAiInput('');
     setIsAiThinking(true);
+    const thinkingWatchdog = window.setTimeout(() => {
+      setIsAiThinking(false);
+    }, 28_000);
 
     // If staff/merchant has taken over this conversation, pause AI auto-reply and forward message to Inbox
     const rawCheckPhone = currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || '';
@@ -2154,15 +2265,20 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         productSectionTitle = '🛍️ পণ্য বিস্তারিত';
       }
       if (!groundedAnswer) try {
-        const res = await fetch('/api/gemini/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
-          body: JSON.stringify({
-            message: textToSend,
-            language: currentLang,
-            conversationId: serverConversationId,
-            provider: effectiveProviderKey,
-            isTest: isPreviewEnvironment(),
+        const geminiController = new AbortController();
+        const geminiTimeout = window.setTimeout(() => geminiController.abort(), 16_000);
+        let res: Response;
+        try {
+          res = await fetch('/api/gemini/chat', {
+            method: 'POST',
+            signal: geminiController.signal,
+            headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
+            body: JSON.stringify({
+              message: textToSend,
+              language: currentLang,
+              conversationId: serverConversationId,
+              provider: effectiveProviderKey,
+              isTest: isPreviewEnvironment(),
             timestamp: calibratedNowIso,
             history: historyPayload,
             excludeProductIds: shownProductIds,
@@ -2246,11 +2362,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             productSectionTitle = data.productSectionTitle;
           }
         }
+        } finally {
+          window.clearTimeout(geminiTimeout);
+        }
       } catch {
         // Static hosting fallback (e.g. Firebase TEST): call Cloudflare Worker /api/chatbot/respond
+        const workerController = new AbortController();
+        const workerTimeout = window.setTimeout(() => workerController.abort(), 18_000);
         try {
           const workerRes = await fetch(buildBackendApiUrl('/api/chatbot/respond'), {
             method: 'POST',
+            signal: workerController.signal,
             headers: { 'Content-Type': 'application/json; charset=utf-8', ...getEnvApiHeaders() },
             body: JSON.stringify({
               message: textToSend,
@@ -2399,7 +2521,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               data.xadikSync = wData.xadikSync;
             }
           }
-        } catch {}
+        } catch {
+        } finally {
+          window.clearTimeout(workerTimeout);
+        }
         if (!botReply) {
           botReply = hierarchicalMatch
             ? hierarchicalMatch.replyMessage
@@ -3022,121 +3147,108 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         ])
       );
     } finally {
+      window.clearTimeout(thinkingWatchdog);
       setIsAiThinking(false);
     }
   };
 
   // -------------------------------------------------------------
-  // PLACE ORDER THROUGH MANUAL IN-CHAT FORM (STATUS: PENDING)
+  // INLINE CHAT ORDER COMPUTATIONS + PAYVERIFY & SUBMISSION FLOW
   // -------------------------------------------------------------
-  const handleConfirmAiOrder = async (e?: React.FormEvent) => {
-    if (e && e.preventDefault) e.preventDefault();
-    setFieldErrors({});
-
-    let activeCart = [...orderCartItems];
-    if (activeCart.length === 0 && activeOrderProduct) {
-      const availC = getProductColors(activeOrderProduct);
-      const availS = getProductSizes(activeOrderProduct);
-      activeCart = [
+  const buildChatDisplayCart = (draftOverride?: any): OrderCartItem[] => {
+    if (draftOverride?.cartItems && Array.isArray(draftOverride.cartItems) && draftOverride.cartItems.length > 0) {
+      return draftOverride.cartItems;
+    }
+    if (orderCartItems.length > 0 && !draftOverride?.activeProduct) {
+      return orderCartItems;
+    }
+    const targetProd = draftOverride?.activeProduct || activeOrderProduct;
+    if (targetProd) {
+      const availC = getProductColors(targetProd);
+      const availS = getProductSizes(targetProd);
+      return [
         {
-          product: activeOrderProduct,
-          quantity: orderProductQty || 1,
-          selectedColor: orderSelectedColor || (availC.length > 0 ? availC[0].name : undefined),
-          selectedColorImage: orderSelectedColorImage || (availC.length > 0 ? availC[0].imageUrl : undefined),
-          selectedSize: orderSelectedSize || (availS.length > 0 ? availS[0] : undefined),
+          product: targetProd,
+          quantity: Number(draftOverride?.qty) || orderProductQty || 1,
+          selectedColor:
+            draftOverride?.selectedColor ||
+            orderSelectedColor ||
+            (availC.length > 0 ? availC[0].name : undefined),
+          selectedColorImage:
+            draftOverride?.selectedColorImage ||
+            orderSelectedColorImage ||
+            (availC.length > 0 ? availC[0].imageUrl : undefined),
+          selectedSize:
+            draftOverride?.selectedSize ||
+            orderSelectedSize ||
+            (availS.length > 0 ? availS[0] : undefined),
         },
       ];
     }
+    return [];
+  };
 
+  const buildChatPayVerifyDraft = (cartItemsSnapshot: OrderCartItem[], gatewayId: string) => ({
+    surface: 'chat',
+    paymentOptionType: orderPaymentMethod === 'full_advance' ? 'full' : 'delivery_only',
+    gatewayId,
+    draft: {
+      customerName: orderCustomerName.trim(),
+      customerMobile: cleanBDPhoneNumber(orderCustomerMobile),
+      deliveryZone: orderDeliveryZone,
+      division: orderDivision,
+      district: orderDistrict,
+      upazila: orderUpazila,
+      addressDetails: orderAddressDetails.trim(),
+      paymentMethod: orderPaymentMethod,
+      paymentProvider: gatewayId,
+      qty: orderProductQty,
+      selectedColor: orderSelectedColor,
+      selectedColorImage: orderSelectedColorImage,
+      selectedSize: orderSelectedSize,
+      activeProduct: activeOrderProduct,
+      cartItems: cartItemsSnapshot,
+      serverConversationId,
+    },
+  });
+
+  const executeChatOrderSubmission = async (opts?: {
+    draftOverride?: any;
+    forcedAdvance?: {
+      gatewayId: string;
+      gatewayName: string;
+      senderMobile: string;
+      transactionId: string;
+      receivingNumber?: string;
+      payverifyPaymentId?: string;
+      advancePaidVerified?: boolean;
+    };
+  }) => {
+    const d = opts?.draftOverride;
+    const forced = opts?.forcedAdvance;
+    const activeCart = buildChatDisplayCart(d);
     if (activeCart.length === 0) {
-      setOrderFormError('আপনার অর্ডার ফর্মে কোনো পণ্য পাওয়া যায়নি। লিস্ট থেকে পণ্য অর্ডার দিন।');
+      setOrderFormError('আপনার অর্ডার ফর্মে কোনো পণ্য পাওয়া যায়নি।');
       return;
     }
 
-    if (!orderCustomerName.trim()) {
-      setOrderFormError('অনুগ্রহ করে স্যার, আপনার নাম লিখুন!');
-      setFieldErrors({ name: true });
-      setTimeout(() => {
-        inputNameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        inputNameRef.current?.focus();
-      }, 50);
-      return;
-    }
-
-    const cleanPhone = orderCustomerMobile.replace(/[^0-9]/g, '');
-    const validBdPrefixes = ['013', '014', '015', '016', '017', '018', '019'];
-    const hasValidPrefix = validBdPrefixes.some((prefix) => cleanPhone.startsWith(prefix));
-
-    if (!cleanPhone || cleanPhone.length !== 11 || !hasValidPrefix) {
-      setOrderFormError('অনুগ্রহ করে সঠিক মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
-      setFieldErrors({ mobile: true });
-      setTimeout(() => {
-        inputMobileRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        inputMobileRef.current?.focus();
-      }, 50);
-      return;
-    }
-
-    const emailRegex = /^[^s@]+@[^s@]+.[^s@]{2,}$/;
-    if (orderCustomerEmail.trim() && !emailRegex.test(orderCustomerEmail.trim())) {
-      setOrderFormError('অনুগ্রহ করে সঠিক ফরম্যাটের ইমেইল লিখুন (যেমন: name@example.com)!');
-      setFieldErrors({ email: true });
-      return;
-    }
-
-    if (orderCreateAccount) {
-      if (!orderCustomerEmail.trim() || !emailRegex.test(orderCustomerEmail.trim())) {
-        setOrderFormError('অ্যাকাউন্ট তৈরি করার জন্য সঠিক ইমেইল অ্যাড্রেস লিখুন (যেমন: name@example.com)!');
-        setFieldErrors({ email: true });
-        return;
-      }
-      if (!orderPassword.trim() || orderPassword.trim().length < 6) {
-        setOrderFormError('অ্যাকাউন্টের জন্য কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড লিখুন!');
-        setFieldErrors({ password: true });
-        return;
-      }
-    }
-
-    if (!orderAddressDetails.trim()) {
-      setOrderFormError('অনুগ্রহ করে স্যার, আপনার বিস্তারিত ঠিকানা (বাসা/রোড/গ্রাম/এলাকা) লিখুন!');
-      setFieldErrors({ address: true });
-      setTimeout(() => {
-        inputAddressRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        inputAddressRef.current?.focus();
-      }, 50);
-      return;
-    }
+    const effName = String(d?.customerName ?? orderCustomerName).trim();
+    const effMobile = String(d?.customerMobile ?? orderCustomerMobile);
+    const cleanPhone = cleanBDPhoneNumber(effMobile);
+    const effZone: 'dhaka' | 'outside' = d?.deliveryZone === 'outside' ? 'outside' : orderDeliveryZone;
+    const effDivision = String(d?.division ?? orderDivision);
+    const effDistrict = String(d?.district ?? orderDistrict);
+    const effUpazila = String(d?.upazila ?? orderUpazila);
+    const effAddressDetails = String(d?.addressDetails ?? orderAddressDetails).trim();
+    const effPaymentMethod: 'cod' | 'advance_delivery' | 'full_advance' =
+      d?.paymentMethod || orderPaymentMethod;
+    const effPaymentProvider = String(forced?.gatewayId || d?.paymentProvider || orderPaymentProvider);
+    const effSenderMobile = String(forced?.senderMobile ?? orderSenderMobile).trim();
+    const effTrxId = String(forced?.transactionId ?? orderTrxId).trim();
 
     const selectedChatGateway =
-      chatEffectiveGateways.find((g) => g.id === orderPaymentProvider) ||
+      chatEffectiveGateways.find((g) => g.id === effPaymentProvider) ||
       chatEffectiveGateways[0];
-
-    if (orderPaymentMethod === 'advance_delivery' || orderPaymentMethod === 'full_advance') {
-      if (!selectedChatGateway) {
-        setOrderFormError('বর্তমানে কোনো অনলাইন পেমেন্ট নম্বর সক্রিয় নেই — ক্যাশ অন ডেলিভারি বেছে নিন।');
-        return;
-      }
-      const providerLabel = selectedChatGateway.name;
-      if (!orderSenderMobile.trim() || orderSenderMobile.trim().length < 11) {
-        setOrderFormError(`অনুগ্রহ করে স্যার, আপনার ${providerLabel} সেন্ডার মোবাইল নম্বরটি ফিলআপ করুন!`);
-        setFieldErrors({ senderMobile: true });
-        setTimeout(() => {
-          inputSenderMobileRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          inputSenderMobileRef.current?.focus();
-        }, 50);
-        return;
-      }
-
-      if (!orderTrxId.trim() || orderTrxId.trim().length < 4) {
-        setOrderFormError(`অনুগ্রহ করে স্যার, ${providerLabel} পেমেন্টের ট্রানজেকশন আইডি (TrxID) ফিলআপ করুন!`);
-        setFieldErrors({ trxId: true });
-        setTimeout(() => {
-          inputTrxIdRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          inputTrxIdRef.current?.focus();
-        }, 50);
-        return;
-      }
-    }
 
     setOrderFormError('');
     setOrderSubmitting(true);
@@ -3146,19 +3258,30 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         (sum, item) => sum + (Number(item.product.price) || 0) * item.quantity,
         0
       );
-      const deliveryCharge = computeChatDeliveryCharge(subtotal, orderDeliveryZone);
+      const deliveryCharge = computeChatDeliveryCharge(subtotal, effZone);
       const totalAmount = subtotal + deliveryCharge;
+      const paidAdvanceAmount =
+        effPaymentMethod === 'cod'
+          ? 0
+          : effPaymentMethod === 'advance_delivery'
+          ? deliveryCharge
+          : totalAmount;
+      const dueOnDeliveryAmount = Math.max(0, totalAmount - paidAdvanceAmount);
+      const isAdvanceVerified =
+        effPaymentMethod !== 'cod' && Boolean(forced?.advancePaidVerified);
 
       let orderId = 'KB-PENDING';
 
-      const divisionNameBn = BANGLADESH_DIVISION_NAMES_BN[orderDivision] || orderDivision;
-      const districtNameBn = BANGLADESH_DISTRICT_NAMES_BN[orderDistrict] || orderDistrict;
+      const divisionNameBn = BANGLADESH_DIVISION_NAMES_BN[effDivision] || effDivision;
+      const districtNameBn = BANGLADESH_DISTRICT_NAMES_BN[effDistrict] || effDistrict;
       const fullComputedAddress = [
-        orderAddressDetails.trim(),
-        orderUpazila,
+        effAddressDetails,
+        effUpazila,
         districtNameBn.split(' ')[0],
         divisionNameBn.split(' ')[0],
-      ].filter(Boolean).join(', ');
+      ]
+        .filter(Boolean)
+        .join(', ');
 
       const orderItemsList = activeCart.map((item) => {
         const uPrice = Number(item.product.price) || 0;
@@ -3166,6 +3289,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         if (item.selectedColor) variationParts.push(`Color: ${item.selectedColor}`);
         if (item.selectedSize) variationParts.push(`Size: ${item.selectedSize}`);
         const varStr = variationParts.join(' | ');
+        const resolvedImg =
+          normalizeProductImageUrl(item.selectedColorImage) ||
+          normalizeProductImageUrl(item.product.featuredImage) ||
+          normalizeProductImageUrl(item.product.images?.[0]) ||
+          (item.product.id
+            ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(item.product.id)}/0`
+            : '');
 
         return {
           id: item.product.id || `item-${Date.now()}`,
@@ -3174,7 +3304,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           name: item.product.name,
           price: uPrice,
           quantity: item.quantity,
-          image: item.selectedColorImage || item.product.featuredImage || item.product.images?.[0] || '',
+          image: resolvedImg,
           selectedColor: item.selectedColor,
           selectedSize: item.selectedSize,
           variant: varStr || undefined,
@@ -3186,6 +3316,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         .join(', ');
 
       const firstProd = activeCart[0]?.product;
+      const firstProdImg =
+        normalizeProductImageUrl(firstProd?.featuredImage) ||
+        normalizeProductImageUrl(firstProd?.images?.[0]) ||
+        (firstProd?.id
+          ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(firstProd.id)}/0`
+          : '');
 
       const normalizedChatPhone = normalizePhoneKey(cleanPhone) || cleanPhone;
       const canUseCurrentChatCustomer = Boolean(
@@ -3194,21 +3330,25 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           normalizePhoneKey(currentCustomer.mobile || currentCustomer.phone) === normalizedChatPhone
       );
 
+      const receivingNum =
+        forced?.receivingNumber || selectedChatGateway?.accountNumber || undefined;
+      const resolvedConvId = d?.serverConversationId || serverConversationId;
+
       const newOrder: Order = {
         id: 'KB-PENDING',
         customerId: canUseCurrentChatCustomer
           ? currentCustomer!.id
           : buildPhoneCustomerId(normalizedChatPhone) || `cust-phone-${normalizedChatPhone}`,
-        customerName: orderCustomerName.trim(),
-        customerEmail: orderCustomerEmail.trim() || currentCustomer?.email || '',
+        customerName: effName,
+        customerEmail: currentCustomer?.email || '',
         customerMobile: normalizedChatPhone,
-        deliveryName: orderCustomerName.trim(),
+        deliveryName: effName,
         deliveryMobile: cleanPhone,
         deliveryAddress: fullComputedAddress,
         fullAddress: fullComputedAddress,
-        division: orderDivision,
-        district: orderDistrict,
-        upazila: orderUpazila,
+        division: effDivision,
+        district: effDistrict,
+        upazila: effUpazila,
         productName: mainProductName,
         items: orderItemsList,
         subtotal,
@@ -3216,17 +3356,34 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         deliveryCharge,
         total: totalAmount,
         totalAmount,
-        paymentMethod: orderPaymentMethod,
-        paymentStatus: orderPaymentMethod === 'cod' ? 'unpaid' : 'Pending Verification',
-        transactionId: orderTrxId.trim() || undefined,
-        senderNumber: orderSenderMobile.trim() || undefined,
-        ...(orderPaymentMethod !== 'cod' && selectedChatGateway?.accountNumber
-          ? { receivingNumber: selectedChatGateway.accountNumber }
+        paymentMethod: effPaymentMethod === 'cod' ? 'cod' : (forced?.gatewayName || selectedChatGateway?.name || effPaymentMethod),
+        paymentOptionType:
+          effPaymentMethod === 'cod'
+            ? 'cod'
+            : effPaymentMethod === 'full_advance'
+            ? 'full'
+            : 'delivery_only',
+        paymentStatus:
+          effPaymentMethod === 'cod'
+            ? 'unpaid'
+            : isAdvanceVerified
+            ? 'Verified'
+            : 'Pending Verification',
+        transactionId: effPaymentMethod !== 'cod' ? effTrxId || undefined : undefined,
+        senderNumber: effPaymentMethod !== 'cod' ? effSenderMobile || undefined : undefined,
+        senderMobileNumber: effPaymentMethod !== 'cod' ? effSenderMobile || undefined : undefined,
+        ...(effPaymentMethod !== 'cod' && receivingNum ? { receivingNumber: receivingNum } : {}),
+        ...(effPaymentMethod !== 'cod' && forced?.payverifyPaymentId
+          ? { payverifyPaymentId: forced.payverifyPaymentId }
           : {}),
-        ...(orderPaymentMethod !== 'cod' &&
+        ...(effPaymentMethod !== 'cod' ? { advanceSource: 'chat' as any } : {}),
+        ...(effPaymentMethod !== 'cod' &&
         (lockedChatSyncedAtRef.current || payverifyState?.lastSyncedAt)
           ? { payverifySyncedAt: lockedChatSyncedAtRef.current || payverifyState?.lastSyncedAt || undefined }
           : {}),
+        advancePaidVerified: isAdvanceVerified,
+        paidAmount: paidAdvanceAmount,
+        dueAmount: dueOnDeliveryAmount,
         orderStatus: 'Pending',
         status: 'Pending',
         isV2Order: true,
@@ -3237,12 +3394,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         sourceBotLabel: effectiveSourceLabel,
         botId: activeEngineMeta.brainId,
         botName: activeServerBot.name || botName,
-        botConversationId: serverConversationId,
+        botConversationId: resolvedConvId,
         isTest: isPreviewEnvironment() ? true : undefined,
         source: `Ordered by ${effectiveSourceLabel}`,
         sourceChannel: `Ordered by ${effectiveSourceLabel}`,
         createdByStaffName: `Ordered by ${effectiveSourceLabel}`,
-        notes: `Order placed via ${botName} in web chat (${activeCart.length} items). Payment: ${orderPaymentMethod}${orderTrxId ? ` (TrxID: ${orderTrxId})` : ''}. Address: ${fullComputedAddress}.`,
+        notes: `Order placed via ${botName} in web chat (${activeCart.length} items). Payment: ${effPaymentMethod}${effTrxId ? ` (TrxID: ${effTrxId})` : ''}. Address: ${fullComputedAddress}.`,
       } as any;
 
       if (onAddOrder) {
@@ -3255,14 +3412,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
       recordBotOrderLink({
         orderId: newOrder.id,
-        conversationId: serverConversationId,
+        conversationId: resolvedConvId,
         botId: activeEngineMeta.brainId,
         botName: activeServerBot.name || botName,
         sourceBot: effectiveProviderKey,
         sourceBotLabel: effectiveSourceLabel,
         totalAmount,
         customerPhone: cleanPhone,
-        customerName: orderCustomerName.trim(),
+        customerName: effName,
         customerAddress: fullComputedAddress,
         items: activeCart.map((i) => ({
           name: i.product.name,
@@ -3274,10 +3431,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
 
       captureCustomerMemoryApi({
         phone: cleanPhone,
-        customerName: orderCustomerName.trim(),
+        customerName: effName,
         customerAddress: fullComputedAddress,
-        area: orderUpazila,
-        district: orderDistrict,
+        area: effUpazila,
+        district: effDistrict,
         orderId: newOrder.id,
         items: activeCart.map((i) => ({
           name: i.product.name,
@@ -3298,34 +3455,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newOrder),
         });
-
-        if (orderCreateAccount && orderPassword.trim().length >= 6 && orderCustomerEmail.trim()) {
-          await registerCustomerViaServer({
-            name: orderCustomerName.trim(),
-            email: orderCustomerEmail.trim(),
-            mobile: normalizedChatPhone,
-            password: orderPassword.trim(),
-          });
-
-          await fetch('/api/notifications', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: `notif-cust-${Date.now()}`,
-              title: 'নতুন কাস্টমার অ্যাকাউন্ট তৈরি করা হয়েছে (এআই চ্যাট)',
-              message: `এআই চ্যাটবোটের মাধ্যমে নতুন গ্রাহক অ্যাকাউন্ট তৈরি করা হয়েছে: ${orderCustomerName.trim()} (ইমেইল: ${orderCustomerEmail.trim()}, মোবাইল: ${cleanPhone})`,
-              createdAt: new Date().toISOString(),
-              type: 'customer_registered',
-              read: false,
-            }),
-          });
-        }
       } catch {}
 
       const confirmMsg: ChatMessage = {
         id: `ai-ord-confirm-${Date.now()}`,
         sender: 'bot',
-        text: `🎉 **ধন্যবাদ ${orderCustomerName}! আপনার অর্ডারটি সফলভাবে 'Pending' (অপেক্ষমাণ) হিসেবে গ্রহণ করা হয়েছে।**\n\nঅর্ডার আইডি: **#${orderId}**।\nঅর্ডারকৃত পণ্য: **${mainProductName}**\nঠিকানা: **${fullComputedAddress}**\nমোট বিল: **৳${totalAmount.toLocaleString()}**\n${orderCreateAccount ? `🔐 **আপনার নামে নতুন কাস্টমার অ্যাকাউন্ট তৈরি সম্পন্ন হয়েছে!** (ইমেইল: ${orderCustomerEmail.trim()})\n` : ''}আমাদের প্রতিনিধি শীঘ্রই কল দিয়ে অর্ডারটি কনফার্ম করবেন।`,
+        text: `🎉 **ধন্যবাদ ${effName}! আপনার অর্ডারটি সফলভাবে গ্রহণ করা হয়েছে।**\n\nঅর্ডার আইডি: **#${orderId}**\nপণ্য: **${mainProductName}**\nঠিকানা: **${fullComputedAddress}**\nসর্বমোট বিল: **৳${toBanglaDigits(totalAmount.toLocaleString('en-US'))}**${isAdvanceVerified ? `\n✅ অগ্রিম পরিশোধিত: **৳${toBanglaDigits(paidAdvanceAmount.toLocaleString('en-US'))}**` : ''}`,
         rawTimestamp: getCalibratedNowIso(),
         seq: nextMsgSeq(),
         timestamp: formatDhakaTime(),
@@ -3334,17 +3469,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           orderId,
           productName: mainProductName,
           productId: firstProd?.id,
-          productImage: firstProd?.featuredImage || firstProd?.images?.[0] || '',
+          productImage: firstProdImg,
           quantity: activeCart.reduce((s, i) => s + i.quantity, 0),
           unitPrice: subtotal / Math.max(1, activeCart.reduce((s, i) => s + i.quantity, 0)),
           subtotal,
           totalAmount,
           deliveryCharge,
-          customerName: orderCustomerName.trim(),
+          customerName: effName,
           customerMobile: cleanPhone,
           deliveryAddress: fullComputedAddress,
-          deliveryZone: orderDeliveryZone,
-          paymentMethod: orderPaymentMethod,
+          deliveryZone: effZone,
+          paymentMethod: effPaymentMethod,
           status: 'pending',
         },
         actionLinks: undefined,
@@ -3368,7 +3503,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       setOrderPassword('');
     } catch (err: any) {
       console.error('Failed to submit AI order', err);
-      let realErrMsg = err?.message || String(err || 'Order failed to save.');
+      let realErrMsg = err?.message || String(err || 'অর্ডার সেভ করা যায়নি।');
       try {
         const parsed = JSON.parse(realErrMsg);
         if (parsed && typeof parsed.error === 'string') {
@@ -3379,6 +3514,173 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     } finally {
       setOrderSubmitting(false);
     }
+  };
+
+  executeChatOrderRef.current = executeChatOrderSubmission;
+
+  const validateChatOrderFields = (activeCart: OrderCartItem[]): { cleanPhone: string } | null => {
+    if (activeCart.length === 0) {
+      setOrderFormError('আপনার অর্ডার ফর্মে কোনো পণ্য পাওয়া যায়নি।');
+      return null;
+    }
+
+    if (!orderCustomerName.trim()) {
+      setOrderFormError('আপনার নাম লিখুন।');
+      setFieldErrors({ name: true });
+      setTimeout(() => {
+        inputNameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        inputNameRef.current?.focus();
+      }, 50);
+      return null;
+    }
+
+    const cleanPhone = cleanBDPhoneNumber(orderCustomerMobile);
+    if (!cleanPhone || !isValidBDMobileNumber(cleanPhone)) {
+      setOrderFormError('সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।');
+      setFieldErrors({ mobile: true });
+      setTimeout(() => {
+        inputMobileRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        inputMobileRef.current?.focus();
+      }, 50);
+      return null;
+    }
+
+    if (!orderAddressDetails.trim()) {
+      setOrderFormError('বিস্তারিত ঠিকানা লিখুন।');
+      setFieldErrors({ address: true });
+      setTimeout(() => {
+        inputAddressRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        inputAddressRef.current?.focus();
+      }, 50);
+      return null;
+    }
+
+    return { cleanPhone };
+  };
+
+  const handleOpenChatPayVerify = async (
+    gatewayOverride?: EffectivePaymentGatewayConfig,
+    precomputedCart?: OrderCartItem[],
+    cleanPhoneOverride?: string
+  ) => {
+    const activeCart = precomputedCart || buildChatDisplayCart();
+    const targetGw =
+      gatewayOverride ||
+      chatEffectiveGateways.find((g) => g.id === orderPaymentProvider) ||
+      chatEffectiveGateways[0];
+    const pvMethodKey =
+      targetGw?.payverifyMethodKey || (targetGw ? matchPayVerifyMethodKey(targetGw) : null);
+
+    if (!targetGw || !pvMethodKey || !targetGw.accountNumber) {
+      setOrderFormError('PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সক্রিয় করা হয়নি — ক্যাশ অন ডেলিভারি বেছে নিন।');
+      return;
+    }
+
+    const subtotal = activeCart.reduce(
+      (sum, item) => sum + (Number(item.product.price) || 0) * item.quantity,
+      0
+    );
+    const delCharge = computeChatDeliveryCharge(subtotal, orderDeliveryZone);
+    const grandTotal = subtotal + delCharge;
+    const payableAdvanceAmount =
+      orderPaymentMethod === 'advance_delivery' ? delCharge : grandTotal;
+
+    if (payableAdvanceAmount <= 0) {
+      await executeChatOrderSubmission();
+      return;
+    }
+
+    const isSwitching = Boolean(gatewayOverride);
+    setOrderFormError('');
+    if (isSwitching) {
+      setChatPvSwitching(true);
+    } else {
+      setChatPvLoading(true);
+    }
+
+    try {
+      const session = await createPayVerifyCheckoutSession({
+        method: pvMethodKey,
+        methodName: targetGw.name,
+        amount: payableAdvanceAmount,
+        accountType: targetGw.accountType,
+        txType: targetGw.txType,
+        customerPhone: cleanPhoneOverride || cleanBDPhoneNumber(orderCustomerMobile),
+        buyerName: orderCustomerName.trim(),
+        snapshotReceivingNumber: targetGw.accountNumber,
+      });
+      if (gatewayOverride) {
+        setOrderPaymentProvider(gatewayOverride.id);
+      }
+      if (redirectToHostedPayVerify(session, buildChatPayVerifyDraft(activeCart, targetGw.id))) {
+        return;
+      }
+      setChatPvSession(session);
+      setChatPvModalOpen(true);
+    } catch (err: any) {
+      setOrderFormError(
+        err?.message ||
+          'PayVerify সার্ভারের সাথে এই মুহূর্তে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে আবার চেষ্টা করুন অথবা ক্যাশ অন ডেলিভারি বেছে নিন।'
+      );
+    } finally {
+      setChatPvLoading(false);
+      setChatPvSwitching(false);
+    }
+  };
+
+  const handleConfirmAiOrder = async (e?: React.FormEvent) => {
+    if (e && e.preventDefault) e.preventDefault();
+    setFieldErrors({});
+    setOrderFormError('');
+
+    const activeCart = buildChatDisplayCart();
+    const validation = validateChatOrderFields(activeCart);
+    if (!validation) return;
+
+    const selectedChatGateway =
+      chatEffectiveGateways.find((g) => g.id === orderPaymentProvider) ||
+      chatEffectiveGateways[0];
+
+    if (orderPaymentMethod === 'cod') {
+      await executeChatOrderSubmission();
+      return;
+    }
+
+    // Advance Delivery / Full Advance flow
+    if (payverifyState?.connected) {
+      await handleOpenChatPayVerify(selectedChatGateway, activeCart, validation.cleanPhone);
+      return;
+    }
+
+    // PayVerify not connected -> use configured/default gateway numbers cleanly
+    if (!selectedChatGateway) {
+      setOrderFormError('বর্তমানে কোনো অনলাইন পেমেন্ট নম্বর সক্রিয় নেই — ক্যাশ অন ডেলিভারি বেছে নিন।');
+      return;
+    }
+
+    const providerLabel = selectedChatGateway.name;
+    const cleanSender = cleanBDPhoneNumber(orderSenderMobile);
+    if (!cleanSender || !isValidBDMobileNumber(cleanSender)) {
+      setOrderFormError(`আপনার সঠিক ১১ ডিজিটের ${providerLabel} সেন্ডার মোবাইল নম্বর দিন।`);
+      setFieldErrors({ senderMobile: true });
+      setTimeout(() => {
+        inputSenderMobileRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        inputSenderMobileRef.current?.focus();
+      }, 50);
+      return;
+    }
+
+    if (!orderTrxId.trim() || orderTrxId.trim().length < 4) {
+      setOrderFormError(`${providerLabel} পেমেন্টের সঠিক ট্রানজেকশন আইডি (TrxID) লিখুন।`);
+      setFieldErrors({ trxId: true });
+      setTimeout(() => {
+        inputTrxIdRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        inputTrxIdRef.current?.focus();
+      }, 50);
+      return;
+    }
+
+    await executeChatOrderSubmission();
   };
 
   const isCustom = customPosition !== null;
@@ -4070,289 +4372,286 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   );
                 })}
 
-                {/* 5. INLINE STEP-BY-STEP ORDER WIDGET WHEN PRODUCT IS SELECTED OR CART HAS ITEMS */}
-                {(activeOrderProduct || orderCartItems.length > 0) && !isOrderBoxMinimized && (
-                  <div
-                    ref={orderFormRef}
-                    className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-500 shadow-md text-slate-800 dark:text-slate-100 space-y-3 scroll-mt-3"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 flex items-center justify-center font-bold">
-                          <ShoppingBag className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h4 className="font-extrabold text-xs text-slate-900 dark:text-white">
-                            অর্ডার কনফার্মেশন ফর্ম {orderCartItems.length > 1 ? `(${orderCartItems.length} টি প্রোডাক্ট কার্টে)` : ''}
-                          </h4>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400">স্টেপ-বাই-স্টেপ তথ্য পূরণ করুন</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleHideOrderForm}
-                        className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        title="হাইড করুন"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
+                {/* 5. INLINE MOBILE-FIRST ORDER FORM (TEAL #0F766E + MARIGOLD ACCENTS) */}
+                {(activeOrderProduct || orderCartItems.length > 0) && !isOrderBoxMinimized && (() => {
+                  const displayCartItems = buildChatDisplayCart();
+                  const firstItemProd = displayCartItems[0]?.product || activeOrderProduct;
+                  const availColors = getProductColors(firstItemProd);
+                  const availSizes = getProductSizes(firstItemProd);
 
-                    {/* Product Summary & Quantity List */}
-                    {(() => {
-                      let displayCartItems = [...orderCartItems];
-                      if (displayCartItems.length === 0 && activeOrderProduct) {
-                        displayCartItems = [
-                          {
-                            product: activeOrderProduct,
-                            quantity: orderProductQty || 1,
-                            selectedColor: orderSelectedColor,
-                            selectedColorImage: orderSelectedColorImage,
-                            selectedSize: orderSelectedSize,
-                          },
-                        ];
-                      }
+                  const subtotal = displayCartItems.reduce(
+                    (sum, item) => sum + (Number(item.product.price) || 0) * item.quantity,
+                    0
+                  );
+                  const delCharge = computeChatDeliveryCharge(subtotal, orderDeliveryZone);
+                  const grandTotal = subtotal + delCharge;
+                  const payableAdvanceAmount =
+                    orderPaymentMethod === 'advance_delivery'
+                      ? delCharge
+                      : orderPaymentMethod === 'full_advance'
+                      ? grandTotal
+                      : 0;
+                  const isAdvancePayment = orderPaymentMethod !== 'cod';
+                  const selectedChatGw =
+                    chatEffectiveGateways.find((g) => g.id === orderPaymentProvider) ||
+                    chatEffectiveGateways[0];
 
-                      const firstItemProd = displayCartItems[0]?.product || activeOrderProduct;
-                      const availColors = getProductColors(firstItemProd);
-                      const availSizes = getProductSizes(firstItemProd);
-
-                      return (
-                        <div className="space-y-2.5">
-                          <div className="space-y-2">
-                            {displayCartItems.map((cItem, iIdx) => {
-                              const cDisplayImg =
-                                cItem.selectedColorImage ||
-                                cItem.product.featuredImage ||
-                                cItem.product.images?.[0];
-                              const cUnitPrice = Number(cItem.product.price) || 0;
-
-                              return (
-                                <div
-                                  key={iIdx}
-                                  className="flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
-                                >
-                                  {cDisplayImg ? (
-                                    <img
-                                      src={cDisplayImg}
-                                      alt={cItem.product.name}
-                                      className="w-12 h-12 rounded-lg object-cover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
-                                    />
-                                  ) : (
-                                    <div className="w-12 h-12 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 flex items-center justify-center font-bold text-xs shrink-0">
-                                      KB
-                                    </div>
-                                  )}
-                                  <div className="min-w-0 flex-1">
-                                    <p className="font-bold text-xs text-slate-900 dark:text-white line-clamp-1">
-                                      {cItem.product.name}
-                                    </p>
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
-                                        প্রোডাক্টের মূল্য:
-                                      </span>
-                                      <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
-                                        ৳{cUnitPrice}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (orderCartItems.length > 0) {
-                                          setOrderCartItems((prev) =>
-                                            prev.map((it, idx) =>
-                                              idx === iIdx
-                                                ? { ...it, quantity: Math.max(1, it.quantity - 1) }
-                                                : it
-                                            )
-                                          );
-                                        } else {
-                                          setOrderProductQty((q) => Math.max(1, q - 1));
-                                        }
-                                      }}
-                                      className="w-6 h-6 rounded flex items-center justify-center font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                    >
-                                      -
-                                    </button>
-                                    <span className="w-5 text-center font-bold text-xs text-slate-900 dark:text-white">
-                                      {cItem.quantity}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (orderCartItems.length > 0) {
-                                          setOrderCartItems((prev) =>
-                                            prev.map((it, idx) =>
-                                              idx === iIdx ? { ...it, quantity: it.quantity + 1 } : it
-                                            )
-                                          );
-                                        } else {
-                                          setOrderProductQty((q) => q + 1);
-                                        }
-                                      }}
-                                      className="w-6 h-6 rounded flex items-center justify-center font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                    >
-                                      +
-                                    </button>
-                                    {orderCartItems.length > 1 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setOrderCartItems((prev) =>
-                                            prev.filter((_, idx) => idx !== iIdx)
-                                          );
-                                        }}
-                                        className="w-6 h-6 rounded flex items-center justify-center font-bold text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer ml-0.5"
-                                        title="কার্ট থেকে রিমুভ করুন"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
+                  return (
+                    <div
+                      ref={orderFormRef}
+                      data-testid="chat-bubble-order-form"
+                      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm text-slate-800 dark:text-slate-100 scroll-mt-3 overflow-visible"
+                    >
+                      {/* Clean Compact Header */}
+                      <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-7 h-7 rounded-lg bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-400 flex items-center justify-center shrink-0">
+                            <ShoppingBag className="w-3.5 h-3.5" />
                           </div>
+                          <h4 className="font-bold text-[13px] text-slate-900 dark:text-white truncate">
+                            অর্ডার ফর্ম
+                            {displayCartItems.length > 1 ? ` (${toBanglaDigits(displayCartItems.length)})` : ''}
+                          </h4>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleHideOrderForm}
+                          aria-label="অর্ডার ফর্ম বন্ধ করুন"
+                          className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
 
-                          {orderFormError && (
-                            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-1.5">
-                              <span>⚠️</span>
-                              <span>{orderFormError}</span>
-                            </div>
-                          )}
+                      <div className="p-3.5 space-y-3">
+                        {/* Product Summary Card(s) with Quantity Stepper */}
+                        <div className="space-y-2">
+                          {displayCartItems.map((cItem, iIdx) => {
+                            const cDisplayImg =
+                              normalizeProductImageUrl(cItem.selectedColorImage) ||
+                              normalizeProductImageUrl(cItem.product.featuredImage) ||
+                              normalizeProductImageUrl(cItem.product.images?.[0]) ||
+                              (cItem.product.id
+                                ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(cItem.product.id)}/0`
+                                : '');
+                            const cUnitPrice = Number(cItem.product.price) || 0;
 
-                          {/* Step 1: Customer Details */}
-                          <div className="space-y-2 p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                            <label className="text-[11px] font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                              <span>১. কাস্টমার তথ্য:</span>
-                              <span className="text-rose-500">*</span>
-                            </label>
-                            
-                            <div>
-                              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 block mb-0.5">
-                                {selectedLanguage === 'en' ? 'Your Name *' : 'আপনার নাম *'}
-                              </label>
-                              <input
-                                ref={inputNameRef}
-                                type="text"
-                                placeholder={selectedLanguage === 'en' ? 'Enter your name' : 'আপনার নাম লিখুন'}
-                                value={orderCustomerName}
-                                onChange={(e) => {
-                                  setOrderCustomerName(e.target.value);
-                                  if (e.target.value.trim()) setFieldErrors((prev) => ({ ...prev, name: false }));
-                                }}
-                                className={`w-full px-3 py-1.5 rounded-lg border text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 transition-all ${
-                                  fieldErrors.name ? 'border-2 border-rose-500 bg-rose-50/90 dark:bg-rose-950/90 ring-2 ring-rose-300 animate-pulse' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
-                                }`}
-                              />
-                            </div>
-
-                            <div>
-                              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 block mb-0.5">
-                                {selectedLanguage === 'en' ? 'Your Mobile Number *' : 'আপনার মোবাইল নাম্বার *'}
-                              </label>
-                              <input
-                                ref={inputMobileRef}
-                                type="tel"
-                                maxLength={11}
-                                placeholder="01XXXXXXXXX"
-                                value={orderCustomerMobile}
-                                onChange={(e) => {
-                                  // Accept ONLY numeric digits, no english letters or characters
-                                  const digitsOnly = e.target.value.replace(/[^0-9]/g, '').slice(0, 11);
-                                  setOrderCustomerMobile(digitsOnly);
-                                  if (digitsOnly.length === 11 && ['013','014','015','016','017','018','019'].some(p => digitsOnly.startsWith(p))) {
-                                    setFieldErrors((prev) => ({ ...prev, mobile: false }));
-                                  }
-                                }}
-                                className={`w-full px-3 py-1.5 rounded-lg border text-xs font-mono font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 transition-all ${
-                                  fieldErrors.mobile ? 'border-2 border-rose-500 bg-rose-50/90 dark:bg-rose-950/90 ring-2 ring-rose-300 animate-pulse' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
-                                }`}
-                              />
-                            </div>
-
-                             <div>
-                              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 block mb-0.5">
-                                {orderCreateAccount
-                                  ? (selectedLanguage === 'en' ? 'Your Email Address * (Required for Account)' : 'আপনার ইমেইল অ্যাড্রেস * (অ্যাকাউন্ট খোলার জন্য আবশ্যক)')
-                                  : (selectedLanguage === 'en' ? 'Your Email (Optional)' : 'আপনার ইমেইল (ঐচ্ছিক)')}
-                              </label>
-                              <input
-                                type="email"
-                                placeholder="Enter your email"
-                                value={orderCustomerEmail}
-                                onChange={(e) => {
-                                  setOrderCustomerEmail(e.target.value);
-                                  if (e.target.value.trim()) setFieldErrors((prev) => ({ ...prev, email: false }));
-                                }}
-                                className={`w-full px-3 py-1.5 rounded-lg border text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 transition-all ${
-                                  fieldErrors.email ? 'border-2 border-rose-500 bg-rose-50/90 dark:bg-rose-950/90 ring-2 ring-rose-300 animate-pulse' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
-                                }`}
-                              />
-                            </div>
-
-                            {/* Create Account Checkbox - Only shown for logged-out visitors */}
-                            {!currentCustomer && (
-                              <>
-                                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                                  <label className="flex items-center gap-2 cursor-pointer select-none">
-                                    <input
-                                      type="checkbox"
-                                      checked={orderCreateAccount}
-                                      onChange={(e) => {
-                                        setOrderCreateAccount(e.target.checked);
-                                        if (!e.target.checked) {
-                                          setFieldErrors((prev) => ({ ...prev, email: false, password: false }));
-                                        }
-                                      }}
-                                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 dark:border-slate-600 focus:ring-emerald-500 cursor-pointer"
-                                    />
-                                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                                      🔐 {selectedLanguage === 'en' ? 'Create Account' : 'ক্রিয়েট অ্যাকাউন্ট (অ্যাকাউন্ট খুলুন)'}
-                                    </span>
-                                  </label>
-                                </div>
-
-                                {orderCreateAccount && (
-                                  <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 space-y-2 mt-1 animate-fadeIn">
-                                    <div>
-                                      <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300 block mb-0.5">
-                                        {selectedLanguage === 'en' ? 'Password * (min 6 characters)' : 'পাসওয়ার্ড লিখুন * (কমপক্ষে ৬ অক্ষর)'}
-                                      </label>
-                                      <input
-                                        type="password"
-                                        placeholder={selectedLanguage === 'en' ? 'Enter password' : 'পাসওয়ার্ড লিখুন'}
-                                        value={orderPassword}
-                                        onChange={(e) => {
-                                          setOrderPassword(e.target.value);
-                                          if (e.target.value.trim().length >= 6) {
-                                            setFieldErrors((prev) => ({ ...prev, password: false }));
-                                          }
-                                        }}
-                                        className={`w-full px-3 py-1.5 rounded-lg border text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 transition-all ${
-                                          fieldErrors.password ? 'border-2 border-rose-500 bg-rose-50/90 dark:bg-rose-950/90 ring-2 ring-rose-300 animate-pulse' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
-                                        }`}
-                                      />
-                                    </div>
+                            return (
+                              <div
+                                key={`${cItem.product.id || iIdx}-${iIdx}`}
+                                className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800"
+                              >
+                                {cDisplayImg ? (
+                                  <img
+                                    src={cDisplayImg}
+                                    alt={cItem.product.name}
+                                    className="w-14 h-14 rounded-xl object-cover bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-14 h-14 rounded-xl bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center font-bold text-xs shrink-0">
+                                    KB
                                   </div>
                                 )}
-                              </>
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <p className="font-semibold text-[12.5px] leading-snug text-slate-900 dark:text-white whitespace-normal break-words">
+                                    {cItem.product.name}
+                                  </p>
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="text-[13px] font-bold text-[#0F766E] dark:text-teal-400 tabular-nums">
+                                      {formatBanglaTaka(cUnitPrice)}
+                                    </span>
+                                    <div className="flex items-center gap-1">
+                                      <div className="inline-flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg h-7 px-0.5">
+                                        <button
+                                          type="button"
+                                          aria-label="পরিমাণ কমান"
+                                          onClick={() => {
+                                            if (orderCartItems.length > 0) {
+                                              setOrderCartItems((prev) =>
+                                                prev.map((it, idx) =>
+                                                  idx === iIdx ? { ...it, quantity: Math.max(1, it.quantity - 1) } : it
+                                                )
+                                              );
+                                            } else {
+                                              setOrderProductQty((q) => Math.max(1, q - 1));
+                                            }
+                                          }}
+                                          className="w-6 h-6 rounded flex items-center justify-center font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                        >
+                                          −
+                                        </button>
+                                        <span className="w-6 text-center font-bold text-xs text-slate-900 dark:text-white tabular-nums">
+                                          {toBanglaDigits(cItem.quantity)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          aria-label="পরিমাণ বাড়ান"
+                                          onClick={() => {
+                                            if (orderCartItems.length > 0) {
+                                              setOrderCartItems((prev) =>
+                                                prev.map((it, idx) =>
+                                                  idx === iIdx ? { ...it, quantity: it.quantity + 1 } : it
+                                                )
+                                              );
+                                            } else {
+                                              setOrderProductQty((q) => q + 1);
+                                            }
+                                          }}
+                                          className="w-6 h-6 rounded flex items-center justify-center font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                        >
+                                          +
+                                        </button>
+                                      </div>
+                                      {orderCartItems.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOrderCartItems((prev) => prev.filter((_, idx) => idx !== iIdx));
+                                          }}
+                                          className="w-7 h-7 rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                                          aria-label="সরান"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Color & Size Variations */}
+                        {(availColors.length > 0 || availSizes.length > 0) && (
+                          <div className="space-y-2.5 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">
+                            {availColors.length > 0 && (
+                              <div>
+                                <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1.5">
+                                  কালার
+                                </label>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {availColors.map((colorItem, cIdx) => {
+                                    const isSelected = orderSelectedColor === colorItem.name;
+                                    return (
+                                      <button
+                                        key={cIdx}
+                                        type="button"
+                                        onClick={() => {
+                                          setOrderSelectedColor(colorItem.name);
+                                          if (colorItem.imageUrl) {
+                                            setOrderSelectedColorImage(colorItem.imageUrl);
+                                          }
+                                        }}
+                                        className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 text-[11.5px] font-semibold transition-all cursor-pointer ${
+                                          isSelected
+                                            ? 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-300 ring-1 ring-[#0F766E]/30'
+                                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                                        }`}
+                                      >
+                                        <span
+                                          className="w-3 h-3 rounded-full border border-black/15 shrink-0"
+                                          style={{ backgroundColor: colorItem.hexCode || '#0F766E' }}
+                                        />
+                                        <span>{colorItem.name}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {availSizes.length > 0 && (
+                              <div>
+                                <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1.5">
+                                  সাইজ
+                                </label>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {availSizes.map((sizeName, sIdx) => {
+                                    const isSelected = orderSelectedSize === sizeName;
+                                    return (
+                                      <button
+                                        key={sIdx}
+                                        type="button"
+                                        onClick={() => setOrderSelectedSize(sizeName)}
+                                        className={`min-w-[38px] px-2.5 py-1 rounded-lg border text-[11.5px] font-semibold transition-all cursor-pointer ${
+                                          isSelected
+                                            ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                                        }`}
+                                      >
+                                        {sizeName}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                             )}
                           </div>
+                        )}
 
-                          {/* Step 2: Delivery Address & Dropdowns */}
-                          <div className="space-y-2 p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                            <label className="text-[11px] font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-                              <span className="flex items-center gap-1">
-                                <span>২. {selectedLanguage === 'en' ? 'Delivery Address' : 'ডেলিভারি ঠিকানা'}:</span>
-                                <span className="text-rose-500">*</span>
-                              </span>
+                        {orderFormError && (
+                          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11.5px] font-semibold">
+                            {orderFormError}
+                          </div>
+                        )}
+
+                        {/* Customer Name & Phone */}
+                        <div className="space-y-2.5">
+                          <div>
+                            <label className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                              নাম <span className="text-rose-500">*</span>
                             </label>
+                            <input
+                              ref={inputNameRef}
+                              type="text"
+                              placeholder="আপনার নাম লিখুন"
+                              value={orderCustomerName}
+                              onChange={(e) => {
+                                setOrderCustomerName(e.target.value);
+                                if (e.target.value.trim()) setFieldErrors((prev) => ({ ...prev, name: false }));
+                              }}
+                              className={`w-full h-9 px-3 rounded-lg border text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E] transition-colors ${
+                                fieldErrors.name
+                                  ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/70'
+                                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 focus:bg-white dark:focus:bg-slate-900'
+                              }`}
+                            />
+                          </div>
 
-                            {/* Dhaka vs Outside Dhaka toggle */}
-                            <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <label className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                              মোবাইল নম্বর <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              ref={inputMobileRef}
+                              type="tel"
+                              maxLength={11}
+                              placeholder="01XXXXXXXXX"
+                              value={orderCustomerMobile}
+                              onChange={(e) => {
+                                const digitsOnly = e.target.value.replace(/[^0-9]/g, '').slice(0, 11);
+                                setOrderCustomerMobile(digitsOnly);
+                                if (digitsOnly.length === 11 && isValidBDMobileNumber(digitsOnly)) {
+                                  setFieldErrors((prev) => ({ ...prev, mobile: false }));
+                                }
+                              }}
+                              className={`w-full h-9 px-3 rounded-lg border text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E] transition-colors ${
+                                fieldErrors.mobile
+                                  ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/70'
+                                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 focus:bg-white dark:focus:bg-slate-900'
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Delivery Zone & Address */}
+                        <div className="space-y-2.5">
+                          <div>
+                            <label className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 block mb-1.5">
+                              ডেলিভারি এলাকা <span className="text-rose-500">*</span>
+                            </label>
+                            <div className="grid grid-cols-2 gap-2">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -4362,14 +4661,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                                   const upz = BANGLADESH_LOCATIONS['Dhaka']?.districts['Dhaka']?.upazilas || [];
                                   setOrderUpazila(upz[0] || 'Dhanmondi');
                                 }}
-                                className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                className={`px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
                                   orderDeliveryZone === 'dhaka'
-                                    ? 'border-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/50 text-emerald-950 dark:text-emerald-200 font-bold'
-                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs'
+                                    ? 'border-[#0F766E] bg-[#0F766E]/8 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
                                 }`}
                               >
-                                <p className="text-[11px] font-bold text-slate-900 dark:text-white">📍 ঢাকা সিটি</p>
-                                <p className="text-[10px] text-slate-500 dark:text-slate-400">চার্জ: ৳{insideDhakaFee}</p>
+                                <span className="block text-[11.5px] font-bold">ঢাকা সিটি</span>
+                                <span className="block text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {formatBanglaTaka(insideDhakaFee)}
+                                </span>
                               </button>
                               <button
                                 type="button"
@@ -4382,453 +4683,394 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                                     setOrderUpazila(upz[0] || 'Kotwali');
                                   }
                                 }}
-                                className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                className={`px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
                                   orderDeliveryZone === 'outside'
-                                    ? 'border-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/50 text-emerald-950 dark:text-emerald-200 font-bold'
-                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs'
+                                    ? 'border-[#0F766E] bg-[#0F766E]/8 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
                                 }`}
                               >
-                                <p className="text-[11px] font-bold text-slate-900 dark:text-white">📍 ঢাকার বাইরে</p>
-                                <p className="text-[10px] text-slate-500 dark:text-slate-400">চার্জ: ৳{outsideDhakaFee}</p>
+                                <span className="block text-[11.5px] font-bold">ঢাকার বাইরে</span>
+                                <span className="block text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {formatBanglaTaka(outsideDhakaFee)}
+                                </span>
                               </button>
-                            </div>
-
-                            {/* 3 Dropdown Selectors: Division, District, Upazila */}
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
-                              <div>
-                                <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 block mb-0.5">বিভাগ *</label>
-                                <select
-                                  value={orderDivision}
-                                  onChange={(e) => {
-                                    const newDiv = e.target.value;
-                                    setOrderDivision(newDiv);
-                                    const districts = Object.keys(BANGLADESH_LOCATIONS[newDiv]?.districts || {});
-                                    const firstDist = districts[0] || '';
-                                    setOrderDistrict(firstDist);
-                                    const upazilas = BANGLADESH_LOCATIONS[newDiv]?.districts[firstDist]?.upazilas || [];
-                                    setOrderUpazila(upazilas[0] || '');
-                                    if (newDiv === 'Dhaka' && firstDist === 'Dhaka') {
-                                      setOrderDeliveryZone('dhaka');
-                                    } else {
-                                      setOrderDeliveryZone('outside');
-                                    }
-                                  }}
-                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 cursor-pointer"
-                                >
-                                  {Object.keys(BANGLADESH_LOCATIONS).map((divKey) => (
-                                    <option key={divKey} value={divKey} className="dark:bg-slate-900">
-                                      {BANGLADESH_DIVISION_NAMES_BN[divKey] || divKey}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div>
-                                <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 block mb-0.5">জেলা *</label>
-                                <select
-                                  value={orderDistrict}
-                                  onChange={(e) => {
-                                    const newDist = e.target.value;
-                                    setOrderDistrict(newDist);
-                                    const upazilas = BANGLADESH_LOCATIONS[orderDivision]?.districts[newDist]?.upazilas || [];
-                                    setOrderUpazila(upazilas[0] || '');
-                                    if (orderDivision === 'Dhaka' && newDist === 'Dhaka') {
-                                      setOrderDeliveryZone('dhaka');
-                                    } else {
-                                      setOrderDeliveryZone('outside');
-                                    }
-                                  }}
-                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 cursor-pointer"
-                                >
-                                  {Object.keys(BANGLADESH_LOCATIONS[orderDivision]?.districts || {}).map((distKey) => (
-                                    <option key={distKey} value={distKey} className="dark:bg-slate-900">
-                                      {BANGLADESH_DISTRICT_NAMES_BN[distKey] || distKey}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div>
-                                <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 block mb-0.5">উপজেলা / থানা *</label>
-                                <select
-                                  value={orderUpazila}
-                                  onChange={(e) => setOrderUpazila(e.target.value)}
-                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 cursor-pointer"
-                                >
-                                  {(BANGLADESH_LOCATIONS[orderDivision]?.districts[orderDistrict]?.upazilas || []).map((upz) => (
-                                    <option key={upz} value={upz} className="dark:bg-slate-900">
-                                      {upz}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            </div>
-
-                            <div>
-                              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 block mb-0.5">বিস্তারিত ঠিকানা *</label>
-                              <textarea
-                                ref={inputAddressRef}
-                                rows={2}
-                                placeholder="এখানে বিস্তারিত ঠিকানা লিখুন (বাসা/রোড/গ্রাম)"
-                                value={orderAddressDetails}
-                                onChange={(e) => {
-                                  setOrderAddressDetails(e.target.value);
-                                  if (e.target.value.trim()) setFieldErrors((prev) => ({ ...prev, address: false }));
-                                }}
-                                className={`w-full px-3 py-1.5 rounded-lg border text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-emerald-500 resize-none transition-all ${
-                                  fieldErrors.address ? 'border-2 border-rose-500 bg-rose-50/90 dark:bg-rose-950/90 ring-2 ring-rose-300 animate-pulse' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
-                                }`}
-                              />
                             </div>
                           </div>
 
-                          {/* Step 3: Color Selection (If Colors available) */}
-                          {availColors.length > 0 && (
-                            <div className="space-y-1.5 p-2.5 rounded-xl bg-purple-50/60 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/60">
-                              <div className="flex items-center justify-between mb-1">
-                                <label className="text-[11px] font-bold text-purple-950 dark:text-purple-200 flex items-center gap-1">
-                                  <span>৩. কালার নির্বাচন করুন:</span>
-                                  <span className="text-rose-500">*</span>
-                                </label>
-                              </div>
-                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                                {availColors.map((colorItem, cIdx) => {
-                                  const isSelected = orderSelectedColor === colorItem.name;
-                                  return (
-                                    <button
-                                      key={cIdx}
-                                      type="button"
-                                      onClick={() => {
-                                        setOrderSelectedColor(colorItem.name);
-                                        if (colorItem.imageUrl) {
-                                          setOrderSelectedColorImage(colorItem.imageUrl);
-                                        }
-                                      }}
-                                      className={`p-1.5 rounded-lg border flex items-center gap-2 transition-all cursor-pointer text-left ${
-                                        isSelected
-                                          ? 'border-purple-600 bg-white dark:bg-slate-900 shadow-xs ring-2 ring-purple-400 font-bold text-purple-950 dark:text-purple-200'
-                                          : 'border-purple-200/80 dark:border-purple-800/60 bg-white/70 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-                                      }`}
-                                    >
-                                      <span
-                                        className="w-4 h-4 rounded-full border border-black/10 shrink-0 shadow-xs"
-                                        style={{ backgroundColor: colorItem.hexCode || '#10B981' }}
-                                      />
-                                      <span className="text-[11px] truncate flex-1">{colorItem.name}</span>
-                                      {isSelected && <CheckCircle2 className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />}
-                                    </button>
-                                  );
-                                })}
-                              </div>
+                          <div className="grid grid-cols-1 min-[340px]:grid-cols-3 gap-1.5">
+                            <div>
+                              <label className="text-[10.5px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                                বিভাগ
+                              </label>
+                              <select
+                                value={orderDivision}
+                                onChange={(e) => {
+                                  const newDiv = e.target.value;
+                                  setOrderDivision(newDiv);
+                                  const districts = Object.keys(BANGLADESH_LOCATIONS[newDiv]?.districts || {});
+                                  const firstDist = districts[0] || '';
+                                  setOrderDistrict(firstDist);
+                                  const upazilas = BANGLADESH_LOCATIONS[newDiv]?.districts[firstDist]?.upazilas || [];
+                                  setOrderUpazila(upazilas[0] || '');
+                                  setOrderDeliveryZone(newDiv === 'Dhaka' && firstDist === 'Dhaka' ? 'dhaka' : 'outside');
+                                }}
+                                className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-[11.5px] font-medium text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E] cursor-pointer"
+                              >
+                                {Object.keys(BANGLADESH_LOCATIONS).map((divKey) => (
+                                  <option key={divKey} value={divKey} className="dark:bg-slate-900">
+                                    {BANGLADESH_DIVISION_NAMES_BN[divKey] || divKey}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
-                          )}
 
-                          {/* Step 4: Size Selection (If Sizes available) */}
-                          {availSizes.length > 0 && (
-                            <div className="space-y-1.5 p-2.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60">
-                              <div className="flex items-center justify-between mb-1">
-                                <label className="text-[11px] font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1">
-                                  <span>{availColors.length > 0 ? '৪' : '৩'}. সাইজ নির্বাচন করুন:</span>
-                                  <span className="text-rose-500">*</span>
-                                </label>
-                              </div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {availSizes.map((sizeName, sIdx) => {
-                                  const isSelected = orderSelectedSize === sizeName;
-                                  return (
-                                    <button
-                                      key={sIdx}
-                                      type="button"
-                                      onClick={() => setOrderSelectedSize(sizeName)}
-                                      className={`px-3 py-1 rounded-lg border text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                                        isSelected
-                                          ? 'border-amber-600 bg-amber-600 text-white shadow-xs ring-2 ring-amber-300'
-                                          : 'border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 hover:bg-amber-100/60 dark:hover:bg-amber-950/60 text-amber-900 dark:text-amber-200'
-                                      }`}
-                                    >
-                                      <span>{sizeName}</span>
-                                      {isSelected && <CheckCircle2 className="w-3 h-3 text-white shrink-0" />}
-                                    </button>
-                                  );
-                                })}
-                              </div>
+                            <div>
+                              <label className="text-[10.5px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                                জেলা
+                              </label>
+                              <select
+                                value={orderDistrict}
+                                onChange={(e) => {
+                                  const newDist = e.target.value;
+                                  setOrderDistrict(newDist);
+                                  const upazilas = BANGLADESH_LOCATIONS[orderDivision]?.districts[newDist]?.upazilas || [];
+                                  setOrderUpazila(upazilas[0] || '');
+                                  setOrderDeliveryZone(orderDivision === 'Dhaka' && newDist === 'Dhaka' ? 'dhaka' : 'outside');
+                                }}
+                                className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-[11.5px] font-medium text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E] cursor-pointer"
+                              >
+                                {Object.keys(BANGLADESH_LOCATIONS[orderDivision]?.districts || {}).map((distKey) => (
+                                  <option key={distKey} value={distKey} className="dark:bg-slate-900">
+                                    {BANGLADESH_DISTRICT_NAMES_BN[distKey] || distKey}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
-                          )}
 
-                          {/* Step 5: Payment Method */}
-                          <div className="space-y-2 p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                            <label className="text-[11px] font-bold text-slate-800 dark:text-slate-200 block">
-                              {availColors.length > 0 && availSizes.length > 0 ? '৫' : (availColors.length > 0 || availSizes.length > 0) ? '৪' : '৩'}. পেমেন্ট পদ্ধতি:
+                            <div>
+                              <label className="text-[10.5px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                                থানা / উপজেলা
+                              </label>
+                              <select
+                                value={orderUpazila}
+                                onChange={(e) => setOrderUpazila(e.target.value)}
+                                className="w-full h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-[11.5px] font-medium text-slate-900 dark:text-white focus:outline-none focus:border-[#0F766E] cursor-pointer"
+                              >
+                                {(BANGLADESH_LOCATIONS[orderDivision]?.districts[orderDistrict]?.upazilas || []).map((upz) => (
+                                  <option key={upz} value={upz} className="dark:bg-slate-900">
+                                    {upz}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                              বিস্তারিত ঠিকানা <span className="text-rose-500">*</span>
                             </label>
-                            <div className="grid grid-cols-1 gap-1.5">
-                              <label className={`flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-all ${orderPaymentMethod === 'cod' ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/50 shadow-xs' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-850'}`}>
-                                <input
-                                  type="radio"
-                                  name="inlinePayment"
-                                  checked={orderPaymentMethod === 'cod'}
-                                  onChange={() => setOrderPaymentMethod('cod')}
-                                  className="text-emerald-600 focus:ring-emerald-500"
-                                />
-                                <div className="text-left">
-                                  <span className="text-xs font-bold text-slate-900 dark:text-white block">💵 Cash on Delivery</span>
-                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">পণ্য হাতে পেয়ে মূল্য পরিশোধ করবেন</span>
-                                </div>
-                              </label>
+                            <textarea
+                              ref={inputAddressRef}
+                              rows={2}
+                              placeholder="বাসা/রোড/এলাকার নাম লিখুন"
+                              value={orderAddressDetails}
+                              onChange={(e) => {
+                                setOrderAddressDetails(e.target.value);
+                                if (e.target.value.trim()) setFieldErrors((prev) => ({ ...prev, address: false }));
+                              }}
+                              className={`w-full px-3 py-2 rounded-lg border text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E] resize-none transition-colors ${
+                                fieldErrors.address
+                                  ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/70'
+                                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 focus:bg-white dark:focus:bg-slate-900'
+                              }`}
+                            />
+                          </div>
+                        </div>
 
-                              <label className={`flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-all ${orderPaymentMethod === 'advance_delivery' ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/50 shadow-xs' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-850'}`}>
-                                <input
-                                  type="radio"
-                                  name="inlinePayment"
-                                  checked={orderPaymentMethod === 'advance_delivery'}
-                                  onChange={() => setOrderPaymentMethod('advance_delivery')}
-                                  className="text-emerald-600 focus:ring-emerald-500"
-                                />
-                                <div className="text-left">
-                                  <span className="text-xs font-bold text-slate-900 dark:text-white block">⚡ ডেলিভারি চার্জ অগ্রিম</span>
-                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">বাকি টাকা ডেলিভারির সময় ক্যাশে পরিশোধ</span>
-                                </div>
-                              </label>
-
-                              <label className={`flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-all ${orderPaymentMethod === 'full_advance' ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/50 shadow-xs' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-850'}`}>
-                                <input
-                                  type="radio"
-                                  name="inlinePayment"
-                                  checked={orderPaymentMethod === 'full_advance'}
-                                  onChange={() => setOrderPaymentMethod('full_advance')}
-                                  className="text-emerald-600 focus:ring-emerald-500"
-                                />
-                                <div className="text-left">
-                                  <span className="text-xs font-bold text-slate-900 dark:text-white block">📱 সম্পূর্ণ মূল্য পরিশোধ</span>
-                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">অগ্রিম পেমেন্ট করে ফাস্ট ডেলিভারি পান</span>
-                                </div>
-                              </label>
-                            </div>
-
-                            {/* ADVANCE PAYMENT DETAILS & SENDER NUMBER / TRXID (ONLY WHEN NOT COD) */}
-                            {(orderPaymentMethod === 'advance_delivery' || orderPaymentMethod === 'full_advance') && (
-                              <div className="mt-2 p-3 rounded-xl bg-slate-900 text-white space-y-2.5 border border-slate-800">
-                                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                  <span className="text-[11px] font-bold text-emerald-400">
-                                    {orderPaymentMethod === 'advance_delivery' ? '⚡ ডেলিভারি চার্জ অগ্রিম পেমেন্ট করুন' : '📱 সম্পূর্ণ পেমেন্ট করুন'}
-                                  </span>
-                                  <span className="text-[11px] font-extrabold text-amber-300 bg-amber-950 px-2 py-0.5 rounded-md border border-amber-800">
-                                    {orderPaymentMethod === 'advance_delivery'
-                                      ? `৳${orderDeliveryZone === 'dhaka' ? insideDhakaFee : outsideDhakaFee}`
-                                      : `৳${((Number(activeOrderProduct.price) || 0) * orderProductQty) + computeChatDeliveryCharge((Number(activeOrderProduct.price) || 0) * orderProductQty, orderDeliveryZone)}`
-                                    }
-                                  </span>
-                                </div>
-
-                                {/* Payment Gateway Selector Buttons (synced with PayVerify) */}
-                                <div>
-                                  <label className="text-[10px] font-bold text-slate-300 block mb-1">
-                                    পেমেন্ট মেথড বেছে নিন:
-                                  </label>
-                                  {chatEffectiveGateways.length === 0 ? (
-                                    <div className="p-2.5 rounded-xl bg-amber-950/60 border border-amber-700/50 text-[11px] text-amber-200">
-                                      PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সেট করা হয়নি।
-                                    </div>
-                                  ) : (
-                                    <div className="grid grid-cols-2 gap-2">
-                                      {chatEffectiveGateways.map((gw) => {
-                                        const pvKey = gw.payverifyMethodKey || matchPayVerifyMethodKey(gw);
-                                        const isSelected = orderPaymentProvider === gw.id;
-                                        return (
-                                          <button
-                                            key={gw.id}
-                                            type="button"
-                                            onClick={() => setOrderPaymentProvider(gw.id)}
-                                            className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                                              isSelected
-                                                ? 'bg-emerald-600 border-emerald-400 text-white shadow-md ring-2 ring-emerald-400'
-                                                : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750'
-                                            }`}
-                                          >
-                                            {pvKey && (
-                                              <IntegrationLogo
-                                                id={pvKey}
-                                                size="sm"
-                                                className="!w-5 !h-5 !rounded-md bg-white shrink-0"
-                                              />
-                                            )}
-                                            <span className="truncate">{gw.name}</span>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
+                        {/* Payment Method Selection */}
+                        <div className="space-y-2">
+                          <label className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-300 block">
+                            পেমেন্ট পদ্ধতি <span className="text-rose-500">*</span>
+                          </label>
+                          <div className="space-y-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOrderPaymentMethod('cod');
+                                setOrderFormError('');
+                              }}
+                              className={`w-full px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-all cursor-pointer ${
+                                orderPaymentMethod === 'cod'
+                                  ? 'border-[#0F766E] bg-[#0F766E]/8 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                    orderPaymentMethod === 'cod' ? 'border-[#0F766E]' : 'border-slate-300 dark:border-slate-600'
+                                  }`}
+                                >
+                                  {orderPaymentMethod === 'cod' && (
+                                    <span className="w-2 h-2 rounded-full bg-[#0F766E]" />
                                   )}
+                                </span>
+                                <span className="text-xs font-semibold truncate">ক্যাশ অন ডেলিভারি (COD)</span>
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOrderPaymentMethod('advance_delivery');
+                                setOrderFormError('');
+                              }}
+                              className={`w-full px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-all cursor-pointer ${
+                                orderPaymentMethod === 'advance_delivery'
+                                  ? 'border-[#0F766E] bg-[#0F766E]/8 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                    orderPaymentMethod === 'advance_delivery' ? 'border-[#0F766E]' : 'border-slate-300 dark:border-slate-600'
+                                  }`}
+                                >
+                                  {orderPaymentMethod === 'advance_delivery' && (
+                                    <span className="w-2 h-2 rounded-full bg-[#0F766E]" />
+                                  )}
+                                </span>
+                                <span className="text-xs font-semibold truncate">ডেলিভারি চার্জ অগ্রিম</span>
+                              </span>
+                              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
+                                {formatBanglaTaka(delCharge)}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOrderPaymentMethod('full_advance');
+                                setOrderFormError('');
+                              }}
+                              className={`w-full px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-all cursor-pointer ${
+                                orderPaymentMethod === 'full_advance'
+                                  ? 'border-[#0F766E] bg-[#0F766E]/8 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-slate-300'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                    orderPaymentMethod === 'full_advance' ? 'border-[#0F766E]' : 'border-slate-300 dark:border-slate-600'
+                                  }`}
+                                >
+                                  {orderPaymentMethod === 'full_advance' && (
+                                    <span className="w-2 h-2 rounded-full bg-[#0F766E]" />
+                                  )}
+                                </span>
+                                <span className="text-xs font-semibold truncate">সম্পূর্ণ মূল্য পরিশোধ</span>
+                              </span>
+                              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
+                                {formatBanglaTaka(grandTotal)}
+                              </span>
+                            </button>
+                          </div>
+
+                          {/* Gateway Selection & PayVerify / Default Numbers */}
+                          {isAdvancePayment && (
+                            <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-slate-950 border border-amber-200/80 dark:border-slate-800 space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-[11.5px] font-semibold text-slate-800 dark:text-slate-200">
+                                  পেমেন্ট মাধ্যম
+                                </label>
+                                {payverifyState?.connected && (
+                                  <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#0F766E] dark:text-teal-400">
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    PayVerify
+                                  </span>
+                                )}
+                              </div>
+
+                              {chatEffectiveGateways.length === 0 ? (
+                                <p className="text-[11.5px] font-medium text-amber-800 dark:text-amber-300">
+                                  PayVerify-তে এখনো কোনো পেমেন্ট নম্বর সক্রিয় করা হয়নি।
+                                </p>
+                              ) : (
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {chatEffectiveGateways.map((gw) => {
+                                    const pvKey = gw.payverifyMethodKey || matchPayVerifyMethodKey(gw);
+                                    const isSelected = (selectedChatGw?.id || orderPaymentProvider) === gw.id;
+                                    return (
+                                      <button
+                                        key={gw.id}
+                                        type="button"
+                                        onClick={() => setOrderPaymentProvider(gw.id)}
+                                        className={`h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                                          isSelected
+                                            ? 'border-[#0F766E] bg-white dark:bg-slate-900 text-[#0F766E] dark:text-teal-300 ring-1 ring-[#0F766E]/30 shadow-2xs'
+                                            : 'border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-white'
+                                        }`}
+                                      >
+                                        {pvKey && (
+                                          <IntegrationLogo
+                                            id={pvKey}
+                                            size="sm"
+                                            className="!w-4 !h-4 !rounded shrink-0"
+                                          />
+                                        )}
+                                        <span className="truncate">{gw.name}</span>
+                                      </button>
+                                    );
+                                  })}
                                 </div>
+                              )}
 
-                                {/* Conditional Payment Info Box */}
-                                {(() => {
-                                  const selectedChatGw = chatEffectiveGateways.find(
-                                    (g) => g.id === orderPaymentProvider
-                                  );
-                                  if (!selectedChatGw) return null;
-
-                                  const gwNum = selectedChatGw.accountNumber;
-                                  const gwType = selectedChatGw.accountType || 'Personal';
-                                  const isMerchant = gwType.toLowerCase().includes('merchant');
-
-                                  return (
-                                    <div className="p-2.5 rounded-xl bg-slate-800/90 border border-emerald-700/60 space-y-1.5">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-2 flex-wrap min-w-0">
-                                          <p className="text-sm font-mono font-black text-white tracking-wider select-all">
-                                            {gwNum}
-                                          </p>
-                                          {gwType && (
-                                            <span className="text-[10px] font-bold text-emerald-200 bg-emerald-900/70 px-2 py-0.5 rounded-md border border-emerald-700/60">
-                                              ({gwType})
-                                            </span>
-                                          )}
-                                        </div>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const cleanNum = gwNum.replace(/\s*\([^)]*\)/g, '').trim();
-                                            navigator.clipboard?.writeText(cleanNum || gwNum);
-                                            setCopiedNumber(selectedChatGw.id);
-                                            setTimeout(() => setCopiedNumber(null), 2000);
-                                          }}
-                                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center cursor-pointer transition-colors shadow-xs shrink-0"
-                                          title="নম্বর কপি করুন"
-                                        >
-                                          {copiedNumber === selectedChatGw.id ? (
-                                            <Check className="w-3.5 h-3.5 text-emerald-200" />
-                                          ) : (
-                                            <Copy className="w-3.5 h-3.5" />
-                                          )}
-                                        </button>
-                                      </div>
-                                      <p className="text-[11px] font-semibold text-emerald-200">
-                                        {isMerchant ? 'এই নাম্বারে পেমেন্ট করুন।' : 'এই নাম্বারে সেন্ড মানি করুন।'}
+                              {/* When PayVerify is NOT connected: show configured/default receiving number + Sender + TrxID */}
+                              {!payverifyState?.connected && selectedChatGw && (
+                                <div className="space-y-2.5 pt-1 border-t border-amber-200/70 dark:border-slate-800">
+                                  <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                                    <div className="min-w-0">
+                                      <p className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                                        {selectedChatGw.name} {selectedChatGw.accountType ? `(${selectedChatGw.accountType})` : ''}
+                                      </p>
+                                      <p className="text-xs font-mono font-bold text-slate-900 dark:text-white select-all">
+                                        {selectedChatGw.accountNumber}
                                       </p>
                                     </div>
-                                  );
-                                })()}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const cleanNum = selectedChatGw.accountNumber.replace(/\s*\([^)]*\)/g, '').trim();
+                                        navigator.clipboard?.writeText(cleanNum || selectedChatGw.accountNumber);
+                                        setCopiedNumber(selectedChatGw.id);
+                                        setTimeout(() => setCopiedNumber(null), 1800);
+                                      }}
+                                      aria-label="নম্বর কপি করুন"
+                                      className="h-7 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                    >
+                                      {copiedNumber === selectedChatGw.id ? (
+                                        <>
+                                          <Check className="w-3.5 h-3.5 text-[#0F766E]" />
+                                          <span>কপি</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3.5 h-3.5" />
+                                          <span>কপি</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
 
-                                {/* Sender Phone & TrxID Inputs */}
-                                <div className="space-y-2 pt-1">
                                   <div>
-                                    <label className="text-[10px] font-bold text-slate-200 block mb-1">
-                                      আপনার {chatEffectiveGateways.find((g) => g.id === orderPaymentProvider)?.name || 'মোবাইল ব্যাংকিং'} সেন্ডার নাম্বার *
+                                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                                      সেন্ডার মোবাইল নম্বর <span className="text-rose-500">*</span>
                                     </label>
                                     <input
                                       ref={inputSenderMobileRef}
                                       type="tel"
-                                      placeholder="যে নাম্বার থেকে টাকা পাঠাইছেন"
+                                      maxLength={11}
+                                      placeholder="01XXXXXXXXX"
                                       value={orderSenderMobile}
                                       onChange={(e) => {
-                                        setOrderSenderMobile(e.target.value);
-                                        if (e.target.value.trim().length >= 11) setFieldErrors((prev) => ({ ...prev, senderMobile: false }));
+                                        const dOnly = e.target.value.replace(/[^0-9]/g, '').slice(0, 11);
+                                        setOrderSenderMobile(dOnly);
+                                        if (isValidBDMobileNumber(dOnly)) {
+                                          setFieldErrors((prev) => ({ ...prev, senderMobile: false }));
+                                        }
                                       }}
-                                      className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-semibold text-white placeholder:text-slate-500 focus:outline-emerald-500 transition-all ${
-                                        fieldErrors.senderMobile ? 'border-2 border-rose-500 bg-rose-950/80 ring-2 ring-rose-400 animate-pulse' : 'border-slate-700 bg-slate-800'
+                                      className={`w-full h-9 px-3 rounded-lg border text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E] ${
+                                        fieldErrors.senderMobile
+                                          ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/70'
+                                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
                                       }`}
                                     />
                                   </div>
 
                                   <div>
-                                    <label className="text-[10px] font-bold text-slate-200 block mb-1">
-                                      {chatEffectiveGateways.find((g) => g.id === orderPaymentProvider)?.name || 'পেমেন্ট'} ট্রানজেকশন আইডি *
+                                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                                      ট্রানজেকশন আইডি (TrxID) <span className="text-rose-500">*</span>
                                     </label>
                                     <input
                                       ref={inputTrxIdRef}
                                       type="text"
-                                      placeholder="পেমেন্ট কনফার্মেশনের ট্রানজেকশন আইডি লিখুন"
+                                      placeholder="যেমন: 9X7Y6Z5A"
                                       value={orderTrxId}
                                       onChange={(e) => {
                                         setOrderTrxId(e.target.value);
-                                        if (e.target.value.trim().length >= 4) setFieldErrors((prev) => ({ ...prev, trxId: false }));
+                                        if (e.target.value.trim().length >= 4) {
+                                          setFieldErrors((prev) => ({ ...prev, trxId: false }));
+                                        }
                                       }}
-                                      className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-mono font-bold text-emerald-400 placeholder:text-slate-500 focus:outline-emerald-500 transition-all ${
-                                        fieldErrors.trxId ? 'border-2 border-rose-500 bg-rose-950/80 ring-2 ring-rose-400 animate-pulse' : 'border-slate-700 bg-slate-800'
+                                      className={`w-full h-9 px-3 rounded-lg border text-xs font-mono font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E] ${
+                                        fieldErrors.trxId
+                                          ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/70'
+                                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
                                       }`}
                                     />
                                   </div>
                                 </div>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Step 6: Summary & Calculation */}
-                          {(() => {
-                            let displayCartItems = [...orderCartItems];
-                            if (displayCartItems.length === 0 && activeOrderProduct) {
-                              displayCartItems = [
-                                {
-                                  product: activeOrderProduct,
-                                  quantity: orderProductQty || 1,
-                                  selectedColor: orderSelectedColor,
-                                  selectedColorImage: orderSelectedColorImage,
-                                  selectedSize: orderSelectedSize,
-                                },
-                              ];
-                            }
-
-                            const subtotal = displayCartItems.reduce(
-                              (sum, item) => sum + (Number(item.product.price) || 0) * item.quantity,
-                              0
-                            );
-                            const totalQty = displayCartItems.reduce((s, i) => s + i.quantity, 0);
-                            const delCharge = computeChatDeliveryCharge(subtotal, orderDeliveryZone);
-                            const grandTotal = subtotal + delCharge;
-
-                            return (
-                              <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 text-xs space-y-1">
-                                <div className="flex justify-between text-slate-700 dark:text-slate-300 text-[11px]">
-                                  <span>পণ্যের মোট মূল্য ({totalQty} টি):</span>
-                                  <span className="font-bold text-slate-900 dark:text-white">৳{subtotal.toLocaleString()}</span>
-                                </div>
-                                {(orderSelectedColor || orderSelectedSize) && (
-                                  <div className="flex justify-between text-purple-900 dark:text-purple-200 text-[11px] bg-white/60 dark:bg-purple-950/80 px-1.5 py-0.5 rounded border border-purple-200 dark:border-purple-800/60">
-                                    <span>নির্বাচিত ভেরিয়েশন:</span>
-                                    <span className="font-bold">
-                                      {[orderSelectedColor ? `কালার: ${orderSelectedColor}` : '', orderSelectedSize ? `সাইজ: ${orderSelectedSize}` : ''].filter(Boolean).join(' | ')}
-                                    </span>
-                                  </div>
-                                )}
-                                <div className="flex justify-between text-slate-700 dark:text-slate-300 text-[11px]">
-                                  <span>ডেলিভারি চার্জ:</span>
-                                  <span className="font-bold text-slate-900 dark:text-white">
-                                    {delCharge === 0 ? 'ফ্রি ডেলিভারি 🎁' : `৳${delCharge}`}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between items-center text-slate-900 dark:text-white font-extrabold text-xs pt-1 border-t border-emerald-200 dark:border-emerald-800/60">
-                                  <span>সর্বমোট প্রদেয় টাকা:</span>
-                                  <span className="text-emerald-800 dark:text-emerald-400 text-sm font-black">
-                                    ৳{grandTotal.toLocaleString()}
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })()}
+                              )}
+                            </div>
+                          )}
                         </div>
-                      );
-                    })()}
 
-                    {/* Step 5: Buttons */}
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={orderSubmitting}
-                        onClick={() => handleConfirmAiOrder({ preventDefault: () => {} } as any)}
-                        className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-98 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                      >
-                        <ShoppingBag className="w-4 h-4" />
-                        <span>{orderSubmitting ? 'অর্ডার সাবমিট হচ্ছে...' : '🛍️ অর্ডার কনফার্ম করুন'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleHideOrderForm}
-                        className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors cursor-pointer"
-                      >
-                        হাইড / বাতিল
-                      </button>
+                        {/* Clear Order Summary */}
+                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                            <span>পণ্যের মূল্য</span>
+                            <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                              {formatBanglaTaka(subtotal)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                            <span>ডেলিভারি চার্জ</span>
+                            <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                              {delCharge === 0 ? 'ফ্রি' : formatBanglaTaka(delCharge)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between pt-1.5 border-t border-slate-200 dark:border-slate-800 font-bold text-slate-900 dark:text-white">
+                            <span>সর্বমোট</span>
+                            <span className="text-sm text-[#0F766E] dark:text-teal-400 tabular-nums">
+                              {formatBanglaTaka(grandTotal)}
+                            </span>
+                          </div>
+                          {isAdvancePayment && (
+                            <div className="flex items-center justify-between pt-1 text-[11.5px] font-bold text-amber-700 dark:text-amber-300">
+                              <span>অগ্রিম পরিশোধযোগ্য</span>
+                              <span className="tabular-nums">{formatBanglaTaka(payableAdvanceAmount)}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Sticky Order / Pay CTA Bar */}
+                      <div className="sticky bottom-0 z-10 px-3.5 py-2.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-t border-slate-200/80 dark:border-slate-800 rounded-b-2xl">
+                        <button
+                          type="button"
+                          disabled={orderSubmitting || chatPvLoading}
+                          onClick={() => handleConfirmAiOrder()}
+                          className="w-full h-10 rounded-xl bg-[#0F766E] hover:bg-[#0D655E] active:scale-[0.99] text-white font-bold text-[13px] flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                        >
+                          {(orderSubmitting || chatPvLoading) && (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          )}
+                          <span>
+                            {orderSubmitting
+                              ? 'অর্ডার সম্পন্ন হচ্ছে...'
+                              : chatPvLoading
+                              ? 'পেমেন্ট প্রস্তুত হচ্ছে...'
+                              : isAdvancePayment
+                              ? `পে করুন ${formatBanglaTaka(payableAdvanceAmount)}`
+                              : 'অর্ডার করুন'}
+                          </span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {isAiThinking && (
                   <div className="flex items-center gap-2 p-2.5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-fit text-xs text-slate-500 dark:text-slate-300 shadow-sm">
@@ -5155,6 +5397,42 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             )}
           </button>
         </div>
+      </div>
+
+      {/* On-site PayVerify Checkout Modal for inline chat advance payments */}
+      <div data-payverify-modal="true">
+        <PayVerifyCheckoutModal
+          isOpen={chatPvModalOpen}
+          session={chatPvSession}
+          availableGateways={chatEffectiveGateways}
+          isSwitchingGateway={chatPvSwitching}
+          onSwitchGateway={(gw) => handleOpenChatPayVerify(gw)}
+          initialSenderMobile={orderSenderMobile || orderCustomerMobile}
+          initialTransactionId={orderTrxId}
+          onClose={() => {
+            setChatPvModalOpen(false);
+          }}
+          onPaymentVerified={(result) => {
+            setChatPvModalOpen(false);
+            setOrderSenderMobile(result.senderMobile);
+            setOrderTrxId(result.transactionId);
+            const matchedGw =
+              chatEffectiveGateways.find(
+                (g) => (g.payverifyMethodKey || matchPayVerifyMethodKey(g)) === result.method
+              ) || chatEffectiveGateways[0];
+            void executeChatOrderSubmission({
+              forcedAdvance: {
+                gatewayId: matchedGw?.id || result.method,
+                gatewayName: matchedGw?.name || result.method,
+                senderMobile: result.senderMobile,
+                transactionId: result.transactionId,
+                receivingNumber: result.receivingNumber,
+                payverifyPaymentId: result.sessionId,
+                advancePaidVerified: result.verified,
+              },
+            });
+          }}
+        />
       </div>
     </>
   );

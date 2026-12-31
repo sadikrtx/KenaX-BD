@@ -263,15 +263,11 @@ export function computeChannelCounts(
 
 /**
  * Returns visible channel filter chips:
- * - Always shows All, Website, Messenger.
- * - Shows other channels only if present in data OR marked connected.
+ * Always includes all 8 channels in CHANNEL_ORDER regardless of conversation count.
  */
 export function getVisibleChannelChips(
-  total: Record<InboxChannelKey, number>,
-  connectedChannels?: Set<SpecificChannelKey>
+  _total?: Record<InboxChannelKey, number>,
+  _connectedChannels?: Set<SpecificChannelKey>
 ): InboxChannelKey[] {
-  return CHANNEL_ORDER.filter((key) => {
-    if (key === 'all' || key === 'website' || key === 'messenger') return true;
-    return (total[key] || 0) > 0 || Boolean(connectedChannels?.has(key));
-  });
+  return [...CHANNEL_ORDER];
 }

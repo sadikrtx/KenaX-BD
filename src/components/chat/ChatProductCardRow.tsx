@@ -20,16 +20,27 @@ const ProductCardImage: React.FC<{ src?: string; alt: string; productId?: string
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [triedFallback, setTriedFallback] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   // Product photos are often base64 in Firestore and get stripped from card
   // snapshots; the Worker serves them as real bytes at /catalog-image/:id/0.
   const fallback = productId ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(productId)}/0` : '';
-  const usable = src && /^https?:\/\//.test(src) ? src : '';
+  const trimmedSrc = typeof src === 'string' ? src.trim() : '';
+  const usable = trimmedSrc && /^(https?:\/\/|data:image\/|\/)/i.test(trimmedSrc) ? trimmedSrc : '';
   const effectiveSrc = usable && !triedFallback ? usable : fallback;
 
   useEffect(() => {
-    setLoaded(false);
     setFailed(false);
     setTriedFallback(false);
+    const el = imgRef.current;
+    if (el && el.complete) {
+      if (el.naturalWidth > 0) {
+        setLoaded(true);
+      } else {
+        setLoaded(false);
+      }
+    } else {
+      setLoaded(false);
+    }
   }, [src, productId]);
 
   if (!effectiveSrc || failed) {
@@ -46,11 +57,20 @@ const ProductCardImage: React.FC<{ src?: string; alt: string; productId?: string
         <div className="absolute inset-0 bg-slate-100 dark:bg-slate-800 animate-pulse" aria-hidden="true" />
       )}
       <img
+        ref={imgRef}
         src={effectiveSrc}
         alt={alt}
-        loading="lazy"
+        loading="eager"
+        decoding="async"
         onLoad={() => setLoaded(true)}
-        onError={() => { if (!triedFallback && fallback && effectiveSrc !== fallback) { setTriedFallback(true); setLoaded(false); } else setFailed(true); }}
+        onError={() => {
+          if (!triedFallback && fallback && effectiveSrc !== fallback) {
+            setTriedFallback(true);
+            setLoaded(false);
+          } else {
+            setFailed(true);
+          }
+        }}
         className={`w-full h-full object-cover transition-opacity duration-200 ${
           loaded ? 'opacity-100' : 'opacity-0'
         }`}
@@ -111,10 +131,10 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
           <>
             <ProductCardImage src={card.image} alt={card.name} productId={card.id} />
             <div className="px-2.5 pt-2.5 pb-2 flex flex-col gap-1 flex-1 min-w-0">
-              <p className="text-[12px] font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2 min-h-[2.45em]">
+              <p className="text-[12px] font-semibold text-slate-900 dark:text-white leading-snug whitespace-normal break-words">
                 {card.name}
               </p>
-              <div className="flex items-baseline gap-1.5 flex-wrap pt-0.5">
+              <div className="flex items-baseline gap-1.5 flex-wrap pt-0.5 mt-auto">
                 <span className="text-[13px] font-bold text-slate-900 dark:text-white tabular-nums">
                   {formatBanglaTaka(card.price)}
                 </span>
@@ -140,7 +160,11 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
         return (
           <div
             key={key}
-            className="w-[172px] shrink-0 snap-start rounded-2xl border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-slate-900 overflow-hidden flex flex-col shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
+            className={`w-[192px] shrink-0 snap-start rounded-2xl border bg-white dark:bg-slate-900 overflow-hidden flex flex-col shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors ${
+              isActiveInCart
+                ? 'border-[#0F766E] ring-1 ring-[#0F766E]/25'
+                : 'border-slate-200/90 dark:border-slate-700/80 hover:border-slate-300 dark:hover:border-slate-600'
+            }`}
           >
             {isStorefront ? (
               <button
