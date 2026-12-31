@@ -2678,9 +2678,13 @@ export interface ChatProductCardSnapshot {
 export interface ChatBotMessage {
   id: string;
   sender: 'customer' | 'bot' | 'staff';
+  senderType?: 'customer' | 'staff' | 'ai';
   text: string;
   timestamp: string;
   staffName?: string;
+  staffId?: string;
+  aiEngine?: string;
+  aiEngineLabel?: string;
   ruleMatchedId?: string;
   ruleMatchedName?: string;
   guardrailTriggered?: boolean;

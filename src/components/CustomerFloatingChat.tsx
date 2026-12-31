@@ -93,6 +93,7 @@ import {
   resolveLiveProductForCard,
   toProductCardSnapshots,
 } from '../lib/chatBotProductCards';
+import { normalizeAiEngineMeta } from '../lib/chatBotDisplayLabels';
 
 interface CustomerFloatingChatProps {
   currentCustomer: CustomerRecord | null;
@@ -481,15 +482,30 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         const providerStr = String(res?.activeProvider || '');
         const confirmed = Boolean(res?.xadikConfirmed && res?.widgetId);
         const isEnabled = Boolean(res?.enabled && res?.widgetId && res?.isActiveBrain !== false && !res?.botOff);
-        setXadikWidgetState({
-          enabled: isEnabled,
-          botOff: Boolean(res?.botOff || normalizeEngineKey(providerStr) === 'off'),
-          xadikConfirmed: confirmed,
-          widgetId: String(res?.widgetId || ''),
-          activeProvider: providerStr || undefined,
-          activeModel: res?.activeEngine?.activeModel ? String(res.activeEngine.activeModel) : undefined,
-          botName: res?.botName || undefined,
-          botLogoUrl: res?.botLogoUrl || undefined,
+        setXadikWidgetState((prev) => {
+          const next = {
+            enabled: isEnabled,
+            botOff: Boolean(res?.botOff || normalizeEngineKey(providerStr) === 'off'),
+            xadikConfirmed: confirmed,
+            widgetId: String(res?.widgetId || ''),
+            activeProvider: providerStr || undefined,
+            activeModel: res?.activeEngine?.activeModel ? String(res.activeEngine.activeModel) : undefined,
+            botName: res?.botName || undefined,
+            botLogoUrl: res?.botLogoUrl || undefined,
+          };
+          if (
+            prev.enabled === next.enabled &&
+            prev.botOff === next.botOff &&
+            prev.xadikConfirmed === next.xadikConfirmed &&
+            prev.widgetId === next.widgetId &&
+            prev.activeProvider === next.activeProvider &&
+            prev.activeModel === next.activeModel &&
+            prev.botName === next.botName &&
+            prev.botLogoUrl === next.botLogoUrl
+          ) {
+            return prev;
+          }
+          return next;
         });
         if (isEnabled && confirmed && res?.widgetId) {
           recordXadikWidgetVisit({
@@ -798,7 +814,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         (resolvedId ? getUnifiedConversationById(resolvedId) : null) ||
         (canonEffectivePhone ? getUnifiedConversationByPhone(canonEffectivePhone) : null);
       if (conv) {
-        setIsHumanTakeoverActive(Boolean(conv.humanTakeover));
+        const nextTakeover = Boolean(conv.humanTakeover);
+        setIsHumanTakeoverActive((prev) => (prev === nextTakeover ? prev : nextTakeover));
         if (conv.messages?.length) mergeThreadMessages(conv.messages, true);
       }
     };
@@ -861,7 +878,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           calibrateServerClock(payload?.serverTime || dateHeader);
         }
         if (typeof payload?.humanTakeover === 'boolean') {
-          setIsHumanTakeoverActive(payload.humanTakeover);
+          setIsHumanTakeoverActive((prev) =>
+            prev === payload.humanTakeover ? prev : payload.humanTakeover
+          );
         }
         const hasPayloadMessages = Array.isArray(payload?.messages) && payload.messages.length > 0;
         if (payload?.found || payload?.exists || hasPayloadMessages) {
@@ -1997,6 +2016,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         const normRulePhone = canonicalizeBdPhone(rawRulePhone) || rawRulePhone || undefined;
         const existingRuleConvId = normRulePhone ? getUnifiedConversationByPhone(normRulePhone)?.id : undefined;
         const targetRuleConvId = existingRuleConvId || serverConversationId;
+        const ruleAiMeta = normalizeAiEngineMeta(effectiveProviderKey, activeServerBot.name || botName, effectiveSourceLabel);
         const unifiedConvId = recordStorefrontChatExchange({
           conversationId: targetRuleConvId,
           customerText: textToSend,
@@ -2008,6 +2028,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           botName: activeServerBot.name || botName,
           sourceBot: effectiveProviderKey,
           sourceBotLabel: effectiveSourceLabel,
+          aiEngine: ruleAiMeta.aiEngine,
+          aiEngineLabel: ruleAiMeta.aiEngineLabel,
           customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
           customerPhone: normRulePhone,
           outcome: ruleMatch.actionType === 'connect_whatsapp' ? 'agent_handoff' : 'inquiry',
@@ -2028,6 +2050,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           botName: activeServerBot.name || botName,
           sourceBot: effectiveProviderKey,
           sourceBotLabel: effectiveSourceLabel,
+          aiEngine: ruleAiMeta.aiEngine,
+          aiEngineLabel: ruleAiMeta.aiEngineLabel,
           matchedRuleId: ruleMatch.matchedRule?.id,
           matchedRuleName: ruleMatch.matchedRule?.nameBn || ruleMatch.matchedRule?.name,
           customerName: currentCustomer?.name || guestName || 'স্টোরফ্রন্ট ক্রেতা',
@@ -2765,6 +2789,11 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         : undefined;
       const resolvedExchangeConvId =
         existingPhoneConvId || data?.conversationId || serverConversationId;
+      const exchangeAiMeta = normalizeAiEngineMeta(
+        msgSourceBot,
+        data?.botName || activeServerBot.name || botName,
+        msgSourceLabel
+      );
       const savedConvId = recordStorefrontChatExchange({
         conversationId: resolvedExchangeConvId,
         customerText: textToSend,
@@ -2776,6 +2805,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         botName: data?.botName || activeServerBot.name || botName,
         sourceBot: msgSourceBot,
         sourceBotLabel: msgSourceLabel,
+        aiEngine: exchangeAiMeta.aiEngine,
+        aiEngineLabel: exchangeAiMeta.aiEngineLabel,
         customerName:
           finalOrderData?.customerName ||
           currentCustomer?.name ||
@@ -2849,6 +2880,8 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           botName: data?.botName || activeServerBot.name || botName,
           sourceBot: data?.sourceBot || effectiveProviderKey,
           sourceBotLabel: data?.sourceBotLabel || effectiveSourceLabel,
+          aiEngine: exchangeAiMeta.aiEngine,
+          aiEngineLabel: exchangeAiMeta.aiEngineLabel,
           customerName:
             finalOrderData?.customerName ||
             currentCustomer?.name ||
@@ -3351,49 +3384,58 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             <div
               className="pointer-events-auto fixed inset-0 z-[100] w-full h-[100dvh] md:static md:w-[430px] md:h-[620px] md:max-h-[640px] md:mb-2 bg-white dark:bg-slate-950 md:rounded-3xl shadow-2xl md:border md:border-slate-200 dark:md:border-slate-800 flex flex-col overflow-hidden ring-1 ring-black/5 dark:ring-white/10 animate-in fade-in zoom-in-95 duration-200"
             >
-              {/* Header */}
-              <div className="px-3.5 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white flex items-center justify-between shrink-0 shadow-xs">
+              {/* Header — fixed height & stable avatar/status slots to prevent flicker or layout shift on poll/reload */}
+              <div className="h-[60px] min-h-[60px] px-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white flex items-center justify-between shrink-0 shadow-xs">
                 <div className="flex items-center gap-2.5 min-w-0">
                   {/* On Mobile: Prominent Back button */}
                   <button
                     type="button"
                     onClick={() => setActiveChatModal('none')}
-                    className="md:hidden flex items-center justify-center w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-200 font-bold transition-all cursor-pointer shrink-0"
+                    className="md:hidden flex items-center justify-center w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 text-slate-800 dark:text-slate-200 font-bold transition-colors cursor-pointer shrink-0"
                     aria-label="Back"
                     title="ফিরে যান"
                   >
                     <ArrowLeft className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                   </button>
 
-                  {/* Brand Avatar: Admin-configured logo only (never third-party AI branding) */}
-                  <div className="relative shrink-0 flex items-center">
+                  {/* Brand Avatar: fixed 32x32 circle, admin-configured logo only */}
+                  <div className="relative w-8 h-8 shrink-0 flex items-center justify-center">
                     {siteSettings?.customLogo ? (
-                      <KenaXLogo
-                        size="xs"
-                        customLogoUrl={siteSettings?.customLogo}
-                        customDarkLogoUrl={siteSettings?.customDarkLogo}
-                        siteName={safeStoreName}
+                      <img
+                        src={siteSettings.customLogo}
+                        alt={safeStoreName}
+                        className="w-8 h-8 rounded-full object-contain bg-white border border-slate-200/80 dark:border-slate-700"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
                       />
                     ) : (
                       <div className="w-8 h-8 rounded-full bg-[#0F766E] text-white flex items-center justify-center font-bold text-xs shrink-0">
                         {widgetHeaderTitle.trim().charAt(0).toUpperCase() || 'K'}
                       </div>
                     )}
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 absolute -bottom-0.5 -right-0.5" />
+                    <span
+                      aria-hidden="true"
+                      className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900 absolute -bottom-0.5 -right-0.5"
+                    />
                   </div>
 
-                  <div className="min-w-0 flex flex-col justify-center">
+                  <div className="min-w-0 h-9 flex flex-col justify-center">
                     <h3 data-no-translate="true" className="font-extrabold text-sm text-slate-900 dark:text-white truncate leading-tight">
                       {widgetHeaderTitle}
                     </h3>
-                    {isHumanTakeoverActive && (
-                      <span
-                        data-no-translate="true"
-                        className="text-[11px] font-semibold truncate leading-tight mt-0.5 text-emerald-700 dark:text-emerald-400"
-                      >
-                        {selectedLanguage === 'en' ? 'Human Active' : 'মানুষ যুক্ত আছেন'}
-                      </span>
-                    )}
+                    <span
+                      data-no-translate="true"
+                      className={`h-3.5 leading-[14px] text-[10.5px] font-medium truncate text-emerald-700 dark:text-emerald-400 transition-opacity duration-150 ${
+                        isHumanTakeoverActive ? 'opacity-100' : 'opacity-0 select-none pointer-events-none'
+                      }`}
+                    >
+                      {isHumanTakeoverActive
+                        ? selectedLanguage === 'en'
+                          ? 'Human Active'
+                          : 'মানুষ যুক্ত আছেন'
+                        : '\u00A0'}
+                    </span>
                   </div>
                 </div>
 

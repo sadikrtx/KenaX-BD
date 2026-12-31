@@ -559,6 +559,7 @@ export async function sendStaffHumanReply(
   text: string,
   options?: {
     staffName?: string;
+    staffId?: string;
     imageUrl?: string;
     messageId?: string;
     timestamp?: string;
@@ -573,7 +574,7 @@ export async function sendStaffHumanReply(
     text,
     options?.staffName || 'Staff',
     options?.imageUrl,
-    { messageId: msgId, timestamp: msgTs }
+    { messageId: msgId, timestamp: msgTs, staffId: options?.staffId }
   );
   const targetIds = resolveAllServerSiblingIds(conversationId, options?.mergedIds);
   const primaryTargetId = targetIds[0] || conversationId;
@@ -589,6 +590,7 @@ export async function sendStaffHumanReply(
           text,
           imageUrl: options?.imageUrl,
           staffName: options?.staffName,
+          staffId: options?.staffId,
           messageId: msgId,
           timestamp: msgTs,
         }),
@@ -1027,6 +1029,8 @@ export async function logStorefrontChatExchangeToBackend(payload: {
     inStock: boolean;
   }>;
   suggestedProductIds?: string[];
+  aiEngine?: string;
+  aiEngineLabel?: string;
 }): Promise<string | null> {
   try {
     const canonPhone = canonicalizeBdPhone(payload.customerPhone || '');

@@ -18,6 +18,7 @@ import {
   resolveStoreProfileChannels,
 } from '../lib/chatBotBrainEngine.ts';
 import { evaluateChatBotRules } from '../lib/chatBotRuleMatcher.ts';
+import { normalizeAiEngineMeta } from '../lib/chatBotDisplayLabels.ts';
 import { getProductTotalStock } from '../utils/stockUtils.ts';
 import { DEFAULT_CHATBOT_RULES } from '../data/defaultChatBotRules.ts';
 import type {
@@ -651,9 +652,13 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         sessionMemory?: ChatBotSessionMemory;
       }) => {
         const finalMem = payload.sessionMemory || incomingMem;
+        const aiMeta = normalizeAiEngineMeta(brainId, botName, payload.source);
         const botMsg: ChatBotMessage = {
           id: `b-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
           sender: 'bot',
+          senderType: 'ai',
+          aiEngine: aiMeta.aiEngine,
+          aiEngineLabel: aiMeta.aiEngineLabel,
           text: payload.reply,
           timestamp: new Date().toISOString(),
           ruleMatchedId: payload.matchedRule?.id,
@@ -1079,9 +1084,18 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           timestamp: nowIso,
         },
         botMessage: botReplyText
-          ? {
+          ? (() => {
+              const aiMeta = normalizeAiEngineMeta(
+                String(body.aiEngine || body.sourceBot || body.botId || 'kenax'),
+                body.botName ? String(body.botName) : undefined,
+                body.aiEngineLabel ? String(body.aiEngineLabel) : body.sourceBotLabel ? String(body.sourceBotLabel) : undefined
+              );
+              return {
               id: body.botMessageId ? String(body.botMessageId) : `b-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              sender: 'bot',
+              sender: 'bot' as const,
+              senderType: 'ai' as const,
+              aiEngine: aiMeta.aiEngine,
+              aiEngineLabel: aiMeta.aiEngineLabel,
               sourceBot: String(body.sourceBot || body.botId || 'kenax'),
               sourceBotLabel: body.sourceBotLabel ? String(body.sourceBotLabel) : undefined,
               text: botReplyText,
@@ -1105,7 +1119,8 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
                     })),
                   }
                 : {}),
-            }
+              };
+            })()
           : undefined,
         customerPhone: phoneNorm || (body.customerPhone ? String(body.customerPhone) : undefined),
         customerName: body.customerName ? String(body.customerName) : undefined,
@@ -1370,9 +1385,11 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         typeof req.body?.timestamp === 'string' && req.body.timestamp.trim()
           ? req.body.timestamp.trim()
           : undefined;
+      const verifiedStaffId = String(req.verifiedStaff?.id || req.verifiedStaff?.uid || req.body?.staffId || '').trim() || undefined;
       const updated = store.addStaffReply(req.params.id, text || '📷 ছবি', staffName, imageUrl, {
         messageId,
         timestamp,
+        staffId: verifiedStaffId,
       });
       if (!updated) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
       void pushKenaXStateToXadikAndFirestore({

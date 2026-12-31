@@ -24,6 +24,7 @@ import {
   ShoppingBag,
   MessageCircle,
   Globe,
+  LayoutGrid,
   MessageSquareText,
 } from 'lucide-react';
 import {
@@ -91,8 +92,7 @@ import {
   resolveXadikDisplayBotName,
 } from '../../../lib/aiStatusSnapshot';
 import {
-  isSameStaffName,
-  resolveAdminInboxBotLabel,
+  resolveAdminInboxAiLabel,
   resolveDisplayStaffName,
 } from '../../../lib/chatBotDisplayLabels';
 import {
@@ -113,6 +113,7 @@ interface ChatBotConversationsPanelProps {
   retention: ChatBotRetentionConfig;
   initialOpenConversationId?: string | null;
   currentStaffName?: string;
+  currentStaffId?: string;
   onRetentionUpdated: (next: ChatBotRetentionConfig) => void;
   onBlockIp?: (ip: string, reason: string) => Promise<void>;
   onNavigateToCustomers?: () => void;
@@ -125,28 +126,51 @@ type InboxFilterKey = 'all' | 'unread' | 'human' | 'ai_active';
 function ChannelIcon({
   channel,
   className = 'w-3.5 h-3.5',
+  monochrome = false,
 }: {
   channel: InboxChannelKey;
   className?: string;
+  monochrome?: boolean;
 }) {
+  const color = (hex: string) => (monochrome ? 'currentColor' : hex);
   switch (channel) {
     case 'messenger':
-      return <SiMessenger className={className} color="#0084FF" aria-hidden="true" />;
+      return <SiMessenger className={className} color={color('#0084FF')} aria-hidden="true" />;
     case 'whatsapp':
-      return <SiWhatsapp className={className} color="#25D366" aria-hidden="true" />;
+      return <SiWhatsapp className={className} color={color('#25D366')} aria-hidden="true" />;
     case 'instagram':
-      return <SiInstagram className={className} color="#E4405F" aria-hidden="true" />;
+      return <SiInstagram className={className} color={color('#E4405F')} aria-hidden="true" />;
     case 'tiktok':
-      return <SiTiktok className={`${className} text-slate-900 dark:text-white`} aria-hidden="true" />;
+      return (
+        <SiTiktok
+          className={`${className} ${monochrome ? 'text-current' : 'text-slate-900 dark:text-white'}`}
+          aria-hidden="true"
+        />
+      );
     case 'comments':
-      return <MessageSquareText className={`${className} text-amber-600`} aria-hidden="true" />;
+      return (
+        <MessageSquareText
+          className={`${className} ${monochrome ? 'text-current' : 'text-amber-600'}`}
+          aria-hidden="true"
+        />
+      );
     case 'website':
-      return <Globe className={`${className} text-[#0F766E]`} aria-hidden="true" />;
+      return (
+        <Globe
+          className={`${className} ${monochrome ? 'text-current' : 'text-[#0F766E]'}`}
+          aria-hidden="true"
+        />
+      );
     case 'other':
-      return <MessageSquare className={`${className} text-slate-500`} aria-hidden="true" />;
+      return (
+        <MessageCircle
+          className={`${className} ${monochrome ? 'text-current' : 'text-slate-500'}`}
+          aria-hidden="true"
+        />
+      );
     case 'all':
     default:
-      return <MessageCircle className={`${className} text-current`} aria-hidden="true" />;
+      return <LayoutGrid className={`${className} text-current`} aria-hidden="true" />;
   }
 }
 
@@ -223,8 +247,7 @@ function renderRichMessageText(text: string): React.ReactNode {
 }
 
 function getPreviewLine(
-  conv: ChatBotConversation,
-  currentStaffName?: string
+  conv: ChatBotConversation
 ): { prefix: string; text: string } {
   const last: ChatBotMessage | undefined = conv.messages?.[conv.messages.length - 1];
   if (!last) return { prefix: '', text: 'কোনো মেসেজ নেই' };
@@ -232,23 +255,21 @@ function getPreviewLine(
     .replace(/\*\*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (last.sender === 'bot') return { prefix: '', text: cleanText };
   const anyLast = last as ChatBotMessage & { eventType?: string };
   const isStaffMsg =
+    last.senderType === 'staff' ||
     last.sender === 'staff' ||
     anyLast.eventType === 'human_reply' ||
     anyLast.eventType === 'merchant_reply' ||
     last.sourceBot === 'xadik_human';
   if (isStaffMsg) {
     const resolvedStaff = resolveDisplayStaffName(last.staffName, last.sourceBotLabel);
-    if (
-      currentStaffName &&
-      resolvedStaff !== 'সাপোর্ট টিম' &&
-      isSameStaffName(resolvedStaff, currentStaffName)
-    ) {
-      return { prefix: 'আপনি: ', text: cleanText };
-    }
     return { prefix: `${resolvedStaff}: `, text: cleanText };
+  }
+  const isAiMsg = last.senderType === 'ai' || last.sender === 'bot';
+  if (isAiMsg) {
+    const aiLabel = resolveAdminInboxAiLabel(last, conv);
+    return { prefix: `${aiLabel}: `, text: cleanText };
   }
   return { prefix: '', text: cleanText };
 }
@@ -258,6 +279,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   activeBrain,
   initialOpenConversationId,
   currentStaffName = 'Admin',
+  currentStaffId,
   onBlockIp,
   onRefreshOverview,
   onCreateOrderFromChat,
@@ -818,10 +840,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     const targetMergedIds = activeConv.mergedIds;
     const msgId = `staff-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 5)}`;
     const nowIso = getCalibratedNowIso();
-    // Instant optimistic update (<100ms): append reply with calibrated Dhaka timestamp & unified messageId
+    // Instant optimistic update (<100ms): append reply with calibrated Dhaka timestamp, staffName & staffId
     const optimistic = addUnifiedStaffReply(targetConvId, text, currentStaffName, imgToSend, {
       messageId: msgId,
       timestamp: nowIso,
+      staffId: currentStaffId,
     });
     if (optimistic) {
       setAllConvsById((prev) => {
@@ -839,6 +862,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     // Sync to backend in background without blocking the composer spinner
     void sendStaffHumanReply(targetConvId, text, {
       staffName: currentStaffName,
+      staffId: currentStaffId,
       imageUrl: imgToSend,
       messageId: msgId,
       timestamp: nowIso,
@@ -1100,39 +1124,54 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             </div>
           </div>
 
-          {/* Channel Filter Chips (horizontally scrollable, real counts + unread badge) */}
-          <div className="px-4 pb-2 shrink-0 overflow-x-auto scrollbar-none">
-            <div className="flex items-center gap-1.5 min-w-max">
+          {/* Channel Filter Row — ICON ONLY (20px icons in 36px round buttons, no visible text names) */}
+          <div className="px-4 pt-1.5 pb-2 shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex items-center gap-2 min-w-max pr-4">
               {visibleChannelKeys.map((chKey) => {
                 const isChActive = activeChannel === chKey;
                 const chTotal = channelCounts.total[chKey] || 0;
                 const chUnread = channelCounts.unread[chKey] || 0;
+                const labelText = `${CHANNEL_META[chKey].labelBn} (${toBanglaDigits(chTotal)})${
+                  chUnread > 0 ? ` · ${toBanglaDigits(chUnread)}টি অপঠিত` : ''
+                }`;
                 return (
                   <button
                     key={chKey}
                     type="button"
                     data-testid={`chat-channel-filter-${chKey}`}
                     aria-pressed={isChActive}
+                    aria-label={labelText}
+                    title={labelText}
                     onClick={() => setActiveChannel(chKey)}
-                    className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap border inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums shrink-0 ${
+                    className={`relative w-9 h-9 rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                       isChActive
-                        ? 'bg-[#B23A55]/10 text-[#B23A55] border-[#B23A55]/35 font-semibold'
-                        : 'bg-white dark:bg-slate-900 text-[#475569] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 font-medium'
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
                     }`}
                   >
-                    <ChannelIcon channel={chKey} className="w-3.5 h-3.5 shrink-0" />
-                    <span>{CHANNEL_META[chKey].labelBn}</span>
-                    <span className={isChActive ? 'text-[#B23A55]/90' : 'text-[#64748B] dark:text-slate-400'}>
-                      {toBanglaDigits(chTotal)}
-                    </span>
+                    <ChannelIcon
+                      channel={chKey}
+                      className="w-5 h-5 shrink-0"
+                      monochrome={isChActive}
+                    />
+                    {chTotal > 0 && (
+                      <span
+                        data-testid={`chat-channel-count-${chKey}`}
+                        className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold inline-flex items-center justify-center leading-none tabular-nums ring-2 ring-white dark:ring-slate-900 ${
+                          isChActive
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-600 text-white dark:bg-slate-700'
+                        }`}
+                      >
+                        {toBanglaDigits(chTotal)}
+                      </span>
+                    )}
                     {chUnread > 0 && (
                       <span
                         data-testid={`chat-channel-unread-${chKey}`}
-                        className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold inline-flex items-center justify-center leading-none"
-                        title={`${toBanglaDigits(chUnread)}টি অপঠিত`}
-                      >
-                        {toBanglaDigits(chUnread)}
-                      </span>
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -left-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
+                      />
                     )}
                   </button>
                 );
@@ -1194,7 +1233,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               items.map((conv) => {
                 const isSelected = activeConv?.id === conv.id;
                 const isUnread = (conv.unreadCount || 0) > 0;
-                const preview = getPreviewLine(conv, currentStaffName);
+                const preview = getPreviewLine(conv);
                 const convChannel = resolveConversationChannel(conv);
                 const displayName = resolveCustomerDisplayName(conv);
                 const commentCtx = getCommentContextLabel(conv);
@@ -1223,9 +1262,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       </div>
                       <span
                         title={CHANNEL_META[convChannel].labelBn}
-                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white dark:bg-slate-900 ring-1 ring-[#E5EAF1] dark:ring-slate-700 flex items-center justify-center"
+                        className="absolute -bottom-0.5 -right-0.5 w-[18px] h-[18px] rounded-full bg-white dark:bg-slate-900 ring-1 ring-[#E5EAF1] dark:ring-slate-700 flex items-center justify-center"
                       >
-                        <ChannelIcon channel={convChannel} className="w-2.5 h-2.5" />
+                        <ChannelIcon channel={convChannel} className="w-3.5 h-3.5" />
                       </span>
                       {isUnread && (
                         <span
@@ -1251,17 +1290,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
-                        <span className="font-medium text-[#475569] dark:text-slate-300 shrink-0">
-                          {CHANNEL_META[convChannel].labelBn}
-                        </span>
-                        {(conv.customerPhone || conv.visitorIp) && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate">{conv.customerPhone || conv.visitorIp}</span>
-                          </>
-                        )}
-                      </div>
+                      {(conv.customerPhone || conv.visitorIp) && (
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
+                          <span className="truncate">{conv.customerPhone || conv.visitorIp}</span>
+                        </div>
+                      )}
 
                       {commentCtx && (
                         <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 truncate mt-0.5">
@@ -1622,20 +1655,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     anyMsg.eventType === 'merchant_reply' ||
                     msg.sourceBot === 'xadik_human' ||
                     String(msg.sourceBotLabel || '').includes('মানুষ · XADIK');
-                  const isStaff = msg.sender === 'staff' || isXadikMerchantHuman;
-                  const msgSourceKey = isStaff
-                    ? isXadikMerchantHuman
-                      ? 'xadik_human'
-                      : 'human'
-                    : msg.sourceBot || activeConv.sourceBot || activeConv.botId || 'kenax';
-                  const msgMeta = getEngineMeta(isXadikMerchantHuman ? 'xadik_ai' : msgSourceKey);
+                  const isStaff = msg.senderType === 'staff' || msg.sender === 'staff' || isXadikMerchantHuman;
                   const msgLabel = isStaff
                     ? resolveDisplayStaffName(msg.staffName, msg.sourceBotLabel)
-                    : resolveAdminInboxBotLabel(
-                        msg.sourceBot === 'xadik_ai' || msgMeta.key === 'xadik_ai'
-                          ? ''
-                          : activeConv.botName || msg.sourceBotLabel
-                      );
+                    : resolveAdminInboxAiLabel(msg, activeConv);
                   return (
                     <div
                       key={msg.id}

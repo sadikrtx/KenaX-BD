@@ -29,6 +29,7 @@ import {
   isGenericCustomerName,
   resolveConversationChannel,
 } from './chatBotChannelHelpers.ts';
+import { normalizeAiEngineMeta } from './chatBotDisplayLabels.ts';
 
 const PLACEHOLDER_NAMES = new Set([
   '',
@@ -627,6 +628,8 @@ export function recordStorefrontChatExchange(params: {
   timestamp?: string;
   suggestedProducts?: ChatProductCardSnapshot[];
   suggestedProductIds?: string[];
+  aiEngine?: string;
+  aiEngineLabel?: string;
 }): string {
   const nowIso =
     params.timestamp && !Number.isNaN(Date.parse(params.timestamp))
@@ -665,11 +668,19 @@ export function recordStorefrontChatExchange(params: {
   };
   const nextMessages: ChatBotMessage[] = [...(existing?.messages || []), userItem];
   if (params.botReplyText && params.botReplyText.trim()) {
+    const resolvedAiMeta = normalizeAiEngineMeta(
+      params.aiEngine || params.sourceBot || srcBot,
+      params.botName || existing?.botName,
+      params.aiEngineLabel || params.sourceBotLabel || srcLabel
+    );
     const botItem: ChatBotMessage = {
       id: params.botMessageId || `msg-b-${nowMs + 1}-${Math.random().toString(36).slice(2, 5)}`,
       sender: 'bot',
+      senderType: 'ai',
       sourceBot: params.sourceBot || srcBot,
       sourceBotLabel: params.sourceBotLabel || srcLabel,
+      aiEngine: params.aiEngine || resolvedAiMeta.aiEngine,
+      aiEngineLabel: params.aiEngineLabel || resolvedAiMeta.aiEngineLabel,
       text: params.botReplyText,
       ruleMatchedId: params.matchedRuleId,
       readStatus: 'read',
@@ -758,6 +769,7 @@ export function addUnifiedStaffReply(
     sourceBotLabel?: string;
     eventType?: 'human_reply' | 'merchant_reply';
     timestamp?: string;
+    staffId?: string;
   }
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
@@ -778,11 +790,13 @@ export function addUnifiedStaffReply(
     id: options?.messageId || `staff-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
     externalMessageId: options?.messageId || undefined,
     sender: 'staff' as const,
+    senderType: 'staff' as const,
     sourceBot: isMerchantXadik ? 'xadik_human' : options?.sourceBot || 'human',
     sourceBotLabel: isMerchantXadik ? 'মানুষ · XADIK' : options?.sourceBotLabel || 'Human',
     ...(options?.eventType ? { eventType: options.eventType } : {}),
     text: text.trim(),
     staffName: isMerchantXadik ? staffName || 'XADIK' : staffName,
+    ...(options?.staffId ? { staffId: options.staffId } : {}),
     imageUrl: imageUrl || undefined,
     readStatus: 'read' as const,
     timestamp: nowIso,
@@ -1256,7 +1270,11 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
               timestamp: nextMsg.timestamp || prevBot.timestamp,
               sourceBot: nextMsg.sourceBot || prevBot.sourceBot,
               sourceBotLabel: nextMsg.sourceBotLabel || prevBot.sourceBotLabel,
+              senderType: nextMsg.senderType || prevBot.senderType,
               staffName: nextMsg.staffName || prevBot.staffName,
+              staffId: nextMsg.staffId || prevBot.staffId,
+              aiEngine: nextMsg.aiEngine || prevBot.aiEngine,
+              aiEngineLabel: nextMsg.aiEngineLabel || prevBot.aiEngineLabel,
               suggestedProducts:
                 (Array.isArray(nextMsg.suggestedProducts) && nextMsg.suggestedProducts.length > 0
                   ? nextMsg.suggestedProducts
@@ -1352,6 +1370,10 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           if (!isGeneric(existing.staffName)) return existing.staffName;
           return m.staffName || existing.staffName;
         })(),
+        senderType: m.senderType || existing.senderType,
+        staffId: m.staffId || existing.staffId,
+        aiEngine: m.aiEngine || existing.aiEngine,
+        aiEngineLabel: m.aiEngineLabel || existing.aiEngineLabel,
         imageUrl: m.imageUrl || existing.imageUrl,
         suggestedProducts:
           (Array.isArray(m.suggestedProducts) && m.suggestedProducts.length > 0

@@ -689,6 +689,7 @@ export class ChatBotServerStore {
       botId?: string;
       botName?: string;
       isTest?: boolean;
+      staffId?: string;
     }
   ): ChatBotConversation | null {
     const state = this.readState();
@@ -758,6 +759,7 @@ export class ChatBotServerStore {
         id: msgId,
         externalMessageId: extId,
         sender: 'staff',
+        senderType: 'staff',
         sourceBot: options?.sourceBot || 'human',
         sourceBotLabel: options?.sourceBotLabel || 'Human',
         eventType: options?.eventType,
@@ -765,6 +767,7 @@ export class ChatBotServerStore {
         text: cleanText,
         timestamp: now,
         staffName: staffName || 'Staff',
+        ...(options?.staffId ? { staffId: options.staffId } : {}),
         imageUrl: imageUrl || undefined,
         readStatus: 'read',
       });

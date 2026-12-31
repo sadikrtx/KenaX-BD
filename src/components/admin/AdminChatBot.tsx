@@ -938,6 +938,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             retention={retention}
             initialOpenConversationId={openConversationId}
             currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
+            currentStaffId={currentStaff?.id}
             onRetentionUpdated={(nextRet) =>
               setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
             }
