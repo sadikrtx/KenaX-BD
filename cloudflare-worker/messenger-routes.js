@@ -395,7 +395,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       if (auth?.ok) await pollPageComments({ env, kvPrefix, targetEnv, fetchImpl, generateAiReply, request, force: false });
       if (auth?.ok && typeof transcribeVoice === 'function') { try {
         let store = await loadConversationsStore(env, targetEnv, fetchImpl); let changed = false, done = 0, replyDone = 0;
-        const vdebug = { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [] };
+        const vdebug = { at: new Date().toISOString(), attempted: 0, transcribed: 0, aiReplied: 0, errors: [], scanned: 0, voiceFound: 0, skipped: {} }; const skip=(r)=>{vdebug.skipped[r]=(vdebug.skipped[r]||0)+1;};
         // Voice backfill, two gaps: (1) no transcript yet -> transcribe;
         // (2) transcript already saved but AI reply never landed (earlier
         // backfill only ran inside the !transcript branch, so once the
@@ -410,8 +410,9 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           const msgs = c.messages || [];
           for (let i = 0; i < msgs.length; i++) { const m = msgs[i];
             if (!m.audioUrl || m.sender === 'bot' || m.sender === 'staff') continue;
+            vdebug.scanned++; vdebug.voiceFound++;
             const ts = Date.parse(m.timestamp || m.createdAt || '');
-            if (Number.isFinite(ts) && Date.now() - ts > 7 * 24 * 3600 * 1000) continue;
+            if (Number.isFinite(ts) && Date.now() - ts > 7 * 24 * 3600 * 1000) { skip('old_7d'); continue; }
             if (!m.transcript) {
               if (done >= 3) continue;
               const tr = await transcribeVoice(m.audioUrl); done++; vdebug.attempted++;
@@ -420,12 +421,37 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               else { m.transcriptError = String(tr?.error || 'transcribe_failed').slice(0, 400); vdebug.errors.push(m.transcriptError); changed = true; continue; }
             }
             const hasReplyAfter = msgs.slice(i + 1).some(x => x.sender === 'bot' || x.sender === 'staff');
-            const aiOff = c.humanTakeover || c.humanRequested || c.aiEnabled === false || c.customerBlocked;
-            if (m.transcript && !hasReplyAfter && !m.voiceAiReplied && !aiOff
-                && Number(m.voiceAiAttempts || 0) < 20 && replyDone < 1
+            const hasStaffAfter = msgs.slice(i + 1).some(x => x.sender === 'staff');
+            // Auto-handover (Prompt 103/104 rule): staff took over but sent
+            // nothing after this voice for >6 min -> chat returns to AI.
+            // This was the silent blocker: humanTakeover made aiOff true so
+            // attempted stayed 0, and appendChatExchange also drops bot
+            // replies under humanTakeover unless forceBotMessage is set.
+            const voiceAgeMs = Number.isFinite(ts) ? Date.now() - ts : 0;
+            const takeoverStale = (c.humanTakeover || c.humanRequested) && !hasStaffAfter && voiceAgeMs > 6 * 60 * 1000;
+            const aiOff = c.aiEnabled === false || c.customerBlocked || ((c.humanTakeover || c.humanRequested) && !takeoverStale);
+            // Attempt cap: legacy attempts were burned by silent failures
+            // with no timestamp; reset cap if last attempt is old/absent.
+            const lastAttemptMs = Date.parse(m.voiceAiLastAttemptAt || '');
+            if (Number(m.voiceAiAttempts || 0) >= 20 && (!Number.isFinite(lastAttemptMs) || Date.now() - lastAttemptMs > 30 * 60 * 1000)) m.voiceAiAttempts = 0;
+            const attemptThrottled = Number.isFinite(lastAttemptMs) && Date.now() - lastAttemptMs < 45000 && Number(m.voiceAiAttempts || 0) > 0;
+            if (!m.transcript) skip('no_transcript');
+            else if (hasReplyAfter) skip('has_reply_after');
+            else if (aiOff) skip(c.customerBlocked ? 'customer_blocked' : c.aiEnabled === false ? 'ai_disabled' : 'human_takeover_fresh');
+            else if (Number(m.voiceAiAttempts || 0) >= 20) skip('attempt_cap');
+            else if (attemptThrottled) skip('attempt_throttled');
+            else if (replyDone >= 1) skip('one_per_load');
+            if (m.transcript && !hasReplyAfter && !aiOff
+                && Number(m.voiceAiAttempts || 0) < 20 && !attemptThrottled && replyDone < 1
                 && typeof generateAiReply === 'function') {
+              // voiceAiReplied flag alone is NOT trusted: if no bot/staff
+              // reply exists after the voice in the store, the reply was
+              // erased/dropped, so backfill again (inbox duplicate-safe via
+              // hasReplyAfter; Messenger resend skipped if flag was set).
+              const flagOnlyResend = Boolean(m.voiceAiReplied);
+              if (takeoverStale) { c.humanTakeover = false; c.humanRequested = false; c.aiEnabled = true; vdebug.errors.push('takeover_expired_ai_resumed'); }
               replyDone++; vdebug.attempted++;
-              m.voiceAiAttempts = Number(m.voiceAiAttempts || 0) + 1; changed = true;
+              m.voiceAiAttempts = Number(m.voiceAiAttempts || 0) + 1; m.voiceAiLastAttemptAt = new Date().toISOString(); changed = true;
               // Persist transcript + attempt BEFORE generating, so the
               // respond handler appends its bot message on top of this state.
               await saveConversationsStore(env, targetEnv, store, fetchImpl); changed = false;
@@ -441,7 +467,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                   : "I'm sorry, I don't have confirmed information for this yet. Please connect with a human support agent — our team will assist you shortly.");
               if (replyText) {
                 vdebug.aiReplied++;
-                if ((c.channel === 'messenger' || c.messengerPsid) && c.messengerPsid) {
+                if (!flagOnlyResend && (c.channel === 'messenger' || c.messengerPsid) && c.messengerPsid) {
                   const sent = await sendMessengerText(env, kvPrefix, c.messengerPsid, replyText, fetchImpl);
                   if (!sent?.ok) vdebug.errors.push('messenger_send:' + String(sent?.error || 'failed').slice(0, 160));
                 }
@@ -454,12 +480,12 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                   const fIdx = fmsgs.findIndex(x => x.audioUrl && ((m.externalMessageId && x.externalMessageId === m.externalMessageId) || (m.id && x.id === m.id) || x.timestamp === m.timestamp));
                   const botAfter = fIdx >= 0 && fmsgs.slice(fIdx + 1).some(x => x.sender === 'bot' || x.sender === 'staff');
                   if (!botAfter) {
-                    await appendChatExchange(env, targetEnv, { conversationId: c.id, customerName: c.customerName || 'Messenger ক্রেতা', customerText: m.transcript, customerExternalMessageId: m.externalMessageId || undefined, botReplyText: replyText, sourceBot: 'xadik_ai', sourceBotLabel: 'XADIK AI', botName: 'XADIK AI', channel: c.channel || 'messenger', isTest: targetEnv === 'test' }, request, fetchImpl);
+                    await appendChatExchange(env, targetEnv, { conversationId: c.id, customerName: c.customerName || 'Messenger ক্রেতা', customerText: m.transcript, customerExternalMessageId: m.externalMessageId || undefined, botReplyText: replyText, sourceBot: 'xadik_ai', sourceBotLabel: 'XADIK AI', botName: 'XADIK AI', channel: c.channel || 'messenger', forceBotMessage: true, isTest: targetEnv === 'test' }, request, fetchImpl);
                     fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
                     fc = (fresh.items || []).find(x => x.id === c.id);
                   }
                   const fm = fc && (fc.messages || []).find(x => x.audioUrl && ((m.externalMessageId && x.externalMessageId === m.externalMessageId) || (m.id && x.id === m.id) || x.timestamp === m.timestamp));
-                  if (fm) { fm.voiceAiReplied = true; if (!fm.transcript) { fm.transcript = m.transcript; fm.text = '[ভয়েস বার্তা]\n' + m.transcript; } await saveConversationsStore(env, targetEnv, fresh, fetchImpl); }
+                  if (fc && takeoverStale) { fc.humanTakeover = false; fc.humanRequested = false; fc.aiEnabled = true; } if (fm) { fm.voiceAiReplied = true; fm.voiceAiRepliedAt = new Date().toISOString(); if (!fm.transcript) { fm.transcript = m.transcript; fm.text = '[ভয়েস বার্তা]\n' + m.transcript; } await saveConversationsStore(env, targetEnv, fresh, fetchImpl); }
                 } catch (e) { vdebug.errors.push('mark_replied:' + String(e?.message || e).slice(0, 160)); }
               }
               break outer; // one reply per load; next load handles any other
