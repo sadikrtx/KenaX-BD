@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v7-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v8-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -161,13 +161,60 @@ async function fetchMessengerProfile(cfg, psid, fetchImpl) {
   } catch { return null; }
 }
 
+// Comment-card stats (Prompt 108 data contract): post photo + like/comment/
+// share totals and this comment's like/reply counts. Absent Graph fields stay
+// absent (frontend hides them) — never invent a 0. A real Graph 0 is kept.
+function numOrUndef(v) { const n = Number(v); return Number.isFinite(n) ? n : undefined; }
+function postStats(post) {
+  if (!post || typeof post !== 'object') return {};
+  const o = {};
+  if (post.full_picture) o.postImageUrl = String(post.full_picture);
+  const likes = numOrUndef(post.reactions?.summary?.total_count); if (likes !== undefined) o.postLikeCount = likes;
+  const comments = numOrUndef(post.comments?.summary?.total_count); if (comments !== undefined) o.postCommentCount = comments;
+  const shares = numOrUndef(post.shares?.count); if (shares !== undefined) o.postShareCount = shares;
+  return o;
+}
+function commentStats(c) {
+  if (!c || typeof c !== 'object') return {};
+  const o = {};
+  const likes = numOrUndef(c.like_count); if (likes !== undefined) o.commentLikeCount = likes;
+  const replies = numOrUndef(c.comment_count); if (replies !== undefined) o.commentReplyCount = replies;
+  if (c.permalink_url) o.commentUrl = String(c.permalink_url);
+  return o;
+}
+// Apply stats to a conversation; returns true only when a value actually
+// changed, so poll refresh does not save (or touch seen/unread) needlessly.
+function applyCommentStats(conv, post, c) {
+  let changed = false;
+  for (const [k, v] of Object.entries({ ...postStats(post), ...commentStats(c) })) {
+    if (conv[k] !== v) { conv[k] = v; changed = true; }
+  }
+  if (changed) conv.countsUpdatedAt = new Date().toISOString();
+  return changed;
+}
+
 async function fetchPostContext(cfg, postId, fetchImpl) {
   if (!postId) return {};
+  // Stats fields first; if Graph rejects any of them for this post/token,
+  // fall back to the basic fields so postMessage/postUrl never regress.
+  for (const fields of ['message,permalink_url,full_picture,reactions.summary(true),comments.summary(true),shares', 'message,permalink_url']) {
+    try {
+      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(postId)}?fields=${fields}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data) continue;
+      return { postMessage: String(data.message || '').slice(0, 300), postUrl: String(data.permalink_url || ''), ...postStats(data) };
+    } catch {}
+  }
+  return {};
+}
+
+async function fetchCommentStats(cfg, commentId, fetchImpl) {
+  if (!commentId) return {};
   try {
-    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(postId)}?fields=message,permalink_url`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+    const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(commentId)}?fields=like_count,comment_count,permalink_url`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
     const data = await resp.json().catch(() => null);
     if (!resp.ok || !data) return {};
-    return { postMessage: String(data.message || '').slice(0, 300), postUrl: String(data.permalink_url || '') };
+    return commentStats(data);
   } catch { return {}; }
 }
 
@@ -200,16 +247,20 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
   // instead of silently returning posts with no comments.
   const postMap = new Map(); const commentMap = new Map();
   for (const pid of ['me', ...pageIds(cfg)]) {
-    try {
-      const { r, d, error } = await graphGet(`/${encodeURIComponent(pid)}/posts?fields=id,message,permalink_url,created_time&limit=5`);
-      const list = r.ok && Array.isArray(d?.data) ? d.data : [];
-      debug.attempts.push({ pid, posts: list.length, error });
-      for (const post of list) if (post.id && !postMap.has(String(post.id))) postMap.set(String(post.id), post);
-    } catch (e) { debug.attempts.push({ pid, posts: 0, error: String(e?.message || e).slice(0, 160) }); }
+    let list = []; let error = '';
+    for (const fields of ['id,message,permalink_url,created_time,full_picture,reactions.summary(true),comments.summary(true),shares', 'id,message,permalink_url,created_time']) {
+      try {
+        const got = await graphGet(`/${encodeURIComponent(pid)}/posts?fields=${fields}&limit=5`);
+        error = got.error;
+        if (got.r.ok && Array.isArray(got.d?.data)) { list = got.d.data; break; }
+      } catch (e) { error = String(e?.message || e).slice(0, 160); }
+    }
+    debug.attempts.push({ pid, posts: list.length, error });
+    for (const post of list) if (post.id && !postMap.has(String(post.id))) postMap.set(String(post.id), post);
   }
   for (const post of postMap.values()) {
     let got = null;
-    for (const fields of ['id,message,from,created_time,attachment', 'id,message,from,created_time']) {
+    for (const fields of ['id,message,from,created_time,attachment,like_count,comment_count,permalink_url', 'id,message,from,created_time,attachment', 'id,message,from,created_time']) {
       try {
         const { r, d, error } = await graphGet(`/${encodeURIComponent(post.id)}/comments?fields=${fields}&limit=20&order=reverse_chronological`);
         if (r.ok && Array.isArray(d?.data)) { got = d.data; break; }
@@ -337,6 +388,21 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     debug.retryError = String(e?.message || e).slice(0, 220);
     debug.error = debug.error || ('reply-retry: ' + debug.retryError);
   }
+  // Refresh like/reply/post counts on already-ingested comment cards.
+  // Counts only: seen/unread, ordering timestamps and messages untouched,
+  // so a count change never re-raises the unread badge (Prompt 107/108).
+  debug.countsRefreshed = 0;
+  try {
+    const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+    let dirty = false;
+    for (const { post, c } of candidates.slice(0, 20)) {
+      const suffix = String(c.id || '').split('_').pop();
+      const conv = store.items.find(x => x.id === `comment-${String(c.id || '')}` || (suffix && String(x.commentId || '').split('_').pop() === suffix));
+      if (!conv) continue;
+      if (applyCommentStats(conv, post, c)) { dirty = true; debug.countsRefreshed++; }
+    }
+    if (dirty) await saveConversationsStore(env, targetEnv, store, fetchImpl);
+  } catch (e) { debug.countsError = String(e?.message || e).slice(0, 200); }
   for (const { post, c } of candidates.slice(0, 20)) {
     if (debug.ingested >= 5) break;
     const commentId = String(c.id || ''); const fromId = String(c.from?.id || '');
@@ -362,6 +428,7 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const conv = store.items.find(x => x.id === convId);
       if (conv) { conv.channel = 'comment'; conv.channelLabel = 'কমেন্ট'; conv.commentId = commentId; conv.postId = String(post.id || ''); conv.pageId = cfg.pageId; conv.customerName = customerName;
         if (post.message) conv.postMessage = String(post.message).slice(0, 300); if (post.permalink_url) conv.postUrl = String(post.permalink_url);
+        applyCommentStats(conv, post, c);
         for (const m of conv.messages || []) if (m.externalMessageId === commentId) { m.channel = 'comment'; if (photo) { m.imageUrl = photo; m.attachments = [{ type: 'image', url: photo }]; } }
         if (replyText) { const b = [...(conv.messages || [])].reverse().find(x => x.sender === 'bot' && x.text === replyText.normalize('NFC')) || [...(conv.messages || [])].reverse().find(x => x.sender === 'bot');
           if (b) { b.channel = 'comment'; b.commentDelivered = Boolean(sendResult?.ok); if (sendResult?.messageId) b.commentReplyId = sendResult.messageId; if (sendResult && !sendResult.ok) b.commentError = String(sendResult.error || '').slice(0, 300); } }
@@ -662,6 +729,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const convId = `comment-${commentId}`;
         const tsIso = v.created_time ? new Date(Number(v.created_time) * 1000).toISOString() : undefined;
         const postCtx = await fetchPostContext(cfg, postId, fetchImpl);
+        const cStats = await fetchCommentStats(cfg, commentId, fetchImpl);
         let aiAllowed = typeof generateAiReply === 'function';
         if (aiAllowed) {
           try {
@@ -700,6 +768,9 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             c.postId = postId; c.pageId = cfg.pageId; c.customerName = customerName;
             if (postCtx.postMessage) c.postMessage = postCtx.postMessage;
             if (postCtx.postUrl) c.postUrl = postCtx.postUrl;
+            for (const k of ['postImageUrl','postLikeCount','postCommentCount','postShareCount']) if (postCtx[k] !== undefined) c[k] = postCtx[k];
+            for (const k of ['commentLikeCount','commentReplyCount','commentUrl']) if (cStats[k] !== undefined) c[k] = cStats[k];
+            c.countsUpdatedAt = new Date().toISOString();
             for (const m of c.messages || []) if (m.externalMessageId === commentId) { m.channel = 'comment'; if (commentPhoto) { m.imageUrl = commentPhoto; m.attachments=[{type:'image',url:commentPhoto}]; } }
             if (replyText) {
               const botMsg = [...(c.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === replyText.normalize('NFC')) || [...(c.messages || [])].reverse().find((x) => x.sender === 'bot');
