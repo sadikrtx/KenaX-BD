@@ -46,7 +46,6 @@ import {
 import {
   AI_ENGINE_LIST,
   DEFAULT_ENGINE_TEMPLATE_TABS,
-  countReadyEngines,
   getEngineMeta,
 } from '../../lib/aiEngineRegistry';
 import {
@@ -61,7 +60,6 @@ import {
   saveChatBotRuntimeSnapshot,
 } from '../../lib/chatBotUnifiedSync';
 import { fetchIntegrationsSummary } from '../../lib/integrationsApiClient';
-import { ChatBotHeaderCard } from './chatbot/ChatBotHeaderCard';
 import { ChatBotSettingsPanel } from './chatbot/ChatBotSettingsPanel';
 import { ChatBotRuleMatrixPanel } from './chatbot/ChatBotRuleMatrixPanel';
 import { ChatBotConversationsPanel } from './chatbot/ChatBotConversationsPanel';
@@ -698,13 +696,14 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   };
 
   // §4 Save Rules immediately to Firestore + Worker (+ XADIK sync when active)
-  const handleUpdateRules = async (nextRules: ChatBotRule[]) => {
+  const handleUpdateRules = async (nextRules: ChatBotRule[]): Promise<boolean> => {
     setRules(nextRules);
     try {
       const nowIso = new Date().toISOString();
       await onUpdateSettings({
         ...siteSettings,
         chatBotRules: nextRules,
+        aiBotOrderFlow: orderFlow,
       });
       await saveChatBotRulesApi({
         rules: nextRules,
@@ -713,8 +712,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         updatedAt: nowIso,
       }).catch(() => {});
       flashBanner('ok', 'রুল তালিকা সংরক্ষিত হয়েছে');
+      return true;
     } catch {
       flashBanner('err', 'রুল সংরক্ষণ ব্যর্থ হয়েছে');
+      return false;
     }
   };
 
@@ -730,6 +731,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         Promise.resolve(
           onUpdateSettings({
             ...siteSettings,
+            chatBotRules: rules,
             aiBotOrderFlow: nextFlow,
           })
         ),
@@ -743,8 +745,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     }, 600);
   };
 
-  const handleSaveOrderFlow = async (flowToSave?: ChatBotOrderFlowConfig) => {
+  const handleSaveOrderFlow = async (flowToSave?: ChatBotOrderFlowConfig): Promise<boolean> => {
     const nextFlow = flowToSave || orderFlow;
+    setOrderFlow(nextFlow);
     setSavingOrderFlow(true);
     if (orderFlowSaveTimer.current) {
       window.clearTimeout(orderFlowSaveTimer.current);
@@ -754,6 +757,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       const nowIso = new Date().toISOString();
       await onUpdateSettings({
         ...siteSettings,
+        chatBotRules: rules,
         aiBotOrderFlow: nextFlow,
       });
       await saveChatBotRulesApi({
@@ -763,8 +767,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         updatedAt: nowIso,
       }).catch(() => {});
       flashBanner('ok', 'অর্ডার ফ্লো টেমপ্লেট সংরক্ষিত হয়েছে');
+      return true;
     } catch {
       flashBanner('err', 'অর্ডার ফ্লো সংরক্ষণ ব্যর্থ হয়েছে');
+      return false;
     } finally {
       setSavingOrderFlow(false);
     }
@@ -910,24 +916,6 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           className="lg:hidden pointer-events-none absolute top-1 bottom-1 right-0 w-7 bg-gradient-to-l from-[#FFF9EC] dark:from-[#0B1120] to-transparent"
         />
       </nav>
-
-      {/* Show diagnostic header card only on secondary sub-tabs (hidden on Inbox, Settings, Memory, Knowledge, Unanswered, and Bot Orders) */}
-      {activeSubTab !== 'conversations' &&
-        activeSubTab !== 'settings' &&
-        activeSubTab !== 'memory' &&
-        activeSubTab !== 'knowledge' &&
-        activeSubTab !== 'unanswered' &&
-        activeSubTab !== 'orders' && (
-        <ChatBotHeaderCard
-          activeBrain={activeBrain}
-          connectedCount={countReadyEngines(brains, aiKeyStatuses)}
-          liveProductsCount={liveProductsCount}
-          testingConnection={testingConnection}
-          onRunConnectionTest={handleRunConnectionTest}
-          refreshingOverview={loadingOverview}
-          onNavigateToIntegration={onNavigateToIntegration}
-        />
-      )}
 
       {/* Main Content */}
       <>
