@@ -1284,7 +1284,7 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
     if (!mime.startsWith('audio/')) mime = 'audio/mp4';
     // Configured model may be a future/renamed id Gemini rejects (404) or
     // quota-limited (429): try it first, then known audio-capable fallbacks.
-    const models = [...new Set([cfg.model, AI_PROVIDER_DEFAULTS.kenax, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+    const models = [...new Set([cfg.model, AI_PROVIDER_DEFAULTS.kenax, 'gemini-3.5-flash', 'gemini-3-flash', 'gemini-4-helium', 'gemini-2.5-flash'].filter(Boolean))];
     const errors = [];
     for (const model of models) {
       const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
