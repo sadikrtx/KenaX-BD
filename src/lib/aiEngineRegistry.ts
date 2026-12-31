@@ -17,6 +17,17 @@ export interface AiEngineRegistryItem {
   keyHint?: string;
 }
 
+export const DEFAULT_GEMINI_MODEL_ID = 'gemini-helium';
+
+export const LATEST_FREE_GEMINI_MODELS: string[] = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3-flash-preview',
+];
+
 export const DEFAULT_ENGINE_TEMPLATE_TABS: Required<ChatBotProfileTemplateTabs> = {
   greeting:
     'আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।',
@@ -37,8 +48,8 @@ export const AI_ENGINE_LIST: AiEngineRegistryItem[] = [
     labelBn: 'KenaX Built-in AI',
     shortLabel: 'KenaX Built-in',
     logoId: 'kenax_ai',
-    models: ['gemini-4-hydrogen', 'gemini-4-helium'],
-    defaultModel: 'gemini-4-hydrogen',
+    models: [...LATEST_FREE_GEMINI_MODELS],
+    defaultModel: DEFAULT_GEMINI_MODEL_ID,
     requiresKey: false,
     isBuiltIn: true,
     isWidget: false,
@@ -53,8 +64,8 @@ export const AI_ENGINE_LIST: AiEngineRegistryItem[] = [
     labelBn: 'Google Gemini',
     shortLabel: 'Gemini',
     logoId: 'gemini_ai',
-    models: ['gemini-4-hydrogen', 'gemini-4-helium'],
-    defaultModel: 'gemini-4-hydrogen',
+    models: [...LATEST_FREE_GEMINI_MODELS],
+    defaultModel: DEFAULT_GEMINI_MODEL_ID,
     requiresKey: true,
     isBuiltIn: false,
     isWidget: false,

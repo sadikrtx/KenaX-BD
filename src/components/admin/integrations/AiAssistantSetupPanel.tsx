@@ -51,7 +51,11 @@ import {
 } from '../../../lib/integrationsApiClient.ts';
 import { runClientIntegrationTest } from '../../../lib/integrationHealthTester.ts';
 import { IntegrationLogo } from './IntegrationLogo.tsx';
-import { getEngineMeta } from '../../../lib/aiEngineRegistry.ts';
+import {
+  DEFAULT_GEMINI_MODEL_ID,
+  LATEST_FREE_GEMINI_MODELS,
+  getEngineMeta,
+} from '../../../lib/aiEngineRegistry.ts';
 
 type AiProviderKey = AiAssistantProviderKey;
 type BubbleIconKey = ChatWidgetAppearanceConfig['bubbleIcon'];
@@ -85,16 +89,16 @@ export const AI_PROVIDER_OPTIONS: ProviderOptionMeta[] = [
     key: 'kenax_default',
     label: 'KenaX Built-in AI (Default - Existing Engine)',
     shortLabel: 'KenaX Built-in AI',
-    defaultModel: 'gemini-4-hydrogen',
-    chips: ['gemini-4-hydrogen', 'gemini-4-helium'],
+    defaultModel: DEFAULT_GEMINI_MODEL_ID,
+    chips: [...LATEST_FREE_GEMINI_MODELS],
     keyHelper: 'Uses KenaX BD existing AI & rule/catalog engine. Optional key overrides the built-in server key.',
   },
   {
     key: 'gemini',
     label: 'Google Gemini (Recommended - Free Tier Available)',
     shortLabel: 'Google Gemini',
-    defaultModel: 'gemini-4-hydrogen',
-    chips: ['gemini-4-hydrogen', 'gemini-4-helium'],
+    defaultModel: DEFAULT_GEMINI_MODEL_ID,
+    chips: [...LATEST_FREE_GEMINI_MODELS],
     keyHelper: 'Get a free API key from Google AI Studio (aistudio.google.com/apikey).',
     keyUrl: 'https://aistudio.google.com/apikey',
   },
@@ -1032,6 +1036,25 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
           </div>
         )}
 
+        {/* Compact Auto-Shift Order Info (once) */}
+        <div
+          data-testid="ai-autoshift-order-card"
+          className="rounded-xl bg-white dark:bg-[#111827] border border-[#E7E0D0] dark:border-slate-800 px-4 py-3 flex items-start gap-2.5"
+        >
+          <span
+            aria-hidden="true"
+            className="w-2 h-2 rounded-full bg-[#0F766E] mt-[7px] shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="text-[13.5px] font-semibold text-[#0F172A] dark:text-white leading-[1.45] break-words">
+              অটো-শিফট: XADIK AI → Gemini (latest models) → KenaX Built-in
+            </div>
+            <div className="text-[12px] text-[#475569] dark:text-slate-400 leading-[1.45] mt-0.5 break-words">
+              কোটা শেষ হলে পরেরটায় যাবে, reset হলে আগেরটায় ফিরবে
+            </div>
+          </div>
+        </div>
+
         {/* 1. ইঞ্জিন (Engine) */}
         <AccordionCard
           id="engine"
@@ -1167,7 +1190,7 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
                       className={`${inputCls} font-mono`}
                     />
                     {currentProviderMeta.chips.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-2 mt-2.5" data-testid="ai-model-chips">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2.5" data-testid="ai-model-chips">
                         {currentProviderMeta.chips.map((chip) => {
                           const selected = assistant.model === chip;
                           return (
@@ -1176,7 +1199,7 @@ export const AiAssistantSetupPanel: React.FC<AiAssistantSetupPanelProps> = ({
                               type="button"
                               data-testid={`ai-model-chip-${chip}`}
                               onClick={() => setAssistant((p) => ({ ...p, model: chip }))}
-                              className={`h-8 px-3 rounded-lg text-[12px] font-mono border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                              className={`min-h-[32px] px-3 py-1 rounded-lg text-[12px] font-mono border transition-colors cursor-pointer max-w-full break-all sm:whitespace-nowrap shrink-0 ${
                                 selected
                                   ? 'bg-[#0F766E] border-[#0F766E] text-white'
                                   : 'bg-[#FAF6ED] dark:bg-slate-800 border-[#E2D9C7] dark:border-slate-700 text-[#1E293B] dark:text-slate-200 hover:border-[#0F766E]/50'

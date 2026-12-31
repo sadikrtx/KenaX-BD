@@ -990,6 +990,43 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                             }}
                             className={`${inputCls} font-mono`}
                           />
+                          {(selectedSpec.key === 'kenax' || selectedSpec.key === 'gemini') &&
+                            selectedSpec.models.length > 0 && (
+                              <div
+                                className="flex flex-wrap items-center gap-1.5 mt-2"
+                                data-testid="chatbot-engine-model-chips"
+                              >
+                                {selectedSpec.models.map((chip) => {
+                                  const activeModel =
+                                    modelDrafts[selectedEngine.id] ??
+                                    selectedProfile.model ??
+                                    selectedEngine.model ??
+                                    selectedSpec.defaultModel;
+                                  const isSelected = activeModel === chip;
+                                  return (
+                                    <button
+                                      key={chip}
+                                      type="button"
+                                      data-testid={`chatbot-model-chip-${chip}`}
+                                      onClick={() => {
+                                        setModelDrafts((prev) => ({
+                                          ...prev,
+                                          [selectedEngine.id]: chip,
+                                        }));
+                                        updateSelectedProfile({ model: chip });
+                                      }}
+                                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[12px] font-mono border transition-colors cursor-pointer max-w-full break-all sm:whitespace-nowrap shrink-0 ${
+                                        isSelected
+                                          ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                                          : 'bg-[#FAF6ED] dark:bg-slate-800 border-[#DDD6C9] dark:border-slate-700 text-[#1F2937] dark:text-slate-200 hover:border-[#0F766E]/50'
+                                      }`}
+                                    >
+                                      {chip}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                         </div>
 
                         {/* b. API Key — ONLY for engines that use a key (ABSENT for XADIK & OFF) */}

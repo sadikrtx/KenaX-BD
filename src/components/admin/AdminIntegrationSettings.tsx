@@ -837,7 +837,7 @@ export const AdminIntegrationSettings: React.FC<AdminIntegrationSettingsProps> =
 
     // Reconcile AI Assistant saved provider keys (Gemini, OpenAI, Muse/Custom) in BOTH directions
     const aiHubMap: Array<{ key: string; hubId: string; defaultModel: string }> = [
-      { key: 'gemini', hubId: 'gemini', defaultModel: 'gemini-4-hydrogen' },
+      { key: 'gemini', hubId: 'gemini', defaultModel: 'gemini-helium' },
       { key: 'openai', hubId: 'openai', defaultModel: 'gpt-5-mini' },
       { key: 'muse_custom', hubId: 'muse', defaultModel: 'muse-pro' },
     ];
