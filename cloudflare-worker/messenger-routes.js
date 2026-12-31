@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v3-20261231';
+const COMMENT_RETRY_VERSION = 'comment-retry-v4-20261231';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -128,23 +128,27 @@ export async function sendCommentReply(env, kvPrefix, commentId, text, fetchImpl
 // was lost, or staff already replied), mark delivered instead of posting
 // a duplicate. One conversation = one comment = one Page reply, so ANY
 // own reply under it counts, exact text preferred. Both id forms checked.
-async function findExistingCommentReply(cfg, commentId, text, fetchImpl, customerName = '') {
+async function checkExistingCommentReply(cfg, commentId, text, fetchImpl, customerName = '') {
   const ids = [String(commentId), altCommentId(cfg, commentId)].filter((v, i, a) => v && a.indexOf(v) === i);
   const want = String(text || '').trim().normalize('NFC');
-  let anyOwn = '';
+  let anyOwn = ''; let checked = false;
   for (const id of ids) {
     try {
       const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(id)}/comments?fields=id,message,from&limit=25`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !Array.isArray(data?.data)) continue;
+      checked = true;
       const cust = String(customerName || '').trim().toLowerCase();
       const own = data.data.filter(x => isOwnComment(cfg, x.from?.id, x.from?.name) || (pageIds(cfg).includes(String(x.from?.id || '')) && String(x.from?.name || '').trim().toLowerCase() !== cust));
       const hit = data.data.find(x => String(x.message || '').trim().normalize('NFC') === want) || own.find(x => String(x.message || '').trim().normalize('NFC') === want);
-      if (hit) return String(hit.id || '');
+      if (hit) return { id: String(hit.id || ''), checked: true };
       if (!anyOwn && own.length) anyOwn = String(own[0].id || '');
     } catch {}
   }
-  return anyOwn;
+  return { id: anyOwn, checked };
+}
+async function findExistingCommentReply(cfg, commentId, text, fetchImpl, customerName = '') {
+  return (await checkExistingCommentReply(cfg, commentId, text, fetchImpl, customerName)).id;
 }
 
 async function fetchMessengerProfile(cfg, psid, fetchImpl) {
@@ -301,6 +305,32 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
       }
     }
     if (dirty) await saveConversationsStore(env, targetEnv, store, fetchImpl);
+    // 3) Delivered flag can lie: 23:39 poll found undelivered=0 yet the
+    // 22:31/23:07 replies are not on Facebook. Verify flagged replies
+    // against Graph; resend only when Graph read succeeded and no own
+    // reply exists (checked), so a permission/read failure never duplicates.
+    const vstore = await loadConversationsStore(env, targetEnv, fetchImpl);
+    let vdirty = false;
+    for (const conv of vstore.items) {
+      if (replyActions >= 5) break;
+      if (conv.channel !== 'comment' && !String(conv.id || '').startsWith('comment-')) continue;
+      if (!conv.commentId) conv.commentId = String(conv.id).slice('comment-'.length);
+      if (!conv.commentId) continue;
+      if (debug.retryResults.some(r => r.commentId === conv.commentId)) continue;
+      const m = [...(conv.messages || [])].reverse().find(x => ['bot','ai','assistant'].includes(x.sender) && x.text && (x.commentDelivered === true || x.commentReplyId));
+      if (!m) continue;
+      const chk = await checkExistingCommentReply(cfg, conv.commentId, m.text, fetchImpl, conv.customerName);
+      if (chk.id) { if (m.commentReplyId !== chk.id) { m.commentReplyId = chk.id; vdirty = true; } continue; }
+      if (!chk.checked) { debug.retryResults.push({ commentId: conv.commentId, ok: false, stage: 'verify', error: 'graph_read_failed_not_resent' }); continue; }
+      replyActions++; debug.undelivered++;
+      const r = await sendCommentReply(env, kvPrefix, conv.commentId, m.text, fetchImpl);
+      debug.retried++;
+      if (r.ok) { m.commentDelivered = true; if (r.messageId) m.commentReplyId = r.messageId; delete m.commentError; debug.aiReplied++; if (r.usedCommentId) conv.commentId = r.usedCommentId; }
+      else { m.commentDelivered = false; delete m.commentReplyId; m.commentError = String(r.error || '').slice(0, 300); debug.error = debug.error || ('verify-resend: ' + String(r.error || '').slice(0, 180)); }
+      debug.retryResults.push({ commentId: conv.commentId, ok: Boolean(r.ok), stage: 'verify-resend', error: r.ok ? '' : String(r.error || '').slice(0, 220) });
+      vdirty = true;
+    }
+    if (vdirty) await saveConversationsStore(env, targetEnv, vstore, fetchImpl);
   } catch (e) {
     // Never swallow: a store/Graph exception here was indistinguishable
     // from "nothing to retry". Surface it in summary lastCommentPoll.
