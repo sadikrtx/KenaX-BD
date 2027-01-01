@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v20-commentpic-skipdebug-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v21-commentpic-picmap-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -969,6 +969,27 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
 
   if (pathname === '/api/messenger/webhook' && request.method === 'GET') {
     const cfg = await loadMessengerConfig(env, kvPrefix);
+    if (url.searchParams.get('profile_pics') === '1' && targetEnv !== 'production') {
+      // v21: admin session may be staff-session-only (missing_bearer), so the
+      // auth-gated conversations API 401s and the frontend falls back to its
+      // cached inbox snapshot -- which predates comment-pic backfill, so
+      // comment rows kept the S initial even though pic data is in the store
+      // (v20 diagnostics picFresh:4). TEST-only pic map (conversation id /
+      // comment id / commenter id / PSID -> public CDN picture URL only, no
+      // names/messages) lets the frontend merge fresh pics into that fallback.
+      try { await runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'profile_pics', auth: { ok: false, reason: 'profile_pics_trigger' }, source: 'diagnostics' }); } catch {}
+      const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+      const pics = {};
+      for (const conv of store.items || []) {
+        const pic = String(conv.customerProfilePic || conv.profilePictureUrl || conv.customerAvatarUrl || conv.avatarUrl || '').trim();
+        if (!pic) continue;
+        for (const key of [conv.id, conv.commentId, conv.commenterId, conv.messengerPsid]) {
+          const k = String(key || '').trim();
+          if (k) pics[k] = pic;
+        }
+      }
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics }, 200, request);
+    }
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       // v18 decoupled trigger (see runInlinePicBackfill): run pic stages
       // inline first so this response itself shows attempted/updated/errors.

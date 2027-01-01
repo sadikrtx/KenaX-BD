@@ -29,7 +29,7 @@ import {
   type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
 import { applyPersistentReadState } from './chatReadState';
-import { normalizeConversationProfilePicture } from './chatProfilePicture.ts';
+import { normalizeConversationProfilePicture, resolveConversationProfilePicture } from './chatProfilePicture.ts';
 import {
   maxIsoTimestamp,
   persistMaxLastConfirmedAt,
@@ -463,6 +463,71 @@ export async function recordBotOrderLink(payload: {
   }).catch(() => {});
 }
 
+
+// v21 comment-pic: when the staff session has no bearer token the admin
+// conversations API 401s (missing_bearer) and fetchChatBotConversations
+// falls back to the cached inbox snapshot, which predates comment-pic
+// backfill -- comment rows kept the S initial although the Worker store
+// has fresh pics (diagnostics picFresh). Merge the TEST-only Worker
+// pic map (id/commentId/commenterId/PSID -> CDN URL) into any item that
+// has no picture yet. Throttled + localStorage-cached; never overwrites
+// an existing picture, never touches unread/timestamps.
+const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v1';
+let profilePicMapCache: { at: number; pics: Record<string, string> } | null = null;
+async function fetchProfilePicMap(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (profilePicMapCache && now - profilePicMapCache.at < 60_000) return profilePicMapCache.pics;
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage.getItem(PROFILE_PIC_MAP_CACHE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.at === 'number' && parsed.pics && now - parsed.at < 60_000) {
+        profilePicMapCache = parsed;
+        return parsed.pics;
+      }
+    }
+  } catch {}
+  try {
+    const res = await backendFetch('/api/messenger/webhook?profile_pics=1', {
+      headers: { Accept: 'application/json', ...getEnvApiHeaders() },
+    });
+    if (res.ok && isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => null);
+      const pics = data?.pics && typeof data.pics === 'object' ? data.pics : {};
+      profilePicMapCache = { at: now, pics };
+      try { window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache)); } catch {}
+      return pics;
+    }
+  } catch {}
+  return profilePicMapCache?.pics || {};
+}
+async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(merged: T): Promise<T> {
+  const missing = (merged.items || []).some((c) => !resolveConversationProfilePicture(c));
+  if (!missing) return merged;
+  const pics = await fetchProfilePicMap();
+  if (!Object.keys(pics).length) return merged;
+  const items = merged.items.map((c) => {
+    if (resolveConversationProfilePicture(c)) return c;
+    const anyC = c as ChatBotConversation & Record<string, unknown>;
+    const keys = [c.id, anyC.commentId, anyC.commenterId, anyC.messengerPsid,
+      ...(Array.isArray(c.mergedIds) ? c.mergedIds : [])];
+    for (const k of keys) {
+      const pic = pics[String(k || '').trim()];
+      if (pic) return { ...c, profilePictureUrl: pic };
+    }
+    // Cached comment id may carry the other Page-id prefix form.
+    const cid = String(anyC.commentId || String(c.id || '').replace(/^comment-/, '') || '');
+    const suffix = cid.includes('_') ? cid.slice(cid.indexOf('_') + 1) : '';
+    if (suffix) {
+      for (const [k, pic] of Object.entries(pics)) {
+        if (k.endsWith(`_${suffix}`) || k === `comment-${suffix}`) return { ...c, profilePictureUrl: pic };
+      }
+    }
+    return c;
+  });
+  return { ...merged, items };
+}
+
 export async function fetchChatBotConversations(params: {
   page?: number;
   limit?: number;
@@ -512,12 +577,12 @@ export async function fetchChatBotConversations(params: {
       if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
         cacheInboxSnapshot(merged.items);
       }
-      return merged;
+      return applyProfilePicMap(merged);
     }
   } catch {
     // Fall back to unified storefront conversations
   }
-  return mergeConversationsWithUnified(null, params);
+  return applyProfilePicMap(mergeConversationsWithUnified(null, params));
 }
 
 export async function fetchSingleChatBotConversation(
