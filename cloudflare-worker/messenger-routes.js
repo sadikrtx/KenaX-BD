@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v17-commentpic-auththrottle-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v18-commentpic-decoupled-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -615,8 +615,17 @@ let lastAuthFailWriteAt = 0;
 // already stamped lastInlinePicAt on the failed attempt, so the
 // authenticated retry was throttled and the pic stages never ran inline
 // (background fallback does not land). Only an auth-ok run stamps it.
-async function runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname, auth }) {
-  if (!auth?.ok) {
+async function runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname, auth, source = 'admin' }) {
+  // v18: Sadik's admin session is staff-session-only (no Firebase user, no
+  // server staff token), so EVERY admin load arrives missing_bearer and the
+  // auth-gated inline stages never ran (diagnostics v17: only
+  // missing_bearer, lastCommentPicBackfill null). Pic backfill is
+  // idempotent + attempt-throttled, so TEST-only non-admin triggers
+  // (diagnostics GET, Meta webhook POST) may run the same stages inline;
+  // background waitUntil alone never landed a record. Production excluded
+  // by every caller.
+  const decoupled = source !== 'admin';
+  if (!auth?.ok && !decoupled) {
     if (Date.now() - lastAuthFailWriteAt < 60000) return null;
     lastAuthFailWriteAt = Date.now();
     const failDebug = { at: new Date().toISOString(), pathname, inline: true, authOk: false, authReason: String(auth?.reason || 'unauthorized'), stages: {} };
@@ -627,14 +636,18 @@ async function runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathn
   }
   if (Date.now() - lastInlinePicAt < 45000) return null;
   lastInlinePicAt = Date.now();
-  const triggerDebug = { at: new Date().toISOString(), pathname, inline: true, authOk: true, authReason: '', stages: {} };
-  if (auth?.ok) {
-    try { triggerDebug.stages.profilePic = await withTimeout(backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), 3000, 'profile_pic'); }
-    catch (e) { triggerDebug.stages.profilePicError = String(e?.message || e).slice(0, 220); }
-    try { triggerDebug.stages.commentPic = await withTimeout(backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), 5000, 'comment_pic'); }
-    catch (e) { triggerDebug.stages.commentPicError = String(e?.message || e).slice(0, 220); }
+  const triggerDebug = { at: new Date().toISOString(), pathname, inline: true, source, authOk: Boolean(auth?.ok), authReason: auth?.ok ? '' : String(auth?.reason || ''), stages: {} };
+  {
+    const [profilePic, commentPic] = await Promise.allSettled([
+      withTimeout(backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), 3000, 'profile_pic'),
+      withTimeout(backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), 5000, 'comment_pic'),
+    ]);
+    if (profilePic.status === 'fulfilled') triggerDebug.stages.profilePic = profilePic.value;
+    else triggerDebug.stages.profilePicError = String(profilePic.reason?.message || profilePic.reason).slice(0, 220);
+    if (commentPic.status === 'fulfilled') triggerDebug.stages.commentPic = commentPic.value;
+    else triggerDebug.stages.commentPicError = String(commentPic.reason?.message || commentPic.reason).slice(0, 220);
   }
-  triggerDebug.debugWriteError = await saveMessengerMetaDebug(env, kvPrefix, { lastInboxTrigger: triggerDebug, ...(auth?.ok ? {} : { lastAdminAuthFailure: { at: triggerDebug.at, path: pathname, reason: triggerDebug.authReason } }) });
+  triggerDebug.debugWriteError = await saveMessengerMetaDebug(env, kvPrefix, { lastInboxTrigger: triggerDebug, ...(auth?.ok || decoupled ? {} : { lastAdminAuthFailure: { at: triggerDebug.at, path: pathname, reason: triggerDebug.authReason } }) });
   return triggerDebug;
 }
 
@@ -944,6 +957,9 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
   if (pathname === '/api/messenger/webhook' && request.method === 'GET') {
     const cfg = await loadMessengerConfig(env, kvPrefix);
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
+      // v18 decoupled trigger (see runInlinePicBackfill): run pic stages
+      // inline first so this response itself shows attempted/updated/errors.
+      try { await runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'diagnostics', auth: { ok: false, reason: 'diagnostics_trigger' }, source: 'diagnostics' }); } catch {}
       const dbgMeta = await loadMessengerDebug(env, kvPrefix, cfg);
       const poll = dbgMeta.lastCommentPoll || null;
       return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: dbgMeta.lastVoiceBackfill || null, lastProfilePicBackfill: dbgMeta.lastProfilePicBackfill || null, lastCommentPicBackfill: dbgMeta.lastCommentPicBackfill || null, lastInboxTrigger: dbgMeta.lastInboxTrigger || null, lastAdminAuthFailure: dbgMeta.lastAdminAuthFailure || null, debugWriteError: dbgMeta.debugWriteError || '', debugUpdatedAt: dbgMeta.updatedAt || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
@@ -1170,11 +1186,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         stored++;
       }
     }
-    if (targetEnv !== 'production' && !triggerBusy(targetEnv)) {
-      trackTrigger(targetEnv, (async () => {
-        try { await backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }); } catch {}
-        try { await backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl }); } catch {}
-      })(), ctx);
+    if (targetEnv !== 'production') {
+      // v18: inline (timeout-bound, throttled) instead of background-only,
+      // which never landed; a new comment/message now refreshes pics itself.
+      try { await runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname, auth: { ok: false, reason: 'webhook_trigger' }, source: 'webhook' }); } catch {}
     }
     try {
       debug.stored = stored; debug.aiReplied = aiReplied;
