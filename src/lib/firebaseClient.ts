@@ -12,8 +12,7 @@ import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   setLogLevel,
   type Firestore,
 } from 'firebase/firestore';
@@ -38,9 +37,7 @@ export const db: Firestore = (() => {
   if (typeof window !== 'undefined') {
     try {
       return initializeFirestore(firebaseApp, {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
       });
     } catch {
       // Fallback if Firestore was already initialized in this module graph

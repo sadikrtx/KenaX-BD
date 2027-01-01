@@ -21,7 +21,7 @@
     "drizzle-kit": "^0.30.4",
     "drizzle-orm": "^0.39.3",
     "express": "^4.21.2",
-    "firebase": "^11.4.0",
+    "firebase": "^13.5.1",
     "firebase-admin": "^13.1.0",
     "html2canvas": "^1.4.1",
     "lucide-react": "^0.475.0",
