@@ -480,47 +480,65 @@ type CommentPostContext = {
 };
 type ProfilePicMapData = { pics: Record<string, string>; posts: Record<string, CommentPostContext> };
 let profilePicMapCache: ({ at: number } & ProfilePicMapData) | null = null;
-async function fetchProfilePicMap(): Promise<ProfilePicMapData> {
-  const now = Date.now();
-  if (profilePicMapCache && now - profilePicMapCache.at < 60_000) return profilePicMapCache;
+let profilePicMapInFlight: Promise<void> | null = null;
+// v26: the pic-map endpoint takes seconds (Worker store scan + backfill).
+// Awaiting it inside fetchChatBotConversations made every inbox load slower
+// than the panel's 5-6s poll, so the panel's request-sequence guard
+// discarded every result and the pre-pic cached snapshot stayed on screen
+// forever (comment S initial + unknown post, Messenger pic from cache).
+// Apply only the already-cached map synchronously; refresh in the
+// background (deduped) and notify the panel via the unified-updated event
+// it already listens to, so the next load merges fresh pics/posts.
+function readCachedProfilePicMap(): ProfilePicMapData {
+  if (profilePicMapCache) return profilePicMapCache;
   try {
     const raw = typeof window !== 'undefined' ? window.localStorage.getItem(PROFILE_PIC_MAP_CACHE_KEY) : null;
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.at === 'number' && parsed.pics && now - parsed.at < 60_000) {
+      if (parsed && typeof parsed.at === 'number' && parsed.pics) {
         profilePicMapCache = { at: parsed.at, pics: parsed.pics, posts: parsed.posts || {} };
         return profilePicMapCache;
       }
     }
   } catch {}
-  try {
-    // v22: explicit 25s budget -- the default 10s aborted while the Worker
-    // ran its inline backfill before answering, so the map never arrived.
-    const res = await backendFetch('/api/messenger/webhook?profile_pics=1', {
-      headers: { Accept: 'application/json', ...getEnvApiHeaders() },
-    }, 25_000);
-    if (res.ok && isJsonContentResponse(res)) {
-      const data = await res.json().catch(() => null);
-      const pics = data?.pics && typeof data.pics === 'object' ? data.pics : {};
-      const posts = data?.posts && typeof data.posts === 'object' ? data.posts : {};
-      // Never cache an empty map: it would suppress retries for 60s.
-      if (Object.keys(pics).length || Object.keys(posts).length) {
-        profilePicMapCache = { at: now, pics, posts };
-        try { window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache)); } catch {}
-      }
-      return { pics, posts };
-    }
-  } catch {}
-  return profilePicMapCache || { pics: {}, posts: {} };
+  return { pics: {}, posts: {} };
 }
-async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(merged: T): Promise<T> {
+function refreshProfilePicMapInBackground(): void {
+  if (typeof window === 'undefined' || profilePicMapInFlight) return;
+  const now = Date.now();
+  if (profilePicMapCache && now - profilePicMapCache.at < 60_000) return;
+  profilePicMapInFlight = (async () => {
+    try {
+      const res = await backendFetch('/api/messenger/webhook?profile_pics=1', {
+        headers: { Accept: 'application/json', ...getEnvApiHeaders() },
+      }, 25_000);
+      if (res.ok && isJsonContentResponse(res)) {
+        const data = await res.json().catch(() => null);
+        const pics = data?.pics && typeof data.pics === 'object' ? data.pics : {};
+        const posts = data?.posts && typeof data.posts === 'object' ? data.posts : {};
+        // Never cache an empty map: it would suppress retries for 60s.
+        if (Object.keys(pics).length || Object.keys(posts).length) {
+          profilePicMapCache = { at: Date.now(), pics, posts };
+          try { window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache)); } catch {}
+          window.dispatchEvent(new CustomEvent('kenax-chatbot-unified-updated'));
+        }
+      }
+    } catch {
+      // Keep last cached map; next poll retries.
+    } finally {
+      profilePicMapInFlight = null;
+    }
+  })();
+}
+function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(merged: T): T {
   const isComment = (c: ChatBotConversation) =>
     c.channel === 'comment' || String(c.id || '').startsWith('comment-');
   const missing = (merged.items || []).some(
     (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as Record<string, unknown>).postMessage)))
   );
   if (!missing) return merged;
-  const { pics, posts } = await fetchProfilePicMap();
+  const { pics, posts } = readCachedProfilePicMap();
+  refreshProfilePicMapInBackground();
   if (!Object.keys(pics).length && !Object.keys(posts).length) return merged;
   const lookup = <V,>(map: Record<string, V>, c: ChatBotConversation): V | undefined => {
     const anyC = c as ChatBotConversation & Record<string, unknown>;
@@ -621,11 +639,11 @@ export async function fetchChatBotConversations(params: {
       const serverItems = Array.isArray(serverData.items)
         ? serverData.items.map((item: ChatBotConversation) => normalizeConversationProfilePicture(item))
         : [];
-      const merged = mergeConversationsWithUnified(serverItems, params);
+      const merged = applyProfilePicMap(mergeConversationsWithUnified(serverItems, params));
       if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
         cacheInboxSnapshot(merged.items);
       }
-      return applyProfilePicMap(merged);
+      return merged;
     }
   } catch {
     // Fall back to unified storefront conversations
