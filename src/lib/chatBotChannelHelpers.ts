@@ -251,11 +251,15 @@ export function computeChannelCounts(
   for (const c of convs) {
     const ch = resolveConversationChannel(c);
     const hasUnread = (c.unreadCount || 0) > 0;
-    total.all += 1;
     total[ch] += 1;
     if (hasUnread) {
-      unread.all += 1;
       unread[ch] += 1;
+    }
+    if (ch !== 'comments') {
+      total.all += 1;
+      if (hasUnread) {
+        unread.all += 1;
+      }
     }
   }
   return { total, unread };

@@ -2883,8 +2883,33 @@ export interface ChatBotConversation {
   commentId?: string;
   postId?: string;
   postTitle?: string;
+  postImageUrl?: string;
+  postUrl?: string;
+  commentUrl?: string;
   videoTitle?: string;
   isComment?: boolean;
+  postLikeCount?: number;
+  postCommentCount?: number;
+  postShareCount?: number;
+  commentLikeCount?: number;
+  commentReplyCount?: number;
+  commentAttachmentUrl?: string;
+  commentAttachmentType?: string;
+  privateReplySent?: boolean;
+  privateReplySentAt?: string;
+  privateReplyBy?: string;
+  privateReplyMessage?: string;
+  privateReplyConversationId?: string;
+  isHidden?: boolean;
+  hiddenAt?: string;
+  hiddenBy?: string;
+  keywordRuleId?: string;
+  keywordMatched?: string;
+  linkedOrderId?: string;
+  linkedOrderNumber?: string;
+  orderLinkFailed?: boolean;
+  orderLinkError?: string;
+  linkedProductId?: string;
   lastSeenMessageId?: string;
   lastSeenAt?: string;
   profilePictureUrl?: string;
@@ -2895,6 +2920,23 @@ export interface ChatBotConversation {
   profile_picture_url?: string;
   profile_picture?: string | { url?: string };
   pictureUrl?: string;
+}
+
+export type CommentKeywordMatchType = 'contains' | 'exact' | 'startsWith';
+
+export interface CommentKeywordRule {
+  id: string;
+  keyword: string;
+  matchType: CommentKeywordMatchType;
+  replyText: string;
+  enabled: boolean;
+  priority: number;
+  hideOnMatch?: boolean;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  lastMatchedAt?: string;
+  matchCount?: number;
 }
 
 export interface ChatBotQuickReply {

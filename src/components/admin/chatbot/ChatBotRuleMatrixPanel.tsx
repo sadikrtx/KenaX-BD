@@ -74,6 +74,7 @@ import {
 } from '../../../lib/whatsappAutomationHelpers';
 import { WhatsAppTemplatesPanel } from '../whatsapp/WhatsAppTemplatesPanel';
 import { WhatsAppQuickSenderPanel } from '../whatsapp/WhatsAppQuickSenderPanel';
+import { CommentKeywordRulesSection } from './CommentKeywordRulesSection';
 
 type SectionKey =
   | 'rules'
@@ -81,6 +82,7 @@ type SectionKey =
   | 'orderFlow'
   | 'tone'
   | 'commentRules'
+  | 'commentKeywordRules'
   | 'tester'
   | 'whatsapp';
 
@@ -285,10 +287,12 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     orderFlow: false,
     tone: false,
     commentRules: false,
+    commentKeywordRules: false,
     tester: false,
     whatsapp: false,
   });
   const [activeDesktopSection, setActiveDesktopSection] = useState<SectionKey>('rules');
+  const [keywordRuleCount, setKeywordRuleCount] = useState<number | null>(null);
 
   const sectionElementsRef = useRef<Record<SectionKey, HTMLElement | null>>({
     rules: null,
@@ -296,6 +300,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     orderFlow: null,
     tone: null,
     commentRules: null,
+    commentKeywordRules: null,
     tester: null,
     whatsapp: null,
   });
@@ -516,6 +521,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
     openSections.orderFlow &&
     openSections.tone &&
     openSections.commentRules &&
+    openSections.commentKeywordRules &&
     openSections.tester &&
     openSections.whatsapp;
   const toggleAllSections = () => {
@@ -526,6 +532,7 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
       orderFlow: target,
       tone: target,
       commentRules: target,
+      commentKeywordRules: target,
       tester: target,
       whatsapp: target,
     });
@@ -1615,6 +1622,26 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
 
           <button
             type="button"
+            onClick={() => navigateDesktopSection('commentKeywordRules')}
+            className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              activeDesktopSection === 'commentKeywordRules'
+                ? 'bg-[#CCFBF1]/60 dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <Zap className="w-4 h-4 shrink-0" />
+              <span className="truncate">কমেন্ট কীওয়ার্ড অটো-রিপ্লাই</span>
+            </span>
+            {keywordRuleCount !== null && (
+              <span className="text-[12px] opacity-80 tabular-nums shrink-0">
+                {toBn(keywordRuleCount)}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigateDesktopSection('tester')}
             className={`w-full px-3 py-2.5 rounded-xl text-[13px] font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
               activeDesktopSection === 'tester'
@@ -2656,6 +2683,18 @@ export const ChatBotRuleMatrixPanel: React.FC<ChatBotRuleMatrixPanelProps> = ({
               </div>
             )}
           </section>
+
+          {/* SECTION 2.7 (Collapsed by default): কমেন্ট কীওয়ার্ড অটো-রিপ্লাই */}
+          <CommentKeywordRulesSection
+            open={openSections.commentKeywordRules}
+            onToggle={() => toggleSection('commentKeywordRules')}
+            sectionRef={(el) => {
+              sectionElementsRef.current.commentKeywordRules = el;
+            }}
+            siteSettings={siteSettings}
+            currentStaffName={currentStaff?.name || currentStaff?.email}
+            onRuleCountChange={setKeywordRuleCount}
+          />
 
           {/* SECTION 4 (Collapsed by default): WHATSAPP TEMPLATES & 1-CLICK ORDER SENDER */}
           <section

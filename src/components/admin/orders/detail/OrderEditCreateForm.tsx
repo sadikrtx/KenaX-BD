@@ -208,12 +208,16 @@ export const OrderEditCreateForm: React.FC<OrderEditCreateFormProps> = ({
   const [senderMobileNumber, setSenderMobileNumber] = useState('');
   const [transactionId, setTransactionId] = useState('');
 
-  // Section 10: Mandatory Order Source Picker (empty on create so user MUST choose!)
+  // Section 10: Mandatory Order Source Picker (empty on create unless prefilled from channel)
   const [sourceChannel, setSourceChannel] = useState<ManualOrderSourceChannel | ''>(
-    mode === 'edit' ? initialOrder?.orderSourceChannel || '' : ''
+    mode === 'edit'
+      ? initialOrder?.orderSourceChannel || ''
+      : prefillOrder?.orderSourceChannel || ''
   );
   const [sourceCustomText, setSourceCustomText] = useState<string>(
-    mode === 'edit' ? initialOrder?.orderSourceCustomText || '' : ''
+    mode === 'edit'
+      ? initialOrder?.orderSourceCustomText || ''
+      : prefillOrder?.orderSourceCustomText || ''
   );
 
   // Product search & variant picker

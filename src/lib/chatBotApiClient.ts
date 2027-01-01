@@ -50,6 +50,8 @@ import type {
   ChatBotSavedQA,
   ChatBotSessionMemory,
   ChatBotUnansweredItem,
+  CommentKeywordMatchType,
+  CommentKeywordRule,
   Product,
   SiteSettings,
 } from '../types';
@@ -1982,4 +1984,331 @@ export async function syncInboundXadikMerchantEvents(params?: {
   } catch {
     return { ok: false, appliedCount: 0, events: [] };
   }
+}
+
+// =========================================================================
+// FACEBOOK COMMENTS: PRIVATE REPLY, HIDE/UNHIDE, ORDER LINK & KEYWORD RULES
+// =========================================================================
+
+function normalizeCommentKeywordRuleRecord(raw: any): CommentKeywordRule {
+  const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const matchCount = sanitizeFiniteCount(item.matchCount);
+  const rawMatch = String(item.matchType || 'contains').trim();
+  const matchType: CommentKeywordMatchType =
+    rawMatch === 'exact' || rawMatch === 'startsWith' || rawMatch === 'contains'
+      ? rawMatch
+      : 'contains';
+  const rawPriority = Number(item.priority);
+  const priority = Number.isFinite(rawPriority) && rawPriority >= 1 ? Math.floor(rawPriority) : 1;
+  return {
+    id: String(item.id || ''),
+    keyword: String(item.keyword || ''),
+    matchType,
+    replyText: String(item.replyText || ''),
+    enabled: item.enabled !== false,
+    priority,
+    ...(typeof item.hideOnMatch === 'boolean' ? { hideOnMatch: item.hideOnMatch } : {}),
+    ...(typeof item.createdBy === 'string' && item.createdBy.trim()
+      ? { createdBy: item.createdBy.trim() }
+      : {}),
+    ...(typeof item.createdAt === 'string' && item.createdAt.trim()
+      ? { createdAt: item.createdAt.trim() }
+      : {}),
+    ...(typeof item.updatedAt === 'string' && item.updatedAt.trim()
+      ? { updatedAt: item.updatedAt.trim() }
+      : {}),
+    ...(typeof item.lastMatchedAt === 'string' && item.lastMatchedAt.trim()
+      ? { lastMatchedAt: item.lastMatchedAt.trim() }
+      : {}),
+    ...(matchCount !== undefined ? { matchCount } : {}),
+  };
+}
+
+export async function sendCommentPrivateReplyApi(payload: {
+  conversationId: string;
+  commentId: string;
+  message: string;
+}): Promise<{
+  ok: boolean;
+  sentAt?: string;
+  privateReplyConversationId?: string;
+  conversation?: ChatBotConversation;
+  message?: string;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    '/api/admin/comments/private-reply',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversationId: payload.conversationId,
+        commentId: payload.commentId,
+        message: payload.message,
+      }),
+    },
+    15_000
+  );
+  const data = await parseJsonResponseSafe<{
+    ok?: boolean;
+    sentAt?: string;
+    privateReplyConversationId?: string;
+    conversation?: ChatBotConversation;
+    message?: string;
+    error?: string;
+  }>(res, 'প্রাইভেট রিপ্লাই পাঠানো যায়নি — আবার চেষ্টা করুন');
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'প্রাইভেট রিপ্লাই পাঠানো যায়নি');
+  }
+  return {
+    ok: true,
+    ...(data.sentAt ? { sentAt: data.sentAt } : {}),
+    ...(data.privateReplyConversationId
+      ? { privateReplyConversationId: String(data.privateReplyConversationId) }
+      : {}),
+    ...(data.conversation
+      ? { conversation: normalizeConversationProfilePicture(data.conversation) }
+      : {}),
+    ...(data.message ? { message: data.message } : {}),
+  };
+}
+
+export async function hideCommentApi(payload: {
+  conversationId: string;
+  commentId: string;
+}): Promise<{
+  ok: boolean;
+  isHidden: boolean;
+  hiddenAt?: string;
+  hiddenBy?: string;
+  conversation?: ChatBotConversation;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    '/api/admin/comments/hide',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversationId: payload.conversationId,
+        commentId: payload.commentId,
+      }),
+    },
+    15_000
+  );
+  const data = await parseJsonResponseSafe<{
+    ok?: boolean;
+    isHidden?: boolean;
+    hiddenAt?: string;
+    hiddenBy?: string;
+    conversation?: ChatBotConversation;
+    error?: string;
+    message?: string;
+  }>(res, 'কমেন্ট লুকানো যায়নি — আবার চেষ্টা করুন');
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'কমেন্ট লুকানো যায়নি');
+  }
+  return {
+    ok: true,
+    isHidden: data.isHidden !== false,
+    ...(data.hiddenAt ? { hiddenAt: data.hiddenAt } : {}),
+    ...(data.hiddenBy ? { hiddenBy: data.hiddenBy } : {}),
+    ...(data.conversation
+      ? { conversation: normalizeConversationProfilePicture(data.conversation) }
+      : {}),
+  };
+}
+
+export async function unhideCommentApi(payload: {
+  conversationId: string;
+  commentId: string;
+}): Promise<{
+  ok: boolean;
+  isHidden: boolean;
+  conversation?: ChatBotConversation;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    '/api/admin/comments/unhide',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversationId: payload.conversationId,
+        commentId: payload.commentId,
+      }),
+    },
+    15_000
+  );
+  const data = await parseJsonResponseSafe<{
+    ok?: boolean;
+    isHidden?: boolean;
+    conversation?: ChatBotConversation;
+    error?: string;
+    message?: string;
+  }>(res, 'কমেন্ট পুনরায় দেখানো যায়নি — আবার চেষ্টা করুন');
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'কমেন্ট পুনরায় দেখানো যায়নি');
+  }
+  return {
+    ok: true,
+    isHidden: data.isHidden === undefined ? false : Boolean(data.isHidden),
+    ...(data.conversation
+      ? { conversation: normalizeConversationProfilePicture(data.conversation) }
+      : {}),
+  };
+}
+
+export async function linkOrderToCommentApi(payload: {
+  conversationId: string;
+  commentId: string;
+  orderId: string;
+  orderNumber?: string;
+}): Promise<{
+  ok: boolean;
+  conversation?: ChatBotConversation;
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    '/api/admin/comments/link-order',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversationId: payload.conversationId,
+        commentId: payload.commentId,
+        orderId: payload.orderId,
+        ...(payload.orderNumber ? { orderNumber: payload.orderNumber } : {}),
+      }),
+    },
+    12_000
+  );
+  const data = await parseJsonResponseSafe<{
+    ok?: boolean;
+    conversation?: ChatBotConversation;
+    error?: string;
+    message?: string;
+  }>(res, 'কমেন্টের সাথে অর্ডার লিঙ্ক করা যায়নি');
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'কমেন্টের সাথে অর্ডার লিঙ্ক করা যায়নি');
+  }
+  return {
+    ok: true,
+    ...(data.conversation
+      ? { conversation: normalizeConversationProfilePicture(data.conversation) }
+      : {}),
+  };
+}
+
+export async function fetchCommentKeywordRulesApi(): Promise<{
+  ok: boolean;
+  rules: CommentKeywordRule[];
+}> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/comments/keyword-rules', { headers });
+  const data = await parseJsonResponseSafe<{
+    ok?: boolean;
+    rules?: any[];
+    items?: any[];
+    error?: string;
+    message?: string;
+  }>(res, 'কমেন্ট কীওয়ার্ড রুল লোড করা যায়নি');
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'কমেন্ট কীওয়ার্ড রুল লোড করা যায়নি');
+  }
+  const rawList = Array.isArray(data.rules)
+    ? data.rules
+    : Array.isArray(data.items)
+      ? data.items
+      : [];
+  return {
+    ok: true,
+    rules: rawList.map(normalizeCommentKeywordRuleRecord),
+  };
+}
+
+export async function createCommentKeywordRuleApi(payload: {
+  keyword: string;
+  matchType: CommentKeywordMatchType;
+  replyText: string;
+  enabled: boolean;
+  priority: number;
+  hideOnMatch?: boolean;
+  createdBy?: string;
+}): Promise<{ ok: boolean; rule: CommentKeywordRule }> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch('/api/admin/comments/keyword-rules', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonResponseSafe<{
+    ok?: boolean;
+    rule?: any;
+    item?: any;
+    error?: string;
+    message?: string;
+  }>(res, 'কীওয়ার্ড রুল সংরক্ষণ করা যায়নি');
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'কীওয়ার্ড রুল সংরক্ষণ করা যায়নি');
+  }
+  return {
+    ok: true,
+    rule: normalizeCommentKeywordRuleRecord(data.rule || data.item || payload),
+  };
+}
+
+export async function updateCommentKeywordRuleApi(
+  id: string,
+  payload: Partial<{
+    keyword: string;
+    matchType: CommentKeywordMatchType;
+    replyText: string;
+    enabled: boolean;
+    priority: number;
+    hideOnMatch: boolean;
+  }>
+): Promise<{ ok: boolean; rule: CommentKeywordRule }> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    `/api/admin/comments/keyword-rules/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await parseJsonResponseSafe<{
+    ok?: boolean;
+    rule?: any;
+    item?: any;
+    error?: string;
+    message?: string;
+  }>(res, 'কীওয়ার্ড রুল আপডেট করা যায়নি');
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'কীওয়ার্ড রুল আপডেট করা যায়নি');
+  }
+  return {
+    ok: true,
+    rule: normalizeCommentKeywordRuleRecord(data.rule || data.item || { id, ...payload }),
+  };
+}
+
+export async function deleteCommentKeywordRuleApi(id: string): Promise<{ ok: boolean }> {
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    `/api/admin/comments/keyword-rules/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      headers,
+    }
+  );
+  const data = await parseJsonResponseSafe<{ ok?: boolean; error?: string; message?: string }>(
+    res,
+    'কীওয়ার্ড রুল মুছে ফেলা যায়নি'
+  );
+  if (data.ok === false) {
+    throw new Error(data.error || data.message || 'কীওয়ার্ড রুল মুছে ফেলা যায়নি');
+  }
+  return { ok: true };
 }

@@ -112,7 +112,19 @@ export interface AdminChatBotProps {
   onNavigateToIntegration?: () => void;
   onNavigateToStoreSettings?: () => void;
   onBlockIp?: (ip: string, reason: string) => Promise<void>;
-  onCreateOrderFromChat?: (customer: { name?: string; phone?: string; conversationId: string }) => void;
+  onViewOrder?: (orderId: string) => void;
+  onCreateOrderFromChat?: (customer: {
+    name?: string;
+    phone?: string;
+    conversationId: string;
+    commentId?: string;
+    source?: 'comment' | 'chat';
+    postTitle?: string;
+    commentText?: string;
+    commentUrl?: string;
+    linkedProductId?: string;
+    note?: string;
+  }) => void;
 }
 
 type SubTabKey =
@@ -203,6 +215,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   onNavigateToIntegration,
   onNavigateToStoreSettings,
   onBlockIp,
+  onViewOrder,
   onCreateOrderFromChat,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<SubTabKey>('conversations');
@@ -1111,6 +1124,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             currentStaffId={currentStaff?.id}
             currentStaffEmail={currentStaff?.email}
             currentStaff={currentStaff}
+            currentRole={currentRole}
             staffList={staffList}
             products={products}
             orders={orders}
@@ -1122,6 +1136,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             onBlockIp={onBlockIp}
             onNavigateToCustomers={onNavigateToCustomers}
             onRefreshOverview={loadOverview}
+            onViewOrder={onViewOrder}
             onCreateOrderFromChat={onCreateOrderFromChat}
           />
         )}

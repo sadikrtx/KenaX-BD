@@ -105,6 +105,10 @@ function getConvCanonicalPhone(conv?: Partial<ChatBotConversation> | null): stri
 }
 
 export function getCustomerMergeKey(conv?: Partial<ChatBotConversation> | null): string {
+  if (resolveConversationChannel(conv) === 'comments') {
+    const cid = String(conv?.commentId || conv?.id || '').trim();
+    return `comment:${cid || 'unknown'}`;
+  }
   const phone = getConvCanonicalPhone(conv);
   if (phone) return `phone:${phone}`;
   const sid = String(conv?.sessionId || conv?.id || '').trim();
@@ -1350,6 +1354,29 @@ export function deleteUnifiedBotConversation(convId: string) {
   saveUnifiedBotConversations(list);
 }
 
+export function patchUnifiedCommentConversationState(
+  conversationId: string,
+  patch: Partial<ChatBotConversation>
+): ChatBotConversation | null {
+  if (!conversationId) return null;
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, conversationId);
+  let updated: ChatBotConversation | null = null;
+  const nextList = list.map((c) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const nextConv: ChatBotConversation = {
+      ...c,
+      ...patch,
+    };
+    updated = nextConv;
+    return nextConv;
+  });
+  if (updated) {
+    saveUnifiedBotConversations(nextList);
+  }
+  return updated;
+}
+
 export function deleteUnifiedBotConversationsByPhone(phone: string) {
   const canon = canonicalizeBdPhone(phone);
   const normalized = String(phone || '').trim();
@@ -1731,7 +1758,9 @@ export function filterAndSearchConversations(
   }
 ): ChatBotConversation[] {
   let list = convs;
-  if (params.channel && params.channel !== 'all') {
+  if (params.channel === 'all') {
+    list = list.filter((c) => resolveConversationChannel(c) !== 'comments');
+  } else if (params.channel) {
     list = list.filter((c) => resolveConversationChannel(c) === params.channel);
   }
   if (params.filter === 'unread') {
@@ -1765,6 +1794,12 @@ export function filterAndSearchConversations(
         normalizeSearchText(c.customerPhone).includes(q) ||
         normalizeSearchText(c.visitorIp).includes(q) ||
         normalizeSearchText(c.botName).includes(q) ||
+        normalizeSearchText(c.postTitle).includes(q) ||
+        normalizeSearchText(c.videoTitle).includes(q) ||
+        normalizeSearchText(c.postId).includes(q) ||
+        normalizeSearchText(c.commentId).includes(q) ||
+        normalizeSearchText(c.keywordMatched).includes(q) ||
+        normalizeSearchText(c.linkedOrderNumber || c.orderId).includes(q) ||
         (c.messages || []).some((m) => normalizeSearchText(m.text).includes(q))
       );
     });
@@ -2013,6 +2048,15 @@ export function mergeConversationsWithUnified(
             takenOverAt: preferLocalHumanState ? prev.takenOverAt : item.takenOverAt,
             unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
             customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,
+            postImageUrl: item.postImageUrl || prev.postImageUrl,
+            postUrl: item.postUrl || prev.postUrl,
+            commentUrl: item.commentUrl || prev.commentUrl,
+            linkedOrderId: item.linkedOrderId || item.orderId || prev.linkedOrderId || prev.orderId,
+            linkedOrderNumber: item.linkedOrderNumber || prev.linkedOrderNumber,
+            orderLinkFailed:
+              item.linkedOrderId || item.orderId ? false : prev.orderLinkFailed,
+            orderLinkError:
+              item.linkedOrderId || item.orderId ? undefined : prev.orderLinkError,
             updatedAt:
               itemUpdMs >= prevUpdMs && item.updatedAt ? item.updatedAt : prev.updatedAt || item.updatedAt,
           },

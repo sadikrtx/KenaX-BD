@@ -14,8 +14,10 @@ import { getEnvCollectionName, isPreviewEnvironment } from '../utils/envHelper';
 import {
   CHATBOT_UNIFIED_UPDATED_EVENT,
   loadUnifiedBotConversations,
+  patchUnifiedCommentConversationState,
   subscribeChatBotUnifiedSync,
 } from '../lib/chatBotUnifiedSync';
+import { linkOrderToCommentApi } from '../lib/chatBotApiClient';
 import {
   applyPersistentReadState,
   subscribeSharedChatReadState,
@@ -1638,6 +1640,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [incompleteOrders, setIncompleteOrders] = useState<IncompleteOrderRecord[]>([]);
   const [pendingCreateOrderPrefill, setPendingCreateOrderPrefill] = useState<Order | null>(null);
   const convertingIncompleteLeadRef = useRef<IncompleteOrderRecord | null>(null);
+  const creatingOrderFromCommentRef = useRef<{
+    conversationId: string;
+    commentId: string;
+  } | null>(null);
   const purgedExpiredLeadsRef = useRef(false);
   const syncedConvertedLeadKeysRef = useRef<Set<string>>(new Set());
 
@@ -4286,6 +4292,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onAddOrder={async (newOrd) => {
                 adminDataCache.invalidateCollection(cacheScope, 'orders');
                 const activeLead = convertingIncompleteLeadRef.current;
+                const activeCommentRef = creatingOrderFromCommentRef.current;
                 const orderPayload: Order = activeLead
                   ? {
                       ...newOrd,
@@ -4316,6 +4323,46 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     persistedId,
                     `অসম্পূর্ণ লিড (${activeLead.customerMobile || activeLead.customerName || activeLead.id}) থেকে অর্ডার ${persistedId} তৈরি করা হয়েছে`
                   );
+                } else if (activeCommentRef) {
+                  creatingOrderFromCommentRef.current = null;
+                  setPendingCreateOrderPrefill(null);
+                  const orderNumber =
+                    (saved &&
+                      typeof saved === 'object' &&
+                      'siteOrderNumber' in saved &&
+                      String((saved as Order).siteOrderNumber || '').trim()) ||
+                    persistedId;
+                  patchUnifiedCommentConversationState(activeCommentRef.conversationId, {
+                    linkedOrderId: persistedId,
+                    linkedOrderNumber: orderNumber,
+                    orderId: persistedId,
+                    outcome: 'ordered',
+                    orderLinkFailed: false,
+                    orderLinkError: undefined,
+                  });
+                  void linkOrderToCommentApi({
+                    conversationId: activeCommentRef.conversationId,
+                    commentId: activeCommentRef.commentId,
+                    orderId: persistedId,
+                    orderNumber,
+                  }).catch((err: any) => {
+                    patchUnifiedCommentConversationState(activeCommentRef.conversationId, {
+                      linkedOrderId: persistedId,
+                      linkedOrderNumber: orderNumber,
+                      orderId: persistedId,
+                      outcome: 'ordered',
+                      orderLinkFailed: true,
+                      orderLinkError:
+                        err?.message ||
+                        'অর্ডার তৈরি হয়েছে, তবে কমেন্টের সাথে সার্ভারে লিঙ্ক করা যায়নি',
+                    });
+                  });
+                  recordAuditLog(
+                    'Comment Order Created',
+                    'orders',
+                    persistedId,
+                    `Facebook কমেন্ট (${activeCommentRef.commentId}) থেকে অর্ডার ${orderNumber} তৈরি করা হয়েছে`
+                  );
                 } else {
                   recordAuditLog('Manual Order Created', 'orders', persistedId, `Created manual order ${persistedId} for ${newOrd.customerName} (৳${newOrd.totalAmount})`);
                 }
@@ -4333,6 +4380,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               cartActivities={activeCartsList}
               onCancelCreatePrefill={() => {
                 convertingIncompleteLeadRef.current = null;
+                creatingOrderFromCommentRef.current = null;
                 setPendingCreateOrderPrefill(null);
               }}
               onRecordAudit={recordAuditLog}
@@ -5607,8 +5655,61 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onNavigateToCustomers={() => navigateAdminTab('customers')}
               onNavigateToIntegration={() => navigateAdminTab('integration-settings')}
               onNavigateToStoreSettings={() => navigateAdminTab('settings')}
+              onViewOrder={(orderId) => {
+                const matched = orders.find(
+                  (o) => o.id === orderId || o.siteOrderNumber === orderId
+                );
+                const targetId = matched?.id || orderId;
+                setPendingOpenOrderId(targetId);
+                navigateAdminTab('orders', {
+                  extraParams: { orderId: targetId, orderMode: 'view' },
+                });
+              }}
               onCreateOrderFromChat={(cust) => {
                 const nowIso = new Date().toISOString();
+                const isFromComment = cust.source === 'comment';
+                const matchedProd =
+                  isFromComment && cust.linkedProductId
+                    ? products.find((p) => p && p.id === cust.linkedProductId)
+                    : undefined;
+                const prefillItems = matchedProd
+                  ? [
+                      {
+                        productId: matchedProd.id,
+                        productName: matchedProd.name,
+                        productImage: matchedProd.images?.[0] || '',
+                        quantity: 1,
+                        price: matchedProd.price || 0,
+                        total: matchedProd.price || 0,
+                      },
+                    ]
+                  : [];
+                const subtotal = prefillItems.reduce(
+                  (sum, it) => sum + Number(it.total || 0),
+                  0
+                );
+                const insideCharge =
+                  (Array.isArray(settings.deliveryZones)
+                    ? settings.deliveryZones.find(
+                        (z) =>
+                          z.id === 'inside_dhaka' ||
+                          String(z.name || '').toLowerCase().includes('inside dhaka')
+                      )?.charge
+                    : undefined) ??
+                  settings.deliveryInsideDhaka ??
+                  settings.insideDhakaDeliveryFee ??
+                  60;
+
+                convertingIncompleteLeadRef.current = null;
+                if (isFromComment) {
+                  creatingOrderFromCommentRef.current = {
+                    conversationId: cust.conversationId,
+                    commentId: cust.commentId || cust.conversationId,
+                  };
+                } else {
+                  creatingOrderFromCommentRef.current = null;
+                }
+
                 setPendingCreateOrderPrefill({
                   id: `chat-${cust.conversationId}-${Date.now()}`,
                   customerId: `cust-chat-${cust.conversationId}`,
@@ -5618,17 +5719,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   customerPhone: cust.phone || '',
                   deliveryName: cust.name || '',
                   deliveryMobile: cust.phone || '',
-                  division: 'Dhaka',
-                  district: 'Dhaka',
+                  division: isFromComment ? '' : 'Dhaka',
+                  district: isFromComment ? '' : 'Dhaka',
                   upazila: '',
                   area: '',
                   fullAddress: '',
                   deliveryAddress: '',
-                  items: [],
-                  subtotal: 0,
-                  deliveryCharge: 60,
+                  ...(cust.note ? { deliveryInstructions: cust.note } : {}),
+                  items: prefillItems,
+                  subtotal,
+                  deliveryCharge: insideCharge,
                   discount: 0,
-                  totalAmount: 60,
+                  totalAmount: subtotal + insideCharge,
                   paymentMethod: 'Cash on Delivery',
                   paymentStatus: 'Pending Verification',
                   orderStatus: 'Pending',
@@ -5637,8 +5739,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   updatedAt: nowIso,
                   orderSource: 'manual',
                   isAiBotOrder: false,
-                  source: 'Chat Inbox',
-                  sourceChannel: 'chat_inbox',
+                  source: isFromComment ? 'Facebook Comment' : 'Chat Inbox',
+                  sourceChannel: isFromComment ? 'facebook_comment' : 'chat_inbox',
+                  ...(isFromComment ? { orderSourceChannel: 'facebook' as const } : {}),
                 });
                 navigateAdminTab('orders');
               }}
