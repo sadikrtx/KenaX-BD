@@ -1010,19 +1010,31 @@ export async function autoSyncIndexedDbMedia(): Promise<void> {
   if (_mediaAutoSyncStarted || typeof window === 'undefined') return;
   if (!['gen-lang-client-0077501500.web.app','localhost','127.0.0.1'].includes(window.location.hostname)) return;
   _mediaAutoSyncStarted = true;
-  try {
-    const doneKey = 'kenax_media_synced_v34';
-    const done = new Set(JSON.parse(localStorage.getItem(doneKey) || '[]'));
-    const entries = (await getAllIdbEntries()).filter(e => e.key.startsWith('kenax_img_media_') && e.value.startsWith('data:image') && e.value.length !== 13075);
-    for (const e of entries) {
-      const id = e.key.replace('kenax_img_media_', '');
-      if (done.has(id)) continue;
-      if (await syncMediaViaWorker(id, e.value)) { done.add(id); try { localStorage.setItem(doneKey, JSON.stringify([...done])); } catch {} }
-    }
-    if (entries.length) console.info('[KenaX BD] media auto-sync done', done.size);
-  } catch (err) { console.warn('[KenaX BD] media auto-sync failed', err); }
+  // v39: v34 only scanned IndexedDB; real photos also live in localStorage
+  // + memory cache (admin thumbnails resolve from there), so productImageMedia
+  // stayed 404 and Messenger cards showed logo. Scan ALL three, re-sync
+  // (idempotent), guard non-string IDB values, retry a few times.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const doneKey = 'kenax_media_synced_v39';
+      const done = new Set(JSON.parse(localStorage.getItem(doneKey) || '[]'));
+      const byId = new Map<string, string>();
+      try { for (const e of await getAllIdbEntries()) { const v = typeof e?.value === 'string' ? e.value : ''; if (String(e?.key||'').startsWith('kenax_img_media_') && v.startsWith('data:image') && v.length !== 13075) byId.set(String(e.key).replace('kenax_img_media_',''), v); } } catch {}
+      try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); const v = k ? localStorage.getItem(k) : ''; if (k && k.startsWith('kenax_img_media_') && v && v.startsWith('data:image') && v.length !== 13075) byId.set(k.replace('kenax_img_media_',''), v); } } catch {}
+      try { for (const [id, v] of imageMediaMemoryCache.entries()) { if (v && v.startsWith('data:image') && v.length !== 13075) byId.set(id, v); } } catch {}
+      let pending = 0;
+      for (const [id, v] of byId.entries()) {
+        if (done.has(id)) continue;
+        pending++;
+        if (await syncMediaViaWorker(id, v)) { done.add(id); pending--; try { localStorage.setItem(doneKey, JSON.stringify([...done])); } catch {} }
+      }
+      console.info('[KenaX BD] media auto-sync v39', byId.size, 'found,', done.size, 'synced');
+      if (!pending) return;
+    } catch (err) { console.warn('[KenaX BD] media auto-sync failed', err); }
+    await new Promise(r => setTimeout(r, 8000));
+  }
 }
-if (typeof window !== 'undefined') setTimeout(() => { autoSyncIndexedDbMedia(); }, 4000);
+if (typeof window !== 'undefined') setTimeout(() => { autoSyncIndexedDbMedia(); }, 1500);
 
 // Helper to save 100% original base64 image data to Firestore (chunked into 600KB pieces if >600KB)
 export async function saveOriginalImageMedia(mediaId: string, base64Data: string): Promise<string> {

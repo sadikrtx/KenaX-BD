@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia } fro
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v38-debounce-batch-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v39-card-image-media-sync-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -145,6 +145,31 @@ export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = f
 }
 
 
+
+// v39: Worker fetching its OWN catalog-image URL fails (self-subrequest),
+// so imageOk() rejected real photos (Dining catalog-image is 200 externally)
+// and cards fell back to logo. Verify via Firestore product doc instead.
+async function catalogImageServes(productId, fetchImpl = fetch) {
+  try {
+    const r = await fetchImpl(`https://firestore.googleapis.com/v1/projects/gen-lang-client-0077501500/databases/(default)/documents/products/${encodeURIComponent(productId)}`, { headers: { Accept: 'application/json' } });
+    if (!r.ok) return false;
+    const doc = await r.json();
+    const vals = doc?.fields?.images?.arrayValue?.values || [];
+    for (const v of vals) {
+      const raw = String(v?.stringValue || '').trim();
+      if (!raw) continue;
+      if (raw.startsWith('data:')) { if (raw.length !== 13075) return true; continue; }
+      if (raw.startsWith('/') || /^https?:\/\//i.test(raw)) return true;
+      if (raw.startsWith('media://')) {
+        const mediaId = raw.replace('media://productImageMedia/', '').replace('media://', '');
+        const m = await fetchImpl(`https://firestore.googleapis.com/v1/projects/gen-lang-client-0077501500/databases/(default)/documents/productImageMedia/${encodeURIComponent(mediaId)}`, { headers: { Accept: 'application/json' } });
+        if (m.ok) return true;
+      }
+    }
+    return false;
+  } catch { return false; }
+}
+
 // v34: send product photos as Messenger image attachments (customer asked
 // ছবি/পিকচার/photo). TEST only, dedupe claim before send, honest count.
 export async function sendMessengerProductPhotos(env, kvPrefix, psid, cards, fetchImpl = fetch, opts = {}) {
@@ -159,9 +184,7 @@ export async function sendMessengerProductPhotos(env, kvPrefix, psid, cards, fet
     const id = String(c?.id || c?.productId || c?.slug || '').trim(); if (!id) continue;
     for (let idx = 0; idx < 4; idx++) {
       const u = `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(id)}/${idx}?env=test`;
-      try { const chk = await fetchImpl(u, { method: 'GET', headers: { Range: 'bytes=0-2047' } });
-        const ct = String(chk.headers?.get?.('content-type') || ''); try { await chk.body?.cancel?.(); } catch {}
-        if (!chk.ok || !ct.startsWith('image/')) break;
+      try { if (idx === 0 && !(await catalogImageServes(id, fetchImpl))) break;
         const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE',
@@ -216,6 +239,8 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
   const LOGO = 'https://gen-lang-client-0077501500.web.app/kenax-logo.png';
   const imageOk = async (u) => {
     if (!u) return false;
+    const own = String(u).match(/\/catalog-image\/([^/]+)\/\d+/);
+    if (own) return catalogImageServes(decodeURIComponent(own[1]), fetchImpl);
     try {
       // v32: HEAD lies for Drive thumbnails (302 + application/binary)
       // and some hosts; verify with a ranged GET instead.
