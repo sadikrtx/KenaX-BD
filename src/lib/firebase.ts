@@ -996,43 +996,85 @@ if (typeof window !== 'undefined') {
 // v34 media-sync: staff-session admin has no Firebase user, client Firestore
 // media writes were permission-denied silently -> dead media:// refs.
 // Route through Worker (TEST service account); surface failure honestly.
+// v40: failure was invisible (boolean swallow, console only) so a failed /
+// never-started POST looked like success. Now: visible status toast with
+// found/synced/failed counts + real HTTP/error, retry button (force re-sync),
+// 0-found warning (wrong browser/profile/storage), per-item timeout.
 const MEDIA_SYNC_URL = 'https://kenax-bd.sadikrtx3060.workers.dev/api/admin/media-sync';
-async function syncMediaViaWorker(mediaId: string, base64Data: string): Promise<boolean> {
+type MediaSyncResult = { ok: boolean; error?: string };
+async function syncMediaViaWorker(mediaId: string, base64Data: string): Promise<MediaSyncResult> {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : null;
   try {
     const r = await fetch(MEDIA_SYNC_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: [{ mediaId, data: base64Data }] }) });
-    const d = await r.json().catch(() => null);
-    return Boolean(r.ok && d?.ok);
-  } catch { return false; }
+      body: JSON.stringify({ items: [{ mediaId, data: base64Data }] }), signal: ctrl?.signal });
+    const d: any = await r.json().catch(() => null);
+    if (r.ok && d?.ok) return { ok: true };
+    const detail = d?.results?.[0]?.error || d?.error || '';
+    return { ok: false, error: `HTTP ${r.status}${detail ? ' ' + detail : ''}` };
+  } catch (e: any) {
+    return { ok: false, error: e?.name === 'AbortError' ? 'timeout 90s' : String(e?.message || 'network error') };
+  } finally { if (timer) clearTimeout(timer); }
 }
-let _mediaAutoSyncStarted = false;
-export async function autoSyncIndexedDbMedia(): Promise<void> {
-  if (_mediaAutoSyncStarted || typeof window === 'undefined') return;
-  if (!['gen-lang-client-0077501500.web.app','localhost','127.0.0.1'].includes(window.location.hostname)) return;
-  _mediaAutoSyncStarted = true;
-  // v39: v34 only scanned IndexedDB; real photos also live in localStorage
-  // + memory cache (admin thumbnails resolve from there), so productImageMedia
-  // stayed 404 and Messenger cards showed logo. Scan ALL three, re-sync
-  // (idempotent), guard non-string IDB values, retry a few times.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const doneKey = 'kenax_media_synced_v39';
-      const done = new Set(JSON.parse(localStorage.getItem(doneKey) || '[]'));
-      const byId = new Map<string, string>();
-      try { for (const e of await getAllIdbEntries()) { const v = typeof e?.value === 'string' ? e.value : ''; if (String(e?.key||'').startsWith('kenax_img_media_') && v.startsWith('data:image') && v.length !== 13075) byId.set(String(e.key).replace('kenax_img_media_',''), v); } } catch {}
-      try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); const v = k ? localStorage.getItem(k) : ''; if (k && k.startsWith('kenax_img_media_') && v && v.startsWith('data:image') && v.length !== 13075) byId.set(k.replace('kenax_img_media_',''), v); } } catch {}
-      try { for (const [id, v] of imageMediaMemoryCache.entries()) { if (v && v.startsWith('data:image') && v.length !== 13075) byId.set(id, v); } } catch {}
-      let pending = 0;
-      for (const [id, v] of byId.entries()) {
-        if (done.has(id)) continue;
-        pending++;
-        if (await syncMediaViaWorker(id, v)) { done.add(id); pending--; try { localStorage.setItem(doneKey, JSON.stringify([...done])); } catch {} }
-      }
-      console.info('[KenaX BD] media auto-sync v39', byId.size, 'found,', done.size, 'synced');
-      if (!pending) return;
-    } catch (err) { console.warn('[KenaX BD] media auto-sync failed', err); }
-    await new Promise(r => setTimeout(r, 8000));
+function showMediaSyncToast(text: string, kind: 'info' | 'ok' | 'error', onRetry?: () => void) {
+  if (typeof document === 'undefined') return;
+  let el = document.getElementById('kenax-media-sync-toast');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'kenax-media-sync-toast';
+    el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483647;max-width:min(92vw,420px);padding:12px 14px;border-radius:14px;font:14px/1.5 system-ui,sans-serif;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.35);display:flex;gap:10px;align-items:center';
+    document.body.appendChild(el);
   }
+  el.style.background = kind === 'ok' ? '#15803d' : kind === 'error' ? '#b91c1c' : '#1f2937';
+  el.textContent = '';
+  const span = document.createElement('span'); span.textContent = text; el.appendChild(span);
+  if (onRetry) {
+    const b = document.createElement('button'); b.textContent = 'আবার চেষ্টা';
+    b.style.cssText = 'flex:none;background:#fff;color:#111;border:0;border-radius:9px;padding:6px 10px;font-weight:700;cursor:pointer';
+    b.onclick = () => { el?.remove(); onRetry(); }; el.appendChild(b);
+  }
+  if (kind === 'ok') setTimeout(() => el?.remove(), 8000);
+}
+let _mediaAutoSyncRunning = false;
+export async function autoSyncIndexedDbMedia(force = false): Promise<void> {
+  if (_mediaAutoSyncRunning || typeof window === 'undefined') return;
+  if (!['gen-lang-client-0077501500.web.app','localhost','127.0.0.1'].includes(window.location.hostname)) return;
+  _mediaAutoSyncRunning = true;
+  try {
+    const doneKey = 'kenax_media_synced_v39';
+    const done = new Set<string>(force ? [] : JSON.parse(localStorage.getItem(doneKey) || '[]'));
+    const byId = new Map<string, string>();
+    let idbCount = 0, lsCount = 0;
+    try { for (const e of await getAllIdbEntries()) { const v = typeof e?.value === 'string' ? e.value : ''; if (String(e?.key||'').startsWith('kenax_img_media_') && v.startsWith('data:image') && v.length !== 13075) { byId.set(String(e.key).replace('kenax_img_media_',''), v); idbCount++; } } } catch {}
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); const v = k ? localStorage.getItem(k) : ''; if (k && k.startsWith('kenax_img_media_') && v && v.startsWith('data:image') && v.length !== 13075) { byId.set(k.replace('kenax_img_media_',''), v); lsCount++; } } } catch {}
+    try { for (const [id, v] of imageMediaMemoryCache.entries()) { if (v && v.startsWith('data:image') && v.length !== 13075) byId.set(id, v); } } catch {}
+    const pendingIds = [...byId.keys()].filter(id => !done.has(id));
+    console.info('[KenaX BD] media sync v40 found', byId.size, 'idb', idbCount, 'localStorage', lsCount, 'pending', pendingIds.length);
+    if (!byId.size) {
+      showMediaSyncToast('ছবি sync: এই browser-এ কোনো product ছবি পাওয়া যায়নি (0)। যে browser/profile-এ ছবি upload করেছিলেন, সেই TEST admin খুলুন।', 'error', () => autoSyncIndexedDbMedia(true));
+      return;
+    }
+    if (!pendingIds.length) {
+      showMediaSyncToast(`ছবি sync সম্পন্ন: ${byId.size}টি ছবি server-এ আছে।`, 'ok');
+      return;
+    }
+    let okCount = 0; const errors: string[] = [];
+    for (let i = 0; i < pendingIds.length; i++) {
+      const id = pendingIds[i];
+      showMediaSyncToast(`ছবি sync চলছে… ${i + 1}/${pendingIds.length} (মোট ${byId.size}টি পাওয়া গেছে)`, 'info');
+      const res = await syncMediaViaWorker(id, byId.get(id)!);
+      if (res.ok) { okCount++; done.add(id); try { localStorage.setItem(doneKey, JSON.stringify([...done])); } catch {} }
+      else errors.push(`${id}: ${res.error}`);
+    }
+    if (errors.length) {
+      console.warn('[KenaX BD] media sync v40 failures', errors);
+      showMediaSyncToast(`ছবি sync ব্যর্থ: ${okCount}টি হয়েছে, ${errors.length}টি হয়নি। ${errors[0]}`, 'error', () => autoSyncIndexedDbMedia(true));
+    } else {
+      showMediaSyncToast(`ছবি sync সম্পন্ন: ${okCount}টি ছবি server-এ উঠেছে। এখন Messenger-এ test করুন।`, 'ok');
+    }
+  } catch (err: any) {
+    console.warn('[KenaX BD] media sync v40 failed', err);
+    showMediaSyncToast(`ছবি sync ব্যর্থ: ${String(err?.message || err)}`, 'error', () => autoSyncIndexedDbMedia(true));
+  } finally { _mediaAutoSyncRunning = false; }
 }
 if (typeof window !== 'undefined') setTimeout(() => { autoSyncIndexedDbMedia(); }, 1500);
 
@@ -1061,7 +1103,7 @@ export async function saveOriginalImageMedia(mediaId: string, base64Data: string
       });
       return `media://productImageMedia/${mediaId}`;
     } catch (err) {
-      if (await syncMediaViaWorker(mediaId, base64Data)) return `media://productImageMedia/${mediaId}`;
+      if ((await syncMediaViaWorker(mediaId, base64Data)).ok) return `media://productImageMedia/${mediaId}`;
       console.error('[KenaX BD] Image media save FAILED (Firestore + Worker):', err);
       throw new Error('ছবি server-এ save হয়নি — আবার চেষ্টা করুন');
     }
@@ -1089,7 +1131,7 @@ export async function saveOriginalImageMedia(mediaId: string, base64Data: string
     }
     return `media://productImageMedia/${mediaId}`;
   } catch (err) {
-    if (await syncMediaViaWorker(mediaId, base64Data)) return `media://productImageMedia/${mediaId}`;
+    if ((await syncMediaViaWorker(mediaId, base64Data)).ok) return `media://productImageMedia/${mediaId}`;
     console.error('[KenaX BD] Chunked image media save FAILED (Firestore + Worker):', err);
     throw new Error('ছবি server-এ save হয়নি — আবার চেষ্টা করুন');
   }
