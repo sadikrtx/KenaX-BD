@@ -1389,10 +1389,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         </div>
       )}
 
-      {/* Clean Static Sub-Navigation (normal flow, clear spacing, zero clipping, mobile horizontal scroll with edge hint) */}
+      {/* Sub-Navigation: evenly distributed on desktop (no dead right gutter), horizontal snap-scroll on mobile */}
       <nav aria-label="চ্যাট বট বিভাগ" className="relative pt-1 pb-1">
         <div className="overflow-x-auto lg:overflow-visible scrollbar-none py-1 px-0.5 snap-x snap-proximity">
-          <div className="inline-flex lg:flex lg:flex-wrap items-center gap-1.5 p-1.5 rounded-[12px] bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 min-w-max lg:min-w-0 lg:w-full">
+          <div className="inline-flex lg:flex lg:flex-wrap lg:w-full items-center gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] min-w-max lg:min-w-0">
             {subTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeSubTab === tab.key;
@@ -1404,16 +1404,26 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => requestTabChange(tab.key)}
-                  className={`snap-start min-h-[40px] lg:min-h-[36px] px-3.5 rounded-[9px] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                  className={`snap-start lg:flex-1 lg:justify-center min-h-[44px] lg:min-h-[40px] px-3.5 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                     isActive
-                      ? 'bg-[#CCFBF1]/65 dark:bg-teal-900/40 text-[#0F766E] dark:text-teal-300 font-semibold border border-[#0F766E]/25'
-                      : 'text-[#374151] dark:text-slate-300 hover:bg-[#F9FAFB] dark:hover:bg-slate-800 border border-transparent'
+                      ? 'bg-[#0F766E] text-white font-semibold shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive ? 'text-white' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  />
                   <span>{tab.key === 'conversations' ? 'ইনবক্স' : tab.label}</span>
                   {showBadge && (
-                    <span className="ml-0.5 inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#0F766E] text-white text-[11px] font-semibold leading-none tabular-nums shrink-0">
+                    <span
+                      className={`ml-0.5 inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full text-[11px] font-semibold leading-none tabular-nums shrink-0 ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[#EA580C] text-white'
+                      }`}
+                    >
                       {toBnBadgeDigits(tab.badge as number)}
                     </span>
                   )}
@@ -1425,7 +1435,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         {/* Subtle scroll-edge fade hint on narrow screens only */}
         <div
           aria-hidden="true"
-          className="lg:hidden pointer-events-none absolute top-1 bottom-1 right-0 w-7 bg-gradient-to-l from-[#FFF9EC] dark:from-[#0B1120] to-transparent"
+          className="lg:hidden pointer-events-none absolute top-1 bottom-1 right-0 w-7 bg-gradient-to-l from-[#F4F6FA] dark:from-slate-950 to-transparent"
         />
       </nav>
 
@@ -1460,124 +1470,125 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           />
         )}
 
-          {(activeSubTab === 'settings' ||
-            activeSubTab === 'memory' ||
-            activeSubTab === 'knowledge' ||
-            activeSubTab === 'unanswered' ||
-            activeSubTab === 'orders') && (
-            <div className="w-full max-w-[960px] mx-auto pt-1 pb-6">
-              {activeSubTab === 'settings' && (
-                <ChatBotSettingsPanel
-                  brains={brains}
-                  aiKeyStatuses={aiKeyStatuses}
-                  engineCooldowns={overview?.cooldowns}
-                  siteSettings={siteSettings}
-                  products={products}
-                  currentStaff={currentStaff}
-                  draft={draft}
-                  onChangeDraft={(updater) => setDraft((prev) => updater(prev))}
-                  hasUnsavedChanges={hasUnsavedChanges}
-                  saving={savingSettings}
-                  lastSavedAt={siteSettings.aiBotPromptLastSavedAt}
-                  onSaveAll={handleSaveSettings}
-                  onCancelChanges={() => {
-                    const next = buildSettingsDraft(siteSettings);
-                    setDraft(next);
-                    setSavedSnapshot(JSON.stringify(next));
-                  }}
-                  onRunConnectionTest={handleRunConnectionTest}
-                  testingConnection={testingConnection}
-                  loadingOverview={loadingOverview}
-                  onNavigateToIntegration={onNavigateToIntegration}
-                  onRefreshOverview={loadOverview}
-                  testDataCounts={testDataCounts}
-                  purgingTestData={purgingTestData}
-                  onPurgeAllTestData={handlePurgeAllTestData}
-                  onActivateEngine={handleActivateEngine}
-                  activatingEngineId={activatingEngineId}
-                  onToggleEngineEnabled={handleToggleEngineEnabled}
-                  togglingEngineKey={togglingEngineKey}
-                  onDeleteEngineConnection={handleDeleteEngineConnection}
-                />
-              )}
+        {activeSubTab === 'settings' && (
+          <div className="w-full pt-1 pb-8">
+            <ChatBotSettingsPanel
+              brains={brains}
+              aiKeyStatuses={aiKeyStatuses}
+              engineCooldowns={overview?.cooldowns}
+              siteSettings={siteSettings}
+              products={products}
+              currentStaff={currentStaff}
+              draft={draft}
+              onChangeDraft={(updater) => setDraft((prev) => updater(prev))}
+              hasUnsavedChanges={hasUnsavedChanges}
+              saving={savingSettings}
+              lastSavedAt={siteSettings.aiBotPromptLastSavedAt}
+              onSaveAll={handleSaveSettings}
+              onCancelChanges={() => {
+                const next = buildSettingsDraft(siteSettings);
+                setDraft(next);
+                setSavedSnapshot(JSON.stringify(next));
+              }}
+              onRunConnectionTest={handleRunConnectionTest}
+              testingConnection={testingConnection}
+              loadingOverview={loadingOverview}
+              onNavigateToIntegration={onNavigateToIntegration}
+              onRefreshOverview={loadOverview}
+              testDataCounts={testDataCounts}
+              purgingTestData={purgingTestData}
+              onPurgeAllTestData={handlePurgeAllTestData}
+              onActivateEngine={handleActivateEngine}
+              activatingEngineId={activatingEngineId}
+              onToggleEngineEnabled={handleToggleEngineEnabled}
+              togglingEngineKey={togglingEngineKey}
+              onDeleteEngineConnection={handleDeleteEngineConnection}
+            />
+          </div>
+        )}
 
-              {activeSubTab === 'memory' && (
-                <ChatBotMemoryPanel
-                  retention={retention}
-                  orders={orders}
-                  siteSettings={siteSettings}
-                  activeBrain={activeBrain}
-                  loadingOverview={loadingOverview}
-                  onNavigateToStoreSettings={onNavigateToStoreSettings}
-                  onRetentionUpdated={(nextRet) =>
-                    setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
+        {(activeSubTab === 'memory' ||
+          activeSubTab === 'knowledge' ||
+          activeSubTab === 'unanswered' ||
+          activeSubTab === 'orders') && (
+          <div className="w-full max-w-[960px] mx-auto pt-1 pb-6">
+            {activeSubTab === 'memory' && (
+              <ChatBotMemoryPanel
+                retention={retention}
+                orders={orders}
+                siteSettings={siteSettings}
+                activeBrain={activeBrain}
+                loadingOverview={loadingOverview}
+                onNavigateToStoreSettings={onNavigateToStoreSettings}
+                onRetentionUpdated={(nextRet) =>
+                  setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
+                }
+              />
+            )}
+
+            {activeSubTab === 'knowledge' && (
+              <ChatBotKnowledgePanel
+                activeBrain={activeBrain}
+                loadingOverview={loadingOverview}
+                currentStaff={currentStaff}
+                onOpenConversation={handleOpenConversation}
+              />
+            )}
+
+            {activeSubTab === 'unanswered' && (
+              <ChatBotUnansweredPanel
+                fallbackMessage={fallbackMessage}
+                whatsappNumber={storeChannels.whatsappNumber}
+                onChangeFallbackMessage={setFallbackMessage}
+                onSaveFallbackMessage={handleSaveFallbackMessage}
+                savingFallback={savingFallback}
+                onOpenConversation={handleOpenConversation}
+                activeBrain={activeBrain}
+                storeName={siteSettings.storeName || 'KenaX BD'}
+                loadingOverview={loadingOverview}
+                onUnansweredCountChange={(count) => {
+                  setUnansweredTruthCount(count);
+                  setOverview((prev) =>
+                    prev && prev.unansweredOpen !== count
+                      ? { ...prev, unansweredOpen: count }
+                      : prev
+                  );
+                }}
+              />
+            )}
+
+            {activeSubTab === 'orders' && (
+              <ChatBotOrdersAnalyticsPanel
+                orders={orders}
+                activeBrain={activeBrain}
+                loadingOverview={loadingOverview}
+                unansweredCount={unansweredTruthCount}
+                analytics={
+                  overview?.analytics || {
+                    daily: [],
+                    byBot: [],
+                    totals: {
+                      conversations: 0,
+                      orders: 0,
+                      unanswered: 0,
+                      agentHandoffs: 0,
+                      conversionRate: 0,
+                    },
+                    deletedConversationIds: [],
                   }
-                />
-              )}
-
-              {activeSubTab === 'knowledge' && (
-                <ChatBotKnowledgePanel
-                  activeBrain={activeBrain}
-                  loadingOverview={loadingOverview}
-                  currentStaff={currentStaff}
-                  onOpenConversation={handleOpenConversation}
-                />
-              )}
-
-              {activeSubTab === 'unanswered' && (
-                <ChatBotUnansweredPanel
-                  fallbackMessage={fallbackMessage}
-                  whatsappNumber={storeChannels.whatsappNumber}
-                  onChangeFallbackMessage={setFallbackMessage}
-                  onSaveFallbackMessage={handleSaveFallbackMessage}
-                  savingFallback={savingFallback}
-                  onOpenConversation={handleOpenConversation}
-                  activeBrain={activeBrain}
-                  storeName={siteSettings.storeName || 'KenaX BD'}
-                  loadingOverview={loadingOverview}
-                  onUnansweredCountChange={(count) => {
-                    setUnansweredTruthCount(count);
-                    setOverview((prev) =>
-                      prev && prev.unansweredOpen !== count
-                        ? { ...prev, unansweredOpen: count }
-                        : prev
-                    );
-                  }}
-                />
-              )}
-
-              {activeSubTab === 'orders' && (
-                <ChatBotOrdersAnalyticsPanel
-                  orders={orders}
-                  activeBrain={activeBrain}
-                  loadingOverview={loadingOverview}
-                  unansweredCount={unansweredTruthCount}
-                  analytics={
-                    overview?.analytics || {
-                      daily: [],
-                      byBot: [],
-                      totals: {
-                        conversations: 0,
-                        orders: 0,
-                        unanswered: 0,
-                        agentHandoffs: 0,
-                        conversionRate: 0,
-                      },
-                      deletedConversationIds: [],
-                    }
-                  }
-                  dateFrom={dateFrom}
-                  dateTo={dateTo}
-                  onChangeDateRange={(from, to) => {
-                    setDateFrom(from);
-                    setDateTo(to);
-                  }}
-                  onOpenConversation={handleOpenConversation}
-                  onPrintInvoice={onPrintInvoice}
-                />
-              )}
-            </div>
-          )}
+                }
+                dateFrom={dateFrom}
+                dateTo={dateTo}
+                onChangeDateRange={(from, to) => {
+                  setDateFrom(from);
+                  setDateTo(to);
+                }}
+                onOpenConversation={handleOpenConversation}
+                onPrintInvoice={onPrintInvoice}
+              />
+            )}
+          </div>
+        )}
 
           {activeSubTab === 'negotiation' && (
             <ChatBotNegotiationPanel
