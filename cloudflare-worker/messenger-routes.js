@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v44-like-count-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v45-photo-context-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -1753,16 +1753,28 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
           if (sendResult.ok) { aiReplied++;
             if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(_contentKey, String(Date.now()), { expirationTtl: 120 }).catch(() => {}); }
-          // v29: product cards follow the text as a generic template
-          // (TEST only inside the sender; production untouched).
-          if (sendResult.ok && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
-            cardsResult = await sendMessengerProductCards(env, kvPrefix, psid, aiResult.productCards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` });
+          // v45 photo context: "er tar koyk ta pic deo" follow-up often
+          // returns NO productCards (AI asks which product), so photos
+          // never sent. Fall back to the last bot message's cards in
+          // this conversation = the product already under discussion.
+          const _photoAsk = /(ছবি|পিকচার|ফটো|photos?|pictures?|images?|chobi|pics?\b)/i.test(String(_effectiveText || webhookTranscript || text || ''));
+          let _cards = Array.isArray(aiResult?.productCards) ? aiResult.productCards : [];
+          if (_photoAsk && !_cards.length) {
+            try {
+              const _st2 = await loadConversationsStore(env, targetEnv, fetchImpl);
+              const _msgs2 = _st2.items.find((x) => x.id === convId)?.messages || [];
+              const _lastCards = [..._msgs2].reverse().find((m) => Array.isArray(m.productCards) && m.productCards.length);
+              if (_lastCards) _cards = _lastCards.productCards.slice(0, 1);
+            } catch {}
           }
-          // v34: customer explicitly asked for photos -> image attachments.
-          const _photoAsk = /(ছবি|পিকচার|ফটো|photo|picture|image|chobi|pic\b)/i.test(String(_effectiveText || webhookTranscript || text || ''));
-          if (sendResult.ok && _photoAsk && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
-            const ph = await sendMessengerProductPhotos(env, kvPrefix, psid, aiResult.productCards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` }).catch(() => null);
-            if (ph && !ph.ok) await sendMessengerText(env, kvPrefix, psid, 'দুঃখিত, এই পণ্যের ছবি এখন পাঠানো যাচ্ছে না। পণ্যের পেজে ছবি দেখতে পারবেন।', fetchImpl).catch(() => {});
+          // v29 cards; but on a photo ask send photos INSTEAD of repeating
+          // the carousel again (Sadik: বারবার card বিরক্তিকর).
+          if (sendResult.ok && _cards.length && !_photoAsk) {
+            cardsResult = await sendMessengerProductCards(env, kvPrefix, psid, _cards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` });
+          }
+          if (sendResult.ok && _photoAsk && _cards.length) {
+            const ph = await sendMessengerProductPhotos(env, kvPrefix, psid, _cards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` }).catch(() => null);
+            if (ph && !ph.ok && !ph.duplicate) await sendMessengerText(env, kvPrefix, psid, 'দুঃখিত, এই পণ্যের ছবি এখন পাঠানো যাচ্ছে না। পণ্যের পেজে ছবি দেখতে পারবেন।', fetchImpl).catch(() => {});
           }
         }
         // Tag channel + PSID so inbox shows Messenger label and staff reply routes back.
