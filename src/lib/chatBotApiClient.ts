@@ -2558,11 +2558,12 @@ export async function toggleCommentLikeApi(payload: {
     ? Number(rawCount)
     : NaN;
 
+  const finalLiked = typeof data.liked === 'boolean' ? data.liked : payload.liked;
   return {
     ok: true,
-    liked: typeof data.liked === 'boolean' ? data.liked : payload.liked,
+    liked: finalLiked,
     ...(Number.isFinite(numCount) && numCount >= 0
-      ? { likeCount: Math.floor(numCount) }
+      ? { likeCount: finalLiked ? Math.max(1, Math.floor(numCount)) : Math.floor(numCount) }
       : {}),
   };
 }

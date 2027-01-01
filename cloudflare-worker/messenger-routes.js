@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v43-nested-reply-like-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v44-like-count-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -523,8 +523,18 @@ async function fetchCommentReactions(cfg, commentId, fetchImpl) {
       })).filter((r) => r.id || r.name);
       const counts = {};
       for (const r of people) counts[r.type] = (counts[r.type] || 0) + 1;
-      const total = numOrUndef(data.summary?.total_count) ?? people.length;
-      const likedByPage = people.some((r) => pageIds(cfg).includes(r.id));
+      let total = numOrUndef(data.summary?.total_count) ?? people.length;
+      let likedByPage = people.some((r) => pageIds(cfg).includes(r.id));
+      // v44: Page's own Like often absent from reactions edge -> count stayed 0
+      // after successful Like. Comment object like_count/user_likes is truth.
+      try {
+        const cr = await fetchImpl(`${GRAPH}/${encodeURIComponent(id)}?fields=like_count,user_likes`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` }, ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(6000) } : {}) });
+        const cd = await cr.json().catch(() => null);
+        const lc = numOrUndef(cd?.like_count);
+        if (cr.ok && lc !== undefined && lc > (counts.LIKE || 0)) { total += lc - (counts.LIKE || 0); counts.LIKE = lc; }
+        if (cd?.user_likes === true) likedByPage = true;
+        if (likedByPage && !(counts.LIKE > 0)) { counts.LIKE = 1; total = Math.max(total, 1); }
+      } catch {}
       return { ok: true, usedCommentId: id, total, counts, people, likedByPage };
     } catch (e) { error = String(e?.message || e).slice(0, 220); }
   }
@@ -1267,7 +1277,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         if (resp.ok && data?.success !== false) {
           const rx = await fetchCommentReactions(cfg, id, fetchImpl);
           let likeCount;
-          if (rx?.ok) likeCount = rx.counts.LIKE || 0;
+          if (rx?.ok) { likeCount = rx.counts.LIKE || 0; if (wantLike && likeCount < 1) { likeCount = 1; rx.counts.LIKE = 1; rx.total = Math.max(rx.total || 0, 1); rx.likedByPage = true; } }
           if (conv) {
             const fresh = await loadConversationsStore(env, targetEnv, fetchImpl).catch(() => null);
             const target = fresh && (fresh.items || []).find((c) => c.id === conv.id);
