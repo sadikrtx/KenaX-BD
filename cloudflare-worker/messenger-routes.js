@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v16-commentpic-inline-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v17-commentpic-auththrottle-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -598,6 +598,7 @@ function withTimeout(promise, ms, label) {
   ]);
 }
 let lastInlinePicAt = 0;
+let lastAuthFailWriteAt = 0;
 // Inline (awaited, timeout-bound) pic backfill, at most once per 45s per
 // isolate. Background-only triggering produced NO debug record at all
 // through v15 -- even an unauthenticated probe that should record an auth
@@ -605,10 +606,28 @@ let lastInlinePicAt = 0;
 // run inline on the admin load itself (max ~6s once, frontend timeout is
 // 10s; the 6s poll cycle otherwise stays background-only). Poll + voice
 // remain background. Returns stage debug or null when throttled.
+//
+// v17: an AUTH-FAILED load must not burn the 45s throttle. The inbox's
+// first conversations request often goes out before the staff token is
+// ready (diagnostics v16: lastInboxTrigger authOk:false,
+// authReason:"missing_bearer", lastCommentPicBackfill still null); the
+// frontend then retries with a fresh token seconds later, but v16 had
+// already stamped lastInlinePicAt on the failed attempt, so the
+// authenticated retry was throttled and the pic stages never ran inline
+// (background fallback does not land). Only an auth-ok run stamps it.
 async function runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname, auth }) {
+  if (!auth?.ok) {
+    if (Date.now() - lastAuthFailWriteAt < 60000) return null;
+    lastAuthFailWriteAt = Date.now();
+    const failDebug = { at: new Date().toISOString(), pathname, inline: true, authOk: false, authReason: String(auth?.reason || 'unauthorized'), stages: {} };
+    failDebug.debugWriteError = await saveMessengerMetaDebug(env, kvPrefix, { lastInboxTrigger: failDebug, lastAdminAuthFailure: { at: failDebug.at, path: pathname, reason: failDebug.authReason } });
+    // Null, not failDebug: callers treat a truthy return as "inline pic
+    // ran" and would suppress the background pic stages for this load.
+    return null;
+  }
   if (Date.now() - lastInlinePicAt < 45000) return null;
   lastInlinePicAt = Date.now();
-  const triggerDebug = { at: new Date().toISOString(), pathname, inline: true, authOk: Boolean(auth?.ok), authReason: auth?.ok ? '' : String(auth?.reason || 'unauthorized'), stages: {} };
+  const triggerDebug = { at: new Date().toISOString(), pathname, inline: true, authOk: true, authReason: '', stages: {} };
   if (auth?.ok) {
     try { triggerDebug.stages.profilePic = await withTimeout(backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), 3000, 'profile_pic'); }
     catch (e) { triggerDebug.stages.profilePicError = String(e?.message || e).slice(0, 220); }
