@@ -3653,7 +3653,7 @@ export async function handleAiAndChatRoutes({
     let settings = body.botSettings || body.settings || {};
     // Messenger (unified inbox): no frontend payload — enrich server-side
     // with live catalog + shop facts, same grounding as the website widget.
-    if ((body.channel === 'messenger' || body.channel === 'comment') && (!Array.isArray(body.productsList) || !body.shopMemory)) {
+    if ((body.channel === 'messenger' || body.channel === 'comment' || body.channel === 'whatsapp') && (!Array.isArray(body.productsList) || !body.shopMemory)) {
       const grounding = await loadMessengerGrounding(env, bucket, fetchImpl);
       if (!Array.isArray(body.productsList)) body.productsList = grounding.productsList;
       if (!body.shopMemory) body.shopMemory = grounding.shopMemory;
@@ -3669,8 +3669,57 @@ export async function handleAiAndChatRoutes({
     const mergedRules = body.rules ? { ...rulesStore, rules: body.rules } : rulesStore;
     const isTestTurn = Boolean(body.isTest ?? bucket === 'test');
     const productsList = Array.isArray(body.productsList) ? body.productsList : [];
-    const sessionMemory = body.sessionMemory && typeof body.sessionMemory === 'object' ? body.sessionMemory : {};
+    const sessionMemory = body.sessionMemory && typeof body.sessionMemory === 'object' ? { ...body.sessionMemory } : {};
     const shopMemory = body.shopMemory && typeof body.shopMemory === 'object' ? body.shopMemory : {};
+
+    // v50 conversation memory (owner rule): Messenger/WhatsApp/comment payloads
+    // carry no history/sessionMemory, so every message looked like a brand-new
+    // chat and the AI kept asking "kon product?" even after the customer named
+    // it above. Load THIS conversation from the shared store and feed the last
+    // messages + last discussed product as memory, like a human continuing
+    // the same chat. Own conversation only — never another customer's thread.
+    if ((!Array.isArray(body.history) || body.history.length === 0) && body.conversationId) {
+      try {
+        const convStore = await loadConversationsStore(env, bucket, fetchImpl);
+        const conv = (convStore.items || []).find((c) => String(c.id) === String(body.conversationId));
+        if (conv && Array.isArray(conv.messages) && conv.messages.length > 0) {
+          const qNow = String(body.message || body.question || '').trim();
+          const msgs = conv.messages.filter((m) => m && (String(m.text || '').trim() || (Array.isArray(m.productCards) && m.productCards.length)));
+          // Drop trailing copy/copies of the current customer message (webhook
+          // stores it before generation); it is the question, not history.
+          while (msgs.length && msgs[msgs.length - 1].sender === 'customer' && qNow && (String(msgs[msgs.length - 1].text || '').trim() === qNow || qNow.includes(String(msgs[msgs.length - 1].text || '').trim()))) msgs.pop();
+          body.history = msgs.slice(-20).map((m) => {
+            const cards = Array.isArray(m.productCards) ? m.productCards.map((c) => c?.name).filter(Boolean) : [];
+            const who = m.sender === 'customer' ? 'customer' : m.sender === 'staff' ? 'shop staff' : 'shop';
+            return { role: who, text: `${String(m.text || '').slice(0, 400)}${cards.length ? ` [shown product card: ${cards.join(', ')}]` : ''}`.trim() };
+          }).filter((m) => m.text);
+          if (!body.customerName && conv.customerName) body.customerName = conv.customerName;
+          // Last discussed product: newest shown card first, else newest
+          // catalog product named in the thread (customer or shop message).
+          if (!sessionMemory.activeProductId && !sessionMemory.activeProductName) {
+            let found = null;
+            for (let i = msgs.length - 1; i >= 0 && !found; i--) {
+              const cards = Array.isArray(msgs[i].productCards) ? msgs[i].productCards : [];
+              if (cards.length && (cards[0]?.id || cards[0]?.name)) found = cards[0];
+            }
+            if (!found && productsList.length) {
+              for (let i = msgs.length - 1; i >= 0 && !found; i--) {
+                const t = String(msgs[i].text || '').toLowerCase();
+                let bestLen = 0;
+                for (const p of productsList) {
+                  const nm = String(p?.name || '').trim().toLowerCase();
+                  if (nm.length >= 4 && t.includes(nm) && nm.length > bestLen) { found = p; bestLen = nm.length; }
+                }
+              }
+            }
+            if (found) {
+              if (found.id) sessionMemory.activeProductId = found.id;
+              if (found.name) { sessionMemory.activeProductName = found.name; sessionMemory.lastMentionedProducts = [found.name]; }
+            }
+          }
+        }
+      } catch {}
+    }
 
     // Privacy guard: NEVER reveal or look up another customer's phone/name/address/orders.
     const verifiedSessionPhone = normalizeBdPhone11(body.customerPhone || body.orderContext?.customerMobile || '');
@@ -3717,6 +3766,18 @@ export async function handleAiAndChatRoutes({
 
     const findProductBySessionContext = () => {
       if (productsList.length === 0) return null;
+      // Discussed product wins over a colour word: "lal colour ache?" about
+      // the Katua must not jump to some other red product in the catalog.
+      const activeIdFirst = sessionMemory.activeProductId;
+      if (activeIdFirst) {
+        const byIdFirst = productsList.find((p) => String(p?.id) === String(activeIdFirst));
+        if (byIdFirst) return byIdFirst;
+      }
+      const activeNameFirst = String(sessionMemory.activeProductName || '').toLowerCase();
+      if (activeNameFirst) {
+        const byNameFirst = productsList.find((p) => String(p?.name || '').toLowerCase() === activeNameFirst);
+        if (byNameFirst) return byNameFirst;
+      }
       if (detectedColor) {
         const colorMatch = productsList.find((p) => {
           const hay = [
@@ -3784,7 +3845,7 @@ export async function handleAiAndChatRoutes({
     const resolvedProduct = findDirectCatalogProduct() || resolvedSessionProduct;
     const isPriceOrStockQuery =
       Boolean(resolvedProduct) &&
-      /(দাম\s*কত|দাম|কত\s*টাকা|price|cost|স্টক|stock|আছে\s*কিনা|available)/i.test(question);
+      /(দাম\s*কত|দাম|কত\s*টাকা|price|cost|\bdam\b|স্টক|stock|আছে\s*কিনা|available|ache\s*ki|ase\s*ki)/i.test(question);
 
     const hasConfiguredInsideFee =
       shopMemory.insideDhakaFee !== undefined && shopMemory.insideDhakaFee !== null && Number.isFinite(Number(shopMemory.insideDhakaFee)) ||
@@ -3848,11 +3909,11 @@ export async function handleAiAndChatRoutes({
     const ruleHit = isOtherCustomerProbe ? { matched: false } : evaluateRulesOnWorker(question, mergedRules, productsList);
 
     const isRomanBangla = !/[\u0980-\u09FF]/.test(question) && /\b(ache|ase|koto|dam|ki|na|hobe|lagbe|chai|den|din|bhai|apu|vai|chobi|rong|colour|color)\b/i.test(question);
-    const historyText = (Array.isArray(body.history)?body.history:Array.isArray(body.recentMessages)?body.recentMessages:[]).slice(-8).map(m=>`${m.role||m.sender||'customer'}: ${String(m.text||m.content||'').slice(0,300)}`).join('\n');
+    const historyText = (Array.isArray(body.history)?body.history:Array.isArray(body.recentMessages)?body.recentMessages:[]).slice(-16).map(m=>`${m.role||m.sender||'customer'}: ${String(m.text||m.content||'').slice(0,400)}`).join('\n');
     const politeInstruction =
       'HUMAN CONVERSATION (owner rule, strict): Talk like a normal human shop person, the way people chat — first normal conversation, then only what the customer needs. Answer ONLY what was asked, nothing extra: price ONLY if they ask price, stock ONLY if they ask stock/available, delivery/payment ONLY if asked, order steps/name-address ONLY if they say they want to order/buy. Never volunteer price, never push order, never repeat a product card offer, never restart with greeting/welcome mid-conversation (greet only if customer greets or it is the very first message). Address as আপনি/apni. STYLE MIRROR: SAME script and length as customer — Roman Bangla (ache ki, dam koto) -> short Roman Bangla, Bangla script -> Bangla, English -> English. Short message -> 1-2 short sentences, no formal essay, no repeating same sentence/price. Context: eta/ota/ওটা/এটা and follow-ups (colour? size? dam? chobi?) refer to the last product discussed — remember it, never ask again which product if context names it. COLOUR/SIZE: answer ONLY from that product catalog data; if absent say honestly ei product-e oi colour/size nei ba confirm kora nei — never invent, never answer a different product. PHOTO: if customer asks photo, photos are sent — say chobi pathalam; never say photo unavailable while sending, never contradict. Complete every sentence. Never rude. Complaint -> sorry first, then help.' +
       (isRomanBangla ? ' Customer wrote Roman Bangla: your whole reply MUST be Roman Bangla.' : '') +
-      (historyText ? `\nRecent conversation (context, oldest first):\n${historyText}` : '') +
+      (historyText ? `\nCONVERSATION MEMORY — this is the SAME customer and SAME ongoing chat, oldest first. Remember everything already said: product discussed, colour/size asked, name/address given, what you already answered. Continue from there like a human; never restart, never re-ask what is already in this history, never ask which product when history names/shows it. eta/ota/oi ta/er tar/ager ta/this one = the last product discussed or shown. If the customer changes topic, follow the new topic.\nRecent conversation:\n${historyText}` : '') +
       (body.channel === 'comment' ? ' This is a public comment: keep the reply shorter, and move personal/order details to inbox.' : '');
     const groundingInstruction =
       politeInstruction + ' STRICT GROUNDING RULES: Answer ONLY using the live catalog, configured store facts, active-engine knowledge base, and verified returning customer memory provided below. NEVER invent prices, stock counts, discounts, free-delivery thresholds, courier names, payment phone numbers, delivery times, or order statuses. Reply concisely in the customer\'s language (Bangla if Bangla). If the answer is not in the provided facts, state honestly that you are not sure and offer human agent help.';
