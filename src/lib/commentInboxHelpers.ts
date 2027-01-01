@@ -292,13 +292,16 @@ function normalizeReactionsPayload(
   };
 
   ingestCounts(rawSummary?.byType as Partial<Record<string, number>> | undefined);
+  ingestCounts(rawSummary?.counts as Partial<Record<string, number>> | undefined);
   ingestCounts(rawCounts);
 
   const reactorsInput = Array.isArray(rawSummary?.reactors)
     ? rawSummary!.reactors
-    : Array.isArray(rawReactors)
-      ? rawReactors
-      : [];
+    : Array.isArray(rawSummary?.people)
+      ? rawSummary!.people
+      : Array.isArray(rawReactors)
+        ? rawReactors
+        : [];
 
   const reactors: NormalizedReactionReactor[] = [];
   const seenReactors = new Set<string>();
@@ -311,7 +314,9 @@ function normalizeReactionsPayload(
     const rawId = String(entry.id || `${name}-${type}-${idx}`).trim();
     if (seenReactors.has(rawId)) continue;
     seenReactors.add(rawId);
-    const picCand = String(entry.avatarUrl || entry.profilePictureUrl || '').trim();
+    const picCand = String(
+      entry.avatarUrl || entry.profilePictureUrl || entry.pictureUrl || ''
+    ).trim();
     reactors.push({
       id: rawId,
       name,
@@ -336,7 +341,7 @@ function normalizeReactionsPayload(
     .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.type.localeCompare(b.type)));
 
   const typesSum = types.reduce((acc, item) => acc + item.count, 0);
-  const explicitTotal = sanitizeOptionalCount(rawSummary?.totalCount);
+  const explicitTotal = sanitizeOptionalCount(rawSummary?.totalCount ?? rawSummary?.total);
   const totalCount =
     explicitTotal !== undefined
       ? explicitTotal
@@ -361,12 +366,23 @@ export function resolveCommentReactions(
   source?: Partial<ChatBotConversation & ChatBotMessage> | null
 ): NormalizedReactionsData | null {
   if (!source) return null;
-  const summary =
+  const baseSummary =
     source.reactions || source.reactionSummary || source.commentReactions || null;
+  const mergedSummary: CommentReactionsSummary | null =
+    baseSummary || source.commentReactionTotal !== undefined
+      ? {
+          ...(baseSummary || {}),
+          ...(baseSummary?.totalCount === undefined &&
+          baseSummary?.total === undefined &&
+          source.commentReactionTotal !== undefined
+            ? { totalCount: source.commentReactionTotal }
+            : {}),
+        }
+      : null;
   return normalizeReactionsPayload(
-    summary,
-    source.reactionCounts || null,
-    source.reactors || null
+    mergedSummary,
+    source.reactionCounts || source.commentReactionCounts || null,
+    source.reactors || source.commentLikers || null
   );
 }
 
@@ -718,11 +734,32 @@ export interface CommentPostGroup {
   visibleCommentCount: number;
 }
 
+export function resolveCommentPostId(conv?: Partial<ChatBotConversation> | null): string {
+  if (!conv) return '';
+  const explicit = String(conv.postId || '').trim();
+  if (explicit) return explicit;
+  const cid = String(conv.commentId || '').trim();
+  if (cid.includes('_')) {
+    const parts = cid.split('_').filter(Boolean);
+    if (parts.length >= 2) {
+      // Facebook Graph comment IDs are either "{postId}_{commentId}" or "{pageId}_{postId}_{commentId}"
+      const candidate = parts.length === 2 ? parts[0] : parts.slice(0, -1).join('_');
+      if (/^\d{5,}$/.test(candidate.replace(/_/g, ''))) return candidate;
+    }
+  }
+  return '';
+}
+
+export function resolveCommentPostTitle(conv?: Partial<ChatBotConversation> | null): string {
+  if (!conv) return '';
+  return String(conv.postTitle || conv.postMessage || conv.videoTitle || '').trim();
+}
+
 export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPostGroup[] {
   const byKey = new Map<string, ChatBotConversation[]>();
   for (const c of comments || []) {
     if (!c || !isCommentConversation(c)) continue;
-    const rawPostId = String(c.postId || '').trim();
+    const rawPostId = resolveCommentPostId(c);
     const key = rawPostId || UNKNOWN_COMMENT_POST_KEY;
     const bucket = byKey.get(key);
     if (bucket) bucket.push(c);
@@ -738,7 +775,7 @@ export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPos
       return String(a.id || '').localeCompare(String(b.id || ''));
     });
 
-    let postTitle = isUnknownPost ? UNKNOWN_COMMENT_POST_TITLE : '';
+    let postTitle = '';
     let postImageUrl: string | undefined;
     let postUrl: string | undefined;
     let postAuthorName: string | undefined;
@@ -768,8 +805,8 @@ export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPos
         if (replyState.hasPrivateReply) privateRepliedCount += 1;
       }
 
-      if (!isUnknownPost && !postTitle) {
-        const candidateTitle = String(c.postTitle || c.videoTitle || '').trim();
+      if (!postTitle) {
+        const candidateTitle = resolveCommentPostTitle(c);
         if (candidateTitle) postTitle = candidateTitle;
       }
       if (!postImageUrl && isSafeHttpUrl(c.postImageUrl)) {

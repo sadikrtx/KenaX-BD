@@ -2764,6 +2764,39 @@ export interface ChatBotMessage {
   profile_picture_url?: string;
   profile_picture?: string | { url?: string };
   pictureUrl?: string;
+  reactions?: CommentReactionsSummary;
+  reactionSummary?: CommentReactionsSummary;
+  commentReactions?: CommentReactionsSummary;
+  reactionCounts?: Partial<Record<string, number>>;
+  reactors?: CommentReactionUser[];
+}
+
+export type FacebookReactionType =
+  | 'LIKE'
+  | 'LOVE'
+  | 'CARE'
+  | 'HAHA'
+  | 'WOW'
+  | 'SAD'
+  | 'ANGRY';
+
+export interface CommentReactionUser {
+  id?: string;
+  name?: string;
+  type?: FacebookReactionType | string;
+  avatarUrl?: string;
+  profilePictureUrl?: string;
+  pictureUrl?: string;
+}
+
+export interface CommentReactionsSummary {
+  totalCount?: number;
+  total?: number;
+  byType?: Partial<Record<FacebookReactionType | string, number>>;
+  counts?: Partial<Record<FacebookReactionType | string, number>>;
+  reactors?: CommentReactionUser[];
+  people?: CommentReactionUser[];
+  updatedAt?: string;
 }
 
 export type AiAssistantProviderKey =
@@ -2891,11 +2924,14 @@ export interface ChatBotConversation {
   commentId?: string;
   postId?: string;
   postTitle?: string;
+  postMessage?: string;
   postImageUrl?: string;
   postUrl?: string;
   commentUrl?: string;
   videoTitle?: string;
   isComment?: boolean;
+  commentCreatedAt?: string;
+  created_time?: string;
   postLikeCount?: number;
   postCommentCount?: number;
   postShareCount?: number;
@@ -2904,7 +2940,12 @@ export interface ChatBotConversation {
   commentLikedByPage?: boolean;
   likedByPage?: boolean;
   pageLiked?: boolean;
-  commentReactions?: { total: number; counts: Record<string, number>; people: Array<{ id: string; name: string; type: string; pictureUrl?: string }>; updatedAt?: string };
+  reactions?: CommentReactionsSummary;
+  reactionSummary?: CommentReactionsSummary;
+  commentReactions?: CommentReactionsSummary;
+  reactionCounts?: Partial<Record<string, number>>;
+  reactors?: CommentReactionUser[];
+  postReactions?: CommentReactionsSummary;
   commentReactionCounts?: Record<string, number>;
   commentReactionTotal?: number;
   commentLikers?: Array<{ id: string; name: string; type: string; pictureUrl?: string }>;

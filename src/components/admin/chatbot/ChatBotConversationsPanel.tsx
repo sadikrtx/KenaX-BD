@@ -33,6 +33,8 @@ import {
   Zap,
   ChevronRight,
   MessageSquareText,
+  ThumbsUp,
+  Share2,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
@@ -192,6 +194,7 @@ import {
   formatRelativeBanglaTime,
   groupCommentsByPost,
   isCommentConversation,
+  resolveCommentPostId,
   type CommentOrderPrefillPayload,
   type CommentSortKey,
   type CommentStatusFilterKey,
@@ -326,26 +329,39 @@ const CommentPostThumbnail: React.FC<{
   isUnknownPost?: boolean;
 }> = ({ url, title, authorName, isUnknownPost }) => {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     setFailed(false);
+    setLoaded(false);
   }, [url]);
   if (url && !failed) {
     return (
-      <img
-        src={url}
-        alt={title}
-        loading="lazy"
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className="w-12 h-12 rounded-xl object-cover border border-[#E5EAF1] dark:border-slate-700 shrink-0 bg-[#F1F5F9] dark:bg-slate-800"
-      />
+      <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden border border-[#E5EAF1] dark:border-slate-700 shrink-0 bg-[#F1F5F9] dark:bg-slate-800">
+        {!loaded && (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-slate-200/70 dark:bg-slate-700/60 animate-pulse"
+          />
+        )}
+        <img
+          src={url}
+          alt={title}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
+          className={`w-full h-full object-cover transition-opacity duration-300 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      </div>
     );
   }
   const monogram = (String(authorName || title || 'পো').trim()[0] || 'পো').toUpperCase();
   return (
     <div
       aria-hidden="true"
-      className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 select-none ${
+      className={`w-12 h-12 sm:w-14 sm:h-14 rounded-xl border flex items-center justify-center shrink-0 select-none ${
         isUnknownPost
           ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
           : 'bg-amber-50 dark:bg-amber-950/45 border-amber-200/80 dark:border-amber-800/60 text-amber-800 dark:text-amber-300'
@@ -354,7 +370,7 @@ const CommentPostThumbnail: React.FC<{
       {isUnknownPost ? (
         <MessageSquareText className="w-5 h-5" strokeWidth={1.7} />
       ) : (
-        <span className="text-[16px] font-bold leading-none">{monogram}</span>
+        <span className="text-[17px] font-bold leading-none">{monogram}</span>
       )}
     </div>
   );
@@ -617,7 +633,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     );
     if (matched) {
       if (isCommentConversation(matched)) {
-        const postKey = String(matched.postId || '').trim() || UNKNOWN_COMMENT_POST_KEY;
+        const postKey = resolveCommentPostId(matched) || UNKNOWN_COMMENT_POST_KEY;
         setActiveChannel('comments');
         setSelectedCommentPostKey(postKey);
         setHighlightCommentId(matched.id);
@@ -925,8 +941,29 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 ...(c.postReactions === undefined && prevEntry?.postReactions !== undefined
                   ? { postReactions: prevEntry.postReactions }
                   : {}),
+                ...(c.postId === undefined && prevEntry?.postId !== undefined
+                  ? { postId: prevEntry.postId }
+                  : {}),
+                ...(c.postTitle === undefined && prevEntry?.postTitle !== undefined
+                  ? { postTitle: prevEntry.postTitle }
+                  : {}),
                 ...(c.postMessage === undefined && prevEntry?.postMessage !== undefined
                   ? { postMessage: prevEntry.postMessage }
+                  : {}),
+                ...(c.postImageUrl === undefined && prevEntry?.postImageUrl !== undefined
+                  ? { postImageUrl: prevEntry.postImageUrl }
+                  : {}),
+                ...(c.postUrl === undefined && prevEntry?.postUrl !== undefined
+                  ? { postUrl: prevEntry.postUrl }
+                  : {}),
+                ...(c.postLikeCount === undefined && prevEntry?.postLikeCount !== undefined
+                  ? { postLikeCount: prevEntry.postLikeCount }
+                  : {}),
+                ...(c.postCommentCount === undefined && prevEntry?.postCommentCount !== undefined
+                  ? { postCommentCount: prevEntry.postCommentCount }
+                  : {}),
+                ...(c.postShareCount === undefined && prevEntry?.postShareCount !== undefined
+                  ? { postShareCount: prevEntry.postShareCount }
                   : {}),
                 ...(c.replyStatus === undefined && prevEntry?.replyStatus !== undefined
                   ? { replyStatus: prevEntry.replyStatus }
@@ -958,7 +995,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           didInitialAutoSelectRef.current = true;
           const targetOpen = list.find((c) => c.id === initialOpenConversationId);
           if (targetOpen && isCommentConversation(targetOpen)) {
-            const postKey = String(targetOpen.postId || '').trim() || UNKNOWN_COMMENT_POST_KEY;
+            const postKey = resolveCommentPostId(targetOpen) || UNKNOWN_COMMENT_POST_KEY;
             setActiveChannel('comments');
             setSelectedCommentPostKey(postKey);
             setHighlightCommentId(targetOpen.id);
@@ -2722,7 +2759,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         setHighlightCommentId(null);
                         setMobileShowCommentPost(true);
                       }}
-                      className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-start gap-3 border ${
+                      className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-start gap-3 border font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] [letter-spacing:0] ${
                         isSelected
                           ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/70 border-l-[3px] border-l-amber-500 shadow-[0_2px_10px_rgba(217,119,6,0.08)]'
                           : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-800 hover:border-amber-300/70 hover:bg-amber-50/20 dark:hover:bg-slate-800/70'
@@ -2737,44 +2774,53 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
                       <div className="flex-1 min-w-0 space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-[13px] font-bold text-[#0F172A] dark:text-white leading-snug line-clamp-2 break-words">
+                          <h3 className="text-[14px] font-semibold text-[#0F172A] dark:text-white leading-[1.45] line-clamp-2 break-words">
                             {group.postTitle}
                           </h3>
                           {latestTimeLabel && (
-                            <span className="text-[10.5px] text-[#94A3B8] shrink-0 tabular-nums mt-0.5">
+                            <span className="text-[11.5px] text-[#64748B] dark:text-slate-400 shrink-0 tabular-nums mt-0.5">
                               {latestTimeLabel}
                             </span>
                           )}
                         </div>
 
                         {group.postStats.hasAny && (
-                          <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#475569] dark:text-slate-300 tabular-nums leading-[1.4]">
                             {group.postStats.likeCount !== undefined && (
-                              <span>লাইক {toBanglaDigits(group.postStats.likeCount)}</span>
+                              <span className="inline-flex items-center gap-1">
+                                <ThumbsUp className="w-3 h-3 text-[#64748B] dark:text-slate-400 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                                <span>লাইক {toBanglaDigits(group.postStats.likeCount)}</span>
+                              </span>
                             )}
                             {group.postStats.commentCount !== undefined && (
-                              <span>কমেন্ট {toBanglaDigits(group.postStats.commentCount)}</span>
+                              <span className="inline-flex items-center gap-1">
+                                <MessageSquare className="w-3 h-3 text-[#64748B] dark:text-slate-400 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                                <span>কমেন্ট {toBanglaDigits(group.postStats.commentCount)}</span>
+                              </span>
                             )}
                             {group.postStats.shareCount !== undefined && (
-                              <span>শেয়ার {toBanglaDigits(group.postStats.shareCount)}</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Share2 className="w-3 h-3 text-[#64748B] dark:text-slate-400 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                                <span>শেয়ার {toBanglaDigits(group.postStats.shareCount)}</span>
+                              </span>
                             )}
                           </div>
                         )}
 
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-[11px] font-medium text-[#334155] dark:text-slate-300 tabular-nums">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-[11.5px] font-medium text-[#334155] dark:text-slate-300 tabular-nums">
                             এই পোস্টে {toBanglaDigits(displayCount)}টি কমেন্ট
                           </span>
                           {group.unansweredCount > 0 && (
                             <span
                               data-testid={`comment-post-unanswered-${group.groupKey}`}
-                              className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-[11px] font-bold text-amber-800 dark:text-amber-300 tabular-nums"
+                              className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/60 border border-[#FED7AA] dark:border-orange-900/60 text-[11.5px] font-semibold text-[#C2410C] dark:text-orange-300 tabular-nums"
                             >
                               উত্তর বাকি {toBanglaDigits(group.unansweredCount)}টি
                             </span>
                           )}
                           {group.hiddenCount > 0 && displayCount === 0 && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11.5px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
                               লুকানো {toBanglaDigits(group.hiddenCount)}টি
                             </span>
                           )}
@@ -2904,6 +2950,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           {isCommentsView ? (
             selectedPostGroup ? (
               <CommentPostView
+                key={selectedPostGroup.groupKey}
                 postGroup={selectedPostGroup}
                 orders={orders}
                 siteSettings={siteSettings}

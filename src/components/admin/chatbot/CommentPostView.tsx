@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUpDown,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -9,15 +10,15 @@ import {
   Eye,
   EyeOff,
   FileText,
-  Image as ImageIcon,
   Loader2,
-  MessageCircle,
+  MessageSquare,
   MessageSquareText,
   Paperclip,
   RotateCcw,
   Search,
   Send,
   Settings,
+  Share2,
   ShoppingBag,
   Smile,
   ThumbsUp,
@@ -34,7 +35,6 @@ import type {
   StaffUser,
 } from '../../../types';
 import { CustomerAvatar } from '../../chat/CustomerAvatar';
-import { ChannelBadgeIcon } from '../../chat/ChannelBadgeIcon';
 import { resolveCustomerDisplayName } from '../../../lib/chatBotChannelHelpers';
 import { dedupeConversationMessages } from '../../../lib/chatBotUnifiedSync';
 import {
@@ -84,6 +84,53 @@ const STATUS_FILTER_ORDER: CommentStatusFilterKey[] = [
   'hidden',
 ];
 
+const BANG_FONT_CLASS =
+  "font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] [letter-spacing:0]";
+
+/** Recognizable Messenger bubble + bolt mark (private reply goes to Messenger) */
+const MessengerMarkIcon: React.FC<{ className?: string }> = ({ className = 'w-[18px] h-[18px]' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M12 2C6.477 2 2 6.145 2 11.243c0 2.91 1.454 5.504 3.726 7.2V22l3.405-1.869c.909.252 1.871.388 2.869.388 5.523 0 10-4.145 10-9.276S17.523 2 12 2zm1.003 12.466l-2.548-2.717-4.97 2.717 5.467-5.805 2.61 2.717 4.908-2.717-5.467 5.805z" />
+  </svg>
+);
+
+/** Recognizable Facebook "f" mark (opens comment on Facebook) */
+const FacebookMarkIcon: React.FC<{ className?: string }> = ({ className = 'w-[17px] h-[17px]' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M13.5 21v-7.5H16l.375-3H13.5V8.625c0-.868.241-1.46 1.486-1.46h1.588V4.484A21.4 21.4 0 0014.26 4.37c-2.29 0-3.858 1.398-3.858 3.965V10.5H7.875v3h2.527V21h3.098z" />
+  </svg>
+);
+
+/** Accessible hover/focus Bangla tooltip wrapping each icon-only action button */
+const IconActionTooltip: React.FC<{
+  label: string;
+  children: React.ReactNode;
+}> = ({ label, children }) => (
+  <span className="relative inline-flex group/tip">
+    {children}
+    <span
+      role="tooltip"
+      className={`${BANG_FONT_CLASS} pointer-events-none select-none absolute left-1/2 -translate-x-1/2 bottom-full mb-2 z-30 whitespace-nowrap rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2.5 py-1 text-[12px] font-medium leading-[1.3] shadow-md opacity-0 translate-y-1 transition-all duration-150 group-hover/tip:opacity-100 group-hover/tip:translate-y-0 group-focus-within/tip:opacity-100 group-focus-within/tip:translate-y-0`}
+    >
+      {label}
+      <span
+        aria-hidden="true"
+        className="absolute left-1/2 -translate-x-1/2 top-full w-0 h-0 border-x-4 border-x-transparent border-t-4 border-t-slate-900 dark:border-t-slate-100"
+      />
+    </span>
+  </span>
+);
+
 export interface CommentReplyTarget {
   conversationId: string;
   commentId: string;
@@ -112,7 +159,6 @@ export interface CommentPostViewProps {
   onClearHighlight?: () => void;
   onBackToPostList: () => void;
   onOpenQuickReplySettings?: () => void;
-  // Actions (all strictly honest — throw on failure / not-connected)
   onToggleCommentLike: (payload: {
     conversationId: string;
     commentId: string;
@@ -140,12 +186,15 @@ function getRealNestedReplyCommentId(reply: ChatBotMessage): string | null {
   const explicit = String(reply.commentId || '').trim();
   if (explicit) return explicit;
   const rawId = String(reply.id || '').trim();
-  // Synthetic local optimistic IDs (staff-..., pr-..., ai-...) are not Facebook comment IDs
   if (!rawId || /^(staff|pr|ai|local|tmp)-/i.test(rawId)) return null;
   if (reply.externalMessageId && String(reply.externalMessageId).trim()) {
     return String(reply.externalMessageId).trim();
   }
   return rawId;
+}
+
+function getInlineTargetKey(conversationId: string, commentId: string): string {
+  return `${conversationId}::${commentId}`;
 }
 
 export const CommentPostView: React.FC<CommentPostViewProps> = ({
@@ -179,9 +228,11 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
   onOpenInboxConversation,
 }) => {
   const [postImgFailed, setPostImgFailed] = useState(false);
+  const [postImgLoaded, setPostImgLoaded] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_COMMENTS);
   const [expandedTextIds, setExpandedTextIds] = useState<Record<string, boolean>>({});
-  const [expandedReplyIds, setExpandedReplyIds] = useState<Record<string, boolean>>({});
+  // Prompt 114 B: Replies OPEN by default — only track manually collapsed comment IDs!
+  const [collapsedReplyIds, setCollapsedReplyIds] = useState<Record<string, boolean>>({});
 
   // Per-comment transient UI states (private reply, hide confirm, errors, retry)
   const [openPrivateReplyId, setOpenPrivateReplyId] = useState<string | null>(null);
@@ -222,37 +273,40 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     };
   }, []);
 
-  // Post-level public reply composer (E5 + E7)
-  const [replyTarget, setReplyTarget] = useState<CommentReplyTarget | null>(null);
-  const [publicDraft, setPublicDraft] = useState('');
-  const [attachedImage, setAttachedImage] = useState<string | null>(null);
-  const [sendingPublic, setSendingPublic] = useState(false);
-  const [publicError, setPublicError] = useState<string | null>(null);
-  const [publicSlashDismissed, setPublicSlashDismissed] = useState<string | null>(null);
-  const [publicQrIdx, setPublicQrIdx] = useState(0);
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  // Prompt 114 C: Facebook-style inline public reply box (single open box at a time)
+  const [activeInlineReply, setActiveInlineReply] = useState<CommentReplyTarget | null>(null);
+  const [inlineDrafts, setInlineDrafts] = useState<Record<string, string>>({});
+  const [inlineImages, setInlineImages] = useState<Record<string, string>>({});
+  const [inlineErrors, setInlineErrors] = useState<Record<string, string>>({});
+  const [sendingInlineKey, setSendingInlineKey] = useState<string | null>(null);
+  const [inlineSlashDismissed, setInlineSlashDismissed] = useState<string | null>(null);
+  const [inlineQrIdx, setInlineQrIdx] = useState(0);
+  const [showInlineEmoji, setShowInlineEmoji] = useState(false);
 
-  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
   const privateTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const emojiRef = useRef<HTMLDivElement>(null);
+  const inlineFileInputRef = useRef<HTMLInputElement>(null);
+  const inlineEmojiRef = useRef<HTMLDivElement>(null);
   const commentRowRefs = useRef<Record<string, HTMLElement | null>>({});
 
-  // Reset post-specific image error & visible limit when switching posts
+  // Reset post-specific image state & collapse state when switching posts (polls never change groupKey)
   useEffect(() => {
     setPostImgFailed(false);
+    setPostImgLoaded(false);
     setVisibleLimit(INITIAL_VISIBLE_COMMENTS);
-    setPublicError(null);
-    setReplyTarget(null);
+    setCollapsedReplyIds({});
+    setActiveInlineReply(null);
+    setShowInlineEmoji(false);
     setConfirmHideId(null);
     setOpenPrivateReplyId(null);
-  }, [postGroup.groupKey]);
-
-  // Clear local like overrides once server data reflects matching keys on post change
-  useEffect(() => {
     setLikeOverrides({});
     setLikeToast(null);
   }, [postGroup.groupKey]);
+
+  useEffect(() => {
+    setPostImgFailed(false);
+    setPostImgLoaded(false);
+  }, [postGroup.postImageUrl]);
 
   // Scroll & highlight deep-linked comment
   useEffect(() => {
@@ -274,8 +328,8 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
-      if (emojiRef.current && !emojiRef.current.contains(e.target as Node)) {
-        setShowEmojiPicker(false);
+      if (inlineEmojiRef.current && !inlineEmojiRef.current.contains(e.target as Node)) {
+        setShowInlineEmoji(false);
       }
     };
     document.addEventListener('mousedown', onOutside);
@@ -310,20 +364,31 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     [quickReplies]
   );
 
-  // Public reply slash picker
-  const publicSlashQuery = extractSlashQuickReplyQuery(publicDraft);
-  const isPublicSlashOpen =
-    canReply && publicSlashQuery !== null && publicSlashDismissed !== publicDraft;
-  const publicFilteredQrs = useMemo(
+  const activeInlineKey = activeInlineReply
+    ? getInlineTargetKey(activeInlineReply.conversationId, activeInlineReply.commentId)
+    : null;
+  const activeInlineDraft = activeInlineKey ? inlineDrafts[activeInlineKey] || '' : '';
+  const activeInlineImage = activeInlineKey ? inlineImages[activeInlineKey] || null : null;
+  const activeInlineError = activeInlineKey ? inlineErrors[activeInlineKey] || null : null;
+  const isInlineSending = Boolean(activeInlineKey && sendingInlineKey === activeInlineKey);
+
+  // Inline public reply slash picker
+  const inlineSlashQuery = extractSlashQuickReplyQuery(activeInlineDraft);
+  const isInlineSlashOpen =
+    canReply &&
+    Boolean(activeInlineKey) &&
+    inlineSlashQuery !== null &&
+    inlineSlashDismissed !== `${activeInlineKey}:${activeInlineDraft}`;
+  const inlineFilteredQrs = useMemo(
     () =>
-      isPublicSlashOpen && publicSlashQuery !== null
-        ? filterQuickReplies(quickReplies, publicSlashQuery)
+      isInlineSlashOpen && inlineSlashQuery !== null
+        ? filterQuickReplies(quickReplies, inlineSlashQuery)
         : [],
-    [isPublicSlashOpen, quickReplies, publicSlashQuery]
+    [isInlineSlashOpen, quickReplies, inlineSlashQuery]
   );
   useEffect(() => {
-    setPublicQrIdx(0);
-  }, [publicSlashQuery]);
+    setInlineQrIdx(0);
+  }, [inlineSlashQuery, activeInlineKey]);
 
   // Private reply slash picker
   const activePrivateDraft = openPrivateReplyId ? privateDrafts[openPrivateReplyId] || '' : '';
@@ -343,24 +408,33 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     setPrivateQrIdx(0);
   }, [privateSlashQuery]);
 
-  const targetConversation = useMemo(
+  const activeInlineConversation = useMemo(
     () =>
-      replyTarget
-        ? postGroup.comments.find((c) => c.id === replyTarget.conversationId) || null
+      activeInlineReply
+        ? postGroup.comments.find((c) => c.id === activeInlineReply.conversationId) || null
         : null,
-    [replyTarget, postGroup.comments]
+    [activeInlineReply, postGroup.comments]
   );
 
-  const focusComposerForTarget = useCallback((target: CommentReplyTarget) => {
-    setReplyTarget(target);
-    setPublicError(null);
-    window.requestAnimationFrame(() => {
-      const el = composerTextareaRef.current;
-      if (!el) return;
-      if (typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const toggleInlineReplyForTarget = useCallback((target: CommentReplyTarget) => {
+    const targetKey = getInlineTargetKey(target.conversationId, target.commentId);
+    setShowInlineEmoji(false);
+    setInlineSlashDismissed(null);
+    setActiveInlineReply((prev) => {
+      if (prev && getInlineTargetKey(prev.conversationId, prev.commentId) === targetKey) {
+        return null;
       }
-      el.focus();
+      return target;
+    });
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        const el = inlineTextareaRef.current;
+        if (!el) return;
+        if (typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        el.focus();
+      }, 40);
     });
   }, []);
 
@@ -411,7 +485,6 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
           },
         }));
       } catch (err: unknown) {
-        // Strictly rollback state & count on failure or unconnected route
         setLikeOverrides((prev) => {
           const copy = { ...prev };
           if (prevOverride) copy[opts.likeKey] = prevOverride;
@@ -434,20 +507,21 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     [likeOverrides, onToggleCommentLike, showAutoDismissLikeToast]
   );
 
-  const handleInsertPublicQr = (item: ChatBotQuickReply) => {
+  const handleInsertInlineQr = (item: ChatBotQuickReply) => {
+    if (!activeInlineKey) return;
     const expanded = resolveQuickReplyPlaceholders(item.message, {
-      conv: targetConversation,
+      conv: activeInlineConversation,
       orders,
       siteSettings,
     });
-    setPublicDraft(expanded);
-    setPublicSlashDismissed(null);
+    setInlineDrafts((prev) => ({ ...prev, [activeInlineKey]: expanded }));
+    setInlineSlashDismissed(null);
     window.requestAnimationFrame(() => {
-      const el = composerTextareaRef.current;
+      const el = inlineTextareaRef.current;
       if (!el) return;
       el.focus();
       el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+      el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
       el.setSelectionRange(expanded.length, expanded.length);
     });
   };
@@ -468,65 +542,87 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     });
   };
 
-  const handlePickImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePickInlineImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || !activeInlineKey) return;
     if (!file.type.startsWith('image/')) {
-      setPublicError('শুধুমাত্র ছবি ফাইল (PNG, JPG, WebP) যুক্ত করা যাবে');
+      setInlineErrors((prev) => ({
+        ...prev,
+        [activeInlineKey]: 'শুধুমাত্র ছবি ফাইল (PNG, JPG, WebP) যুক্ত করা যাবে',
+      }));
       return;
     }
     if (file.size > 900 * 1024) {
-      setPublicError('ছবির আকার ৯০০KB এর মধ্যে হতে হবে');
+      setInlineErrors((prev) => ({
+        ...prev,
+        [activeInlineKey]: 'ছবির আকার ৯০০KB এর মধ্যে হতে হবে',
+      }));
       return;
     }
+    const keySnapshot = activeInlineKey;
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') setAttachedImage(reader.result);
+      if (typeof reader.result === 'string') {
+        setInlineImages((prev) => ({ ...prev, [keySnapshot]: reader.result as string }));
+      }
     };
     reader.readAsDataURL(file);
   };
 
-  const handleSubmitPublic = async (e?: React.FormEvent) => {
+  const handleSubmitInlineReply = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!canReply || sendingPublic) return;
-    const text = publicDraft.trim();
-    if ((!text || text === '/') && !attachedImage) return;
+    if (!canReply || !activeInlineReply || !activeInlineKey || isInlineSending) return;
+    const target = activeInlineReply;
+    const targetKey = activeInlineKey;
+    const text = (inlineDrafts[targetKey] || '').trim();
+    const imageUrl = inlineImages[targetKey] || undefined;
+    if ((!text || text === '/') && !imageUrl) return;
 
-    if (!replyTarget) {
-      setPublicError('উত্তর পাঠাতে আগে যেকোনো কমেন্টের নিচে "উত্তর" বাটনে চাপুন');
-      return;
-    }
-
-    setSendingPublic(true);
-    setPublicError(null);
+    setSendingInlineKey(targetKey);
+    setInlineErrors((prev) => {
+      const copy = { ...prev };
+      delete copy[targetKey];
+      return copy;
+    });
     try {
       await onSendPublicReply({
-        conversationId: replyTarget.conversationId,
-        commentId: replyTarget.commentId,
-        ...(replyTarget.parentCommentId
-          ? { parentCommentId: replyTarget.parentCommentId }
-          : {}),
+        conversationId: target.conversationId,
+        commentId: target.commentId,
+        ...(target.parentCommentId ? { parentCommentId: target.parentCommentId } : {}),
         text: text === '/' ? '' : text,
-        imageUrl: attachedImage || undefined,
+        imageUrl,
       });
-      // Auto-expand the parent comment's replies so staff see the newly nested reply
-      setExpandedReplyIds((prev) => ({
-        ...prev,
-        [replyTarget.conversationId]: true,
-      }));
-      setPublicDraft('');
-      setAttachedImage(null);
-      setPublicSlashDismissed(null);
-      setReplyTarget(null);
-      if (composerTextareaRef.current) {
-        composerTextareaRef.current.style.height = 'auto';
-      }
+      // Ensure parent replies stay open so staff see the newly nested reply immediately
+      setCollapsedReplyIds((prev) => {
+        if (!prev[target.conversationId]) return prev;
+        const copy = { ...prev };
+        delete copy[target.conversationId];
+        return copy;
+      });
+      setInlineDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[targetKey];
+        return copy;
+      });
+      setInlineImages((prev) => {
+        const copy = { ...prev };
+        delete copy[targetKey];
+        return copy;
+      });
+      setInlineSlashDismissed(null);
+      setShowInlineEmoji(false);
+      setActiveInlineReply((cur) =>
+        cur && getInlineTargetKey(cur.conversationId, cur.commentId) === targetKey ? null : cur
+      );
     } catch (err: unknown) {
-      // Preserve composer text AND target honestly on failure (never raw English/code text)
-      setPublicError(toFriendlyCommentErrorBn(err, 'public_reply'));
+      // Preserve draft text + target honestly on failure (never raw English/code text)
+      setInlineErrors((prev) => ({
+        ...prev,
+        [targetKey]: toFriendlyCommentErrorBn(err, 'public_reply'),
+      }));
     } finally {
-      setSendingPublic(false);
+      setSendingInlineKey((cur) => (cur === targetKey ? null : cur));
     }
   };
 
@@ -605,11 +701,6 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     String(siteSettings?.siteName || '').trim() ||
     'Facebook পেজ';
   const showPostImage = Boolean(postGroup.postImageUrl && !postImgFailed);
-  const trimmedPublic = publicDraft.trim();
-  const canSendPublic =
-    canReply &&
-    Boolean((trimmedPublic && trimmedPublic !== '/') || attachedImage) &&
-    !sendingPublic;
 
   const emptyFilterLabel =
     statusFilter === 'unanswered'
@@ -629,19 +720,331 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     [postGroup.comments]
   );
   const pageInitial = (pageLabel.trim()[0] || 'K').toUpperCase();
+  const staffInitial = (
+    String(currentStaff?.name || 'K').trim()[0] || 'K'
+  ).toUpperCase();
+
+  const renderInlineReplyBox = (conv: ChatBotConversation) => {
+    if (!canReply || !activeInlineReply || activeInlineReply.conversationId !== conv.id) {
+      return null;
+    }
+    const targetKey = getInlineTargetKey(
+      activeInlineReply.conversationId,
+      activeInlineReply.commentId
+    );
+    const trimmed = activeInlineDraft.trim();
+    const canSend =
+      Boolean((trimmed && trimmed !== '/') || activeInlineImage) && !isInlineSending;
+
+    return (
+      <form
+        data-testid={`inline-reply-box-${conv.id}`}
+        onSubmit={(e) => void handleSubmitInlineReply(e)}
+        className="mt-2.5 ml-1 sm:ml-2 pl-3 sm:pl-3.5 border-l-2 border-[#0084FF]/35 dark:border-sky-500/40 space-y-2"
+      >
+        {/* Subtle target context when replying to a nested reply */}
+        {activeInlineReply.isNestedReply && (
+          <div className="flex items-center justify-between gap-2 text-[12px] text-[#475569] dark:text-slate-300 leading-[1.4]">
+            <span className="truncate">
+              উত্তর দিচ্ছেন: <strong className="font-semibold text-[#0F172A] dark:text-white">{activeInlineReply.authorName}</strong>
+            </span>
+          </div>
+        )}
+
+        {/* Honest Bangla error (preserves draft + target) */}
+        {activeInlineError && (
+          <div
+            role="alert"
+            data-testid="comment-public-reply-error"
+            className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800 text-[12.5px] font-medium text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 leading-[1.45]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{activeInlineError}</span>
+            </span>
+            <button
+              type="button"
+              aria-label="বন্ধ করুন"
+              onClick={() =>
+                setInlineErrors((prev) => {
+                  const copy = { ...prev };
+                  delete copy[targetKey];
+                  return copy;
+                })
+              }
+              className="p-0.5 cursor-pointer opacity-75 hover:opacity-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Attached image preview */}
+        {activeInlineImage && (
+          <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700">
+            <img
+              src={activeInlineImage}
+              alt="preview"
+              className="w-10 h-10 rounded-lg object-cover border border-[#E5EAF1]"
+            />
+            <span className="text-[12.5px] text-[#475569] dark:text-slate-300 truncate flex-1">
+              ছবি সংযুক্ত করা হয়েছে
+            </span>
+            <button
+              type="button"
+              aria-label="ছবি সরান"
+              onClick={() =>
+                setInlineImages((prev) => {
+                  const copy = { ...prev };
+                  delete copy[targetKey];
+                  return copy;
+                })
+              }
+              className="p-1 text-[#64748B] hover:text-rose-600 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Slash Quick Reply Picker inside inline box */}
+        {isInlineSlashOpen && (
+          <div
+            data-testid="public-reply-slash-picker"
+            role="listbox"
+            aria-label="পাবলিক রিপ্লাই কুইক রিপ্লাই"
+            className="rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 shadow-lg overflow-hidden"
+          >
+            <div className="px-3 py-2 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center justify-between bg-[#FAFBFD] dark:bg-slate-950/60 text-[12.5px] font-semibold">
+              <span className="inline-flex items-center gap-1.5 text-[#0F172A] dark:text-slate-100">
+                <Zap className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>কুইক রিপ্লাই</span>
+              </span>
+              {onOpenQuickReplySettings && (
+                <button
+                  type="button"
+                  onClick={onOpenQuickReplySettings}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  <Settings className="w-3 h-3" />
+                  <span>সেটিংস</span>
+                </button>
+              )}
+            </div>
+            {activeQuickRepliesTotal === 0 ? (
+              <div className="p-3 text-center text-[12.5px] text-slate-500">
+                কোনো কুইক রিপ্লাই নেই — সেটিংস থেকে যোগ করুন
+              </div>
+            ) : inlineFilteredQrs.length === 0 ? (
+              <div className="p-2.5 text-center text-[12.5px] text-slate-500">
+                কোনো মিল পাওয়া যায়নি
+              </div>
+            ) : (
+              <div className="max-h-44 overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-slate-800">
+                {inlineFilteredQrs.map((qr, idx) => (
+                  <button
+                    key={qr.id}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === inlineQrIdx}
+                    onMouseEnter={() => setInlineQrIdx(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleInsertInlineQr(qr);
+                    }}
+                    className={`w-full px-3 py-2 text-left cursor-pointer ${
+                      idx === inlineQrIdx
+                        ? 'bg-[#F0FDFA] dark:bg-teal-950/40'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F172A] dark:text-white">
+                      <span className="truncate">{qr.title}</span>
+                      {qr.shortcut && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-mono text-[#0F766E] dark:text-teal-300">
+                          {qr.shortcut}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[12px] text-slate-500 dark:text-slate-400 truncate">
+                      {qr.message}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Facebook-style nested pill row: Staff Avatar + Input Pill + Send */}
+        <div className="flex items-end gap-2">
+          <span
+            aria-hidden="true"
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#F0FDFA] dark:bg-teal-950/60 border border-[#99F6E4] dark:border-teal-800 text-[#0F766E] dark:text-teal-300 text-[12px] font-semibold flex items-center justify-center shrink-0 mb-0.5"
+          >
+            {staffInitial}
+          </span>
+
+          <div className="flex-1 min-w-0 flex items-end gap-1 rounded-[20px] bg-[#F1F5F9] dark:bg-slate-800/90 border border-[#E2E8F0] dark:border-slate-700 px-2.5 py-1.5 focus-within:bg-white dark:focus-within:bg-slate-900 focus-within:border-[#0084FF]/60 transition-colors">
+            <input
+              ref={inlineFileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              onChange={handlePickInlineImage}
+              className="hidden"
+            />
+
+            <textarea
+              ref={inlineTextareaRef}
+              rows={1}
+              data-testid="comment-public-reply-input"
+              value={activeInlineDraft}
+              onChange={(e) => {
+                const val = e.target.value;
+                setInlineDrafts((prev) => ({ ...prev, [targetKey]: val }));
+                if (inlineSlashDismissed !== null) setInlineSlashDismissed(null);
+                const el = inlineTextareaRef.current;
+                if (el) {
+                  el.style.height = 'auto';
+                  el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+                }
+              }}
+              onKeyDown={(e) => {
+                if (isInlineSlashOpen) {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setInlineSlashDismissed(`${targetKey}:${activeInlineDraft}`);
+                    return;
+                  }
+                  if (inlineFilteredQrs.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setInlineQrIdx((i) => (i + 1) % inlineFilteredQrs.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setInlineQrIdx(
+                        (i) => (i - 1 + inlineFilteredQrs.length) % inlineFilteredQrs.length
+                      );
+                      return;
+                    }
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      const chosen =
+                        inlineFilteredQrs[inlineQrIdx] || inlineFilteredQrs[0];
+                      if (chosen) handleInsertInlineQr(chosen);
+                      return;
+                    }
+                  }
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setActiveInlineReply(null);
+                  setShowInlineEmoji(false);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                  e.preventDefault();
+                  if (canSend) void handleSubmitInlineReply();
+                }
+              }}
+              placeholder="উত্তর লিখুন…"
+              className="flex-1 min-w-0 min-h-[28px] max-h-[120px] py-1 px-1 bg-transparent text-[14.5px] leading-[1.5] text-[#0F172A] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-slate-400 focus:outline-none resize-none overflow-y-auto"
+            />
+
+            <button
+              type="button"
+              onClick={() => inlineFileInputRef.current?.click()}
+              title="ছবি যুক্ত করুন"
+              aria-label="ছবি যুক্ত করুন"
+              className="w-7 h-7 rounded-full hover:bg-slate-200/80 dark:hover:bg-slate-700 text-[#64748B] dark:text-slate-400 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Paperclip className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="relative shrink-0" ref={inlineEmojiRef}>
+              <button
+                type="button"
+                onClick={() => setShowInlineEmoji((prev) => !prev)}
+                title="ইমোজি"
+                aria-label="ইমোজি"
+                className="w-7 h-7 rounded-full hover:bg-slate-200/80 dark:hover:bg-slate-700 text-[#64748B] dark:text-slate-400 flex items-center justify-center cursor-pointer"
+              >
+                <Smile className="w-3.5 h-3.5" />
+              </button>
+              {showInlineEmoji && (
+                <div className="absolute right-0 bottom-9 z-40 p-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-lg grid grid-cols-6 gap-1 w-52">
+                  {QUICK_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        setInlineDrafts((prev) => ({
+                          ...prev,
+                          [targetKey]: (prev[targetKey] || '') + emoji,
+                        }));
+                        setShowInlineEmoji(false);
+                        inlineTextareaRef.current?.focus();
+                      }}
+                      className="h-8 rounded-lg hover:bg-[#F4F6FA] dark:hover:bg-slate-800 text-base flex items-center justify-center cursor-pointer"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="inline-reply-cancel"
+              title="বাতিল করুন"
+              aria-label="উত্তর বাতিল করুন"
+              onClick={() => {
+                setActiveInlineReply(null);
+                setShowInlineEmoji(false);
+              }}
+              className="w-7 h-7 rounded-full hover:bg-slate-200/80 dark:hover:bg-slate-700 text-[#64748B] dark:text-slate-400 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="submit"
+              data-testid="comment-public-reply-send"
+              title="উত্তর পাঠান"
+              aria-label="উত্তর পাঠান"
+              disabled={!canSend}
+              className={`w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
+                canSend
+                  ? 'bg-[#0084FF] hover:bg-[#006FE0] text-white cursor-pointer'
+                  : 'bg-[#CBD5E1]/70 dark:bg-slate-700 text-[#94A3B8] dark:text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              {isInlineSending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+      </form>
+    );
+  };
 
   return (
     <div
       data-testid="comment-post-view"
-      className="relative flex-1 min-h-0 flex flex-col bg-[#F8FAFC] dark:bg-slate-950/60"
+      className={`${BANG_FONT_CLASS} relative flex-1 min-h-0 flex flex-col bg-[#F8FAFC] dark:bg-slate-950/60`}
     >
-      {/* Mobile Back Bar (clean, post-focused — NO single-person inbox header) */}
+      {/* Mobile Back Bar */}
       <div className="lg:hidden px-3.5 py-2.5 bg-white dark:bg-slate-900 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center gap-2 shrink-0">
         <button
           type="button"
           data-testid="comment-post-back-btn"
           onClick={onBackToPostList}
-          className="h-9 px-3 rounded-full bg-[#F4F6FA] dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+          className="h-9 px-3 rounded-full bg-[#F4F6FA] dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-[13px] font-medium text-[#334155] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>পোস্ট তালিকা</span>
@@ -655,7 +1058,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
         className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll"
       >
         <div className="w-full max-w-[880px] px-3.5 sm:px-6 lg:px-7 py-4 sm:py-5 space-y-4">
-          {/* 1) Post Card at Top (E4 — clean Facebook text-post look when no image) */}
+          {/* 1) Post Card at Top (with real image + shimmer when present; clean text-post when absent) */}
           <article
             data-testid="comment-post-card"
             className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
@@ -665,7 +1068,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
                   aria-hidden="true"
-                  className="w-10 h-10 rounded-full bg-amber-100/90 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-[15px] font-bold flex items-center justify-center shrink-0"
+                  className="w-10 h-10 rounded-full bg-amber-100/90 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-[15px] font-semibold flex items-center justify-center shrink-0"
                 >
                   {postGroup.isUnknownPost ? (
                     <MessageSquareText className="w-4 h-4" strokeWidth={1.9} />
@@ -674,10 +1077,12 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                   )}
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[14px] font-bold text-[#0F172A] dark:text-white truncate">
-                    {postGroup.isUnknownPost ? 'পোস্টের তথ্য পাওয়া যায়নি' : pageLabel}
+                  <div className="text-[15px] font-semibold text-[#0F172A] dark:text-white truncate leading-[1.35]">
+                    {postGroup.isUnknownPost && !postGroup.postAuthorName
+                      ? 'পোস্টের তথ্য পাওয়া যায়নি'
+                      : pageLabel}
                   </div>
-                  <div className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5">
+                  <div className="text-[12.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 leading-[1.35]">
                     <span>Facebook পোস্ট</span>
                     {postGroup.latestActivityMs > 0 && (
                       <>
@@ -697,7 +1102,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="comment-post-card-fb-link"
-                  className="h-9 sm:h-8 px-3 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-transparent hover:bg-[#F8FAFC] dark:hover:bg-slate-800 text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-sky-300 hover:border-[#BFDBFE] inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                  className="h-9 sm:h-8 px-3 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-transparent hover:bg-[#EFF6FF] dark:hover:bg-sky-950/40 text-[12.5px] font-medium text-[#475569] dark:text-slate-300 hover:text-[#1877F2] dark:hover:text-sky-300 hover:border-[#BFDBFE] inline-flex items-center gap-1.5 shrink-0 transition-colors"
                 >
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden sm:inline">Facebook-এ দেখুন</span>
@@ -706,36 +1111,39 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
               )}
             </div>
 
-            {/* Post body text — intentional clean Facebook text-post presentation */}
+            {/* Post body text */}
             <div className={`px-4 sm:px-5 ${showPostImage ? 'pb-3.5' : 'pb-4'}`}>
-              <h3
-                className={`${
-                  showPostImage
-                    ? 'text-[15px] sm:text-[16px] font-semibold'
-                    : 'text-[16px] sm:text-[17.5px] font-semibold'
-                } text-[#0F172A] dark:text-white leading-relaxed whitespace-pre-wrap break-words`}
-              >
+              <h3 className="text-[16px] sm:text-[17px] font-semibold text-[#0F172A] dark:text-white leading-[1.5] whitespace-pre-wrap break-words">
                 {postGroup.postTitle}
               </h3>
             </div>
 
-            {/* Post image ONLY when a real image exists (no ugly dashed empty box for text-only posts) */}
+            {/* Post image ONLY when a real image exists (shimmer while loading + fade-in; no dashed box on text-only posts) */}
             {showPostImage && (
-              <div className="bg-[#F1F5F9] dark:bg-slate-950/70 border-y border-[#EEF2F7] dark:border-slate-800 flex items-center justify-center overflow-hidden max-h-[360px]">
+              <div className="relative bg-[#F1F5F9] dark:bg-slate-950/70 border-y border-[#EEF2F7] dark:border-slate-800 overflow-hidden aspect-[16/10] sm:aspect-auto sm:max-h-[380px] flex items-center justify-center">
+                {!postImgLoaded && (
+                  <div
+                    aria-hidden="true"
+                    className="w-full h-56 sm:h-72 bg-slate-200/70 dark:bg-slate-800/70 animate-pulse"
+                  />
+                )}
                 <img
                   src={postGroup.postImageUrl}
                   alt={postGroup.postTitle}
                   referrerPolicy="no-referrer"
                   loading="eager"
+                  onLoad={() => setPostImgLoaded(true)}
                   onError={() => setPostImgFailed(true)}
-                  className="w-full max-h-[360px] object-cover block"
+                  className={`w-full h-full max-h-[380px] object-cover block transition-opacity duration-300 ${
+                    postImgLoaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
+                  }`}
                 />
               </div>
             )}
 
-            {/* Post Stats Footer (ONLY supplied counts & reactions — never fake 0) */}
-            <div className="px-4 sm:px-5 py-2.5 bg-[#FAFBFD] dark:bg-slate-950/40 border-t border-[#F1F5F9] dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#64748B] dark:text-slate-400 tabular-nums">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            {/* Post Stats Footer (clean icons + Bangla numerals; real synced 0 shows ০; absent omitted) */}
+            <div className="px-4 sm:px-5 py-2.5 bg-[#FAFBFD] dark:bg-slate-950/40 border-t border-[#F1F5F9] dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[#475569] dark:text-slate-300 tabular-nums leading-[1.4]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 {postReactions && (
                   <CommentReactionSummary
                     reactions={postReactions}
@@ -746,157 +1154,158 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                 {postGroup.postStats.hasAny ? (
                   <>
                     {!postReactions && postGroup.postStats.likeCount !== undefined && (
-                      <span>লাইক {toBanglaDigits(postGroup.postStats.likeCount)}</span>
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <ThumbsUp className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                        <span>লাইক <strong className="font-semibold text-[#0F172A] dark:text-white">{toBanglaDigits(postGroup.postStats.likeCount)}</strong></span>
+                      </span>
                     )}
                     {postGroup.postStats.commentCount !== undefined && (
-                      <>
-                        {(postReactions || postGroup.postStats.likeCount !== undefined) && (
-                          <span aria-hidden="true">·</span>
-                        )}
-                        <span>কমেন্ট {toBanglaDigits(postGroup.postStats.commentCount)}</span>
-                      </>
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <MessageSquare className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                        <span>কমেন্ট <strong className="font-semibold text-[#0F172A] dark:text-white">{toBanglaDigits(postGroup.postStats.commentCount)}</strong></span>
+                      </span>
                     )}
                     {postGroup.postStats.shareCount !== undefined && (
-                      <>
-                        {(postReactions ||
-                          postGroup.postStats.likeCount !== undefined ||
-                          postGroup.postStats.commentCount !== undefined) && (
-                          <span aria-hidden="true">·</span>
-                        )}
-                        <span>শেয়ার {toBanglaDigits(postGroup.postStats.shareCount)}</span>
-                      </>
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <Share2 className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                        <span>শেয়ার <strong className="font-semibold text-[#0F172A] dark:text-white">{toBanglaDigits(postGroup.postStats.shareCount)}</strong></span>
+                      </span>
                     )}
                   </>
                 ) : !postReactions ? (
-                  <span>এই পোস্টে {toBanglaDigits(postGroup.comments.length)}টি সংরক্ষিত কমেন্ট</span>
+                  <span className="text-[#64748B] dark:text-slate-400">
+                    এই পোস্টে {toBanglaDigits(postGroup.comments.length)}টি সংরক্ষিত কমেন্ট
+                  </span>
                 ) : null}
               </div>
 
               {postGroup.unansweredCount > 0 && (
-                <span className="px-2.5 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-[#FED7AA] dark:border-orange-900/60 text-[#C2410C] dark:text-orange-300 text-[11px] font-semibold">
+                <span className="px-2.5 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/55 border border-[#FED7AA] dark:border-orange-900/60 text-[#C2410C] dark:text-orange-300 text-[12px] font-semibold">
                   উত্তর বাকি {toBanglaDigits(postGroup.unansweredCount)}টি
                 </span>
               )}
             </div>
           </article>
 
-          {/* 2) Status Filter Chips + Sort Control + Search Within Post (clean breathing room on desktop & 360px mobile) */}
+          {/* 2) Status Filter Chips (wrap cleanly on mobile — NO horizontal scroll hiding লুকানো) + ALWAYS visible Sort selector */}
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-3 sm:p-4 space-y-3">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
-              <div className="overflow-x-auto scrollbar-none -mx-1 px-1 flex-1 min-w-0">
-                <div
-                  role="tablist"
-                  aria-label="কমেন্ট স্ট্যাটাস ফিল্টার"
-                  className="flex items-center gap-1.5 min-w-max"
-                >
-                  {STATUS_FILTER_ORDER.map((fk) => {
-                    const count = counts[fk];
-                    const isActive = statusFilter === fk;
-                    const isZero = count === 0;
-                    return (
-                      <button
-                        key={fk}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        data-testid={`post-comment-filter-${fk}`}
-                        onClick={() => {
-                          onChangeStatusFilter(fk);
-                          setVisibleLimit(INITIAL_VISIBLE_COMMENTS);
-                        }}
-                        className={`h-9 md:h-8 px-3 rounded-full text-[12px] whitespace-nowrap transition-colors cursor-pointer tabular-nums inline-flex items-center gap-1.5 border ${
+            <div className="flex flex-col gap-2.5">
+              <div
+                role="tablist"
+                aria-label="কমেন্ট স্ট্যাটাস ফিল্টার"
+                className="flex flex-wrap items-center gap-2"
+              >
+                {STATUS_FILTER_ORDER.map((fk) => {
+                  const count = counts[fk];
+                  const isActive = statusFilter === fk;
+                  const isUnansweredAttention = fk === 'unanswered' && count > 0 && !isActive;
+
+                  const activeClass =
+                    fk === 'unanswered'
+                      ? 'bg-[#EA580C] border-[#EA580C] text-white shadow-xs'
+                      : fk === 'answered'
+                        ? 'bg-[#0F766E] border-[#0F766E] text-white shadow-xs'
+                        : fk === 'private_replied'
+                          ? 'bg-[#0070E0] border-[#0070E0] text-white shadow-xs'
+                          : fk === 'hidden'
+                            ? 'bg-[#334155] dark:bg-slate-200 border-[#334155] dark:border-slate-200 text-white dark:text-slate-900 shadow-xs'
+                            : 'bg-[#0F172A] dark:bg-white border-[#0F172A] dark:border-white text-white dark:text-slate-900 shadow-xs';
+
+                  const inactiveClass = isUnansweredAttention
+                    ? 'bg-[#FFF7ED] dark:bg-orange-950/45 border-[#FDBA74] dark:border-orange-800/80 text-[#C2410C] dark:text-orange-300 hover:bg-[#FFEDD5] dark:hover:bg-orange-900/50'
+                    : count === 0
+                      ? 'bg-[#F8FAFC] dark:bg-slate-800/40 border-[#E5EAF1] dark:border-slate-800 text-[#64748B] dark:text-slate-400 hover:bg-[#F1F5F9] dark:hover:bg-slate-800/70'
+                      : 'bg-[#F4F6FA] dark:bg-slate-800/75 border-[#E2E8F0] dark:border-slate-700/80 text-[#1E293B] dark:text-slate-200 hover:bg-[#E9EEF5] dark:hover:bg-slate-800';
+
+                  return (
+                    <button
+                      key={fk}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      data-testid={`post-comment-filter-${fk}`}
+                      onClick={() => {
+                        onChangeStatusFilter(fk);
+                        setVisibleLimit(INITIAL_VISIBLE_COMMENTS);
+                      }}
+                      className={`h-9 px-3.5 rounded-full border text-[13px] font-medium leading-none inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                        isActive ? activeClass : inactiveClass
+                      }`}
+                    >
+                      <span>{COMMENT_STATUS_FILTER_LABELS[fk]}</span>
+                      <span
+                        className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11.5px] font-semibold inline-flex items-center justify-center tabular-nums leading-none ${
                           isActive
-                            ? fk === 'unanswered'
-                              ? 'bg-[#FFF7ED] dark:bg-orange-950/50 border-[#FDBA74] dark:border-orange-800 text-[#C2410C] dark:text-orange-300 font-bold'
-                              : fk === 'answered'
-                                ? 'bg-[#F0FDF4] dark:bg-emerald-950/40 border-[#86EFAC] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-bold'
-                                : fk === 'private_replied'
-                                  ? 'bg-[#EFF6FF] dark:bg-sky-950/40 border-[#93C5FD] dark:border-sky-800 text-[#1D4ED8] dark:text-sky-300 font-bold'
-                                  : fk === 'hidden'
-                                    ? 'bg-slate-200/80 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 font-bold'
-                                    : 'bg-[#0F172A] dark:bg-white border-[#0F172A] dark:border-white text-white dark:text-slate-900 font-bold'
-                            : isZero
-                              ? 'bg-transparent border-transparent text-[#94A3B8] dark:text-slate-500 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40 font-medium'
-                              : 'bg-[#F8FAFC] dark:bg-slate-800/60 border-[#E5EAF1] dark:border-slate-700 text-[#334155] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 font-semibold'
+                            ? 'bg-white/22 dark:bg-black/15 text-current'
+                            : isUnansweredAttention
+                              ? 'bg-[#FED7AA]/75 dark:bg-orange-900/60 text-[#9A3412] dark:text-orange-200'
+                              : 'bg-white dark:bg-slate-900/70 text-[#475569] dark:text-slate-300'
                         }`}
                       >
-                        <span>{COMMENT_STATUS_FILTER_LABELS[fk]}</span>
-                        <span className={isActive ? 'opacity-90' : 'opacity-75'}>
-                          ({toBanglaDigits(count)})
-                        </span>
-                      </button>
-                    );
-                  })}
+                        {toBanglaDigits(count)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Search within post + ALWAYS visible Sort selector (matching height/radius/font) */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-0.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    data-testid="post-comment-search-input"
+                    value={postSearch}
+                    onChange={(e) => onChangePostSearch(e.target.value)}
+                    placeholder="এই পোস্টের কমেন্টে নাম বা লেখা খুঁজুন..."
+                    className="w-full h-9 pl-8 pr-8 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-[#0F766E]/60 transition-colors"
+                  />
+                  {postSearch && (
+                    <button
+                      type="button"
+                      data-testid="post-comment-search-clear"
+                      onClick={() => onChangePostSearch('')}
+                      aria-label="সার্চ মুছুন"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-200 dark:hover:bg-slate-700 text-[#64748B] flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
-              </div>
 
-              {/* Desktop inline sort */}
-              <div className="hidden md:flex items-center gap-2 shrink-0 pl-2 border-l border-[#EEF2F7] dark:border-slate-800">
-                <label htmlFor="comment-sort-select" className="sr-only">
-                  ক্রম সাজান
-                </label>
-                <select
-                  id="comment-sort-select"
-                  data-testid="post-comment-sort-select"
-                  value={sortKey}
-                  onChange={(e) => onChangeSortKey(e.target.value as CommentSortKey)}
-                  className="h-8 px-3 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12px] font-semibold text-[#334155] dark:text-slate-200 focus:outline-none focus:border-[#EA580C]/60 cursor-pointer"
-                >
-                  {(Object.keys(COMMENT_SORT_LABELS) as CommentSortKey[]).map((sk) => (
-                    <option key={sk} value={sk}>
-                      {COMMENT_SORT_LABELS[sk]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Search within post (+ compact mobile sort side-by-side so nothing squeezes at 360px) */}
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 min-w-0">
-                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  data-testid="post-comment-search-input"
-                  value={postSearch}
-                  onChange={(e) => onChangePostSearch(e.target.value)}
-                  placeholder="এই পোস্টের কমেন্টে নাম বা লেখা খুঁজুন..."
-                  className="w-full h-9 pl-8 pr-8 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#EA580C]/50 transition-colors"
-                />
-                {postSearch && (
-                  <button
-                    type="button"
-                    data-testid="post-comment-search-clear"
-                    onClick={() => onChangePostSearch('')}
-                    aria-label="সার্চ মুছুন"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-200 dark:hover:bg-slate-700 text-[#64748B] flex items-center justify-center cursor-pointer"
+                {/* Visible Sort Selector (always shown on desktop AND mobile) */}
+                <div className="relative shrink-0 inline-flex items-center">
+                  <ArrowUpDown
+                    className="w-3.5 h-3.5 text-[#475569] dark:text-slate-300 absolute left-3 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <label htmlFor="comment-sort-select" className="sr-only">
+                    ক্রম সাজান
+                  </label>
+                  <select
+                    id="comment-sort-select"
+                    data-testid="post-comment-sort-select"
+                    value={sortKey}
+                    onChange={(e) => onChangeSortKey(e.target.value as CommentSortKey)}
+                    className="w-full sm:w-auto h-9 pl-8 pr-8 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-[#F4F6FA] dark:bg-slate-800/80 hover:bg-[#E9EEF5] dark:hover:bg-slate-800 text-[13px] font-medium text-[#1E293B] dark:text-slate-100 focus:outline-none focus:border-[#0F766E]/60 cursor-pointer appearance-none"
                   >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-
-              <div className="md:hidden shrink-0">
-                <label htmlFor="comment-sort-select-mobile" className="sr-only">
-                  ক্রম সাজান
-                </label>
-                <select
-                  id="comment-sort-select-mobile"
-                  value={sortKey}
-                  onChange={(e) => onChangeSortKey(e.target.value as CommentSortKey)}
-                  className="h-9 px-2.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12px] font-semibold text-[#334155] dark:text-slate-200 focus:outline-none focus:border-[#EA580C]/60 cursor-pointer"
-                >
-                  {(Object.keys(COMMENT_SORT_LABELS) as CommentSortKey[]).map((sk) => (
-                    <option key={sk} value={sk}>
-                      {COMMENT_SORT_LABELS[sk]}
-                    </option>
-                  ))}
-                </select>
+                    {(Object.keys(COMMENT_SORT_LABELS) as CommentSortKey[]).map((sk) => (
+                      <option key={sk} value={sk}>
+                        {COMMENT_SORT_LABELS[sk]}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400 absolute right-3 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                </div>
               </div>
             </div>
           </div>
 
-          {/* 3) ALL Comments of This Post (Facebook-style list, NOT chat bubbles) */}
+          {/* 3) ALL Comments of This Post */}
           {visibleComments.length === 0 ? (
             <div
               data-testid="post-comments-empty-state"
@@ -906,14 +1315,14 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                 className="w-8 h-8 mx-auto text-[#CBD5E1] dark:text-slate-600"
                 strokeWidth={1.5}
               />
-              <p className="text-[13.5px] font-semibold text-[#334155] dark:text-slate-200">
+              <p className="text-[14.5px] font-semibold text-[#334155] dark:text-slate-200">
                 {postSearch.trim() ? 'কোনো মিল পাওয়া যায়নি' : emptyFilterLabel}
               </p>
               {postSearch.trim() && (
                 <button
                   type="button"
                   onClick={() => onChangePostSearch('')}
-                  className="mt-1 h-8 px-3 rounded-lg border border-[#E5EAF1] dark:border-slate-700 text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="mt-1 h-9 px-3.5 rounded-full border border-[#E2E8F0] dark:border-slate-700 text-[13px] font-medium text-[#475569] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   সার্চ মুছুন
                 </button>
@@ -922,7 +1331,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
           ) : (
             <div
               data-testid="post-comments-list"
-              className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] divide-y divide-[#EEF2F7] dark:divide-slate-800 overflow-hidden"
+              className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] divide-y divide-[#EEF2F7] dark:divide-slate-800 overflow-visible"
             >
               {visibleComments.map((conv) => {
                 const commenterName = resolveCustomerDisplayName(conv);
@@ -980,7 +1389,8 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                 const likeBusy = Boolean(likeInFlightKeys[likeKey]);
                 const commentReactions = resolveCommentReactions(conv);
 
-                const isRepliesExpanded = Boolean(expandedReplyIds[conv.id]);
+                // Prompt 114 B: Replies OPEN by default!
+                const isRepliesOpen = !collapsedReplyIds[conv.id];
                 const totalNestedCount = nestedReplies.length;
                 const isPrivateOpen = openPrivateReplyId === conv.id;
                 const privateErr = privateErrors[conv.id];
@@ -988,10 +1398,11 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                 const isHideConfirmOpen = confirmHideId === conv.id && !replyState.isHidden;
                 const hideBusy = hideBusyId === conv.id;
                 const hideErr = hideErrors[conv.id];
-                // Single source of truth for BOTH comment sort order & displayed time
                 const commentDisplayIso = getCommentDisplayTimestampIso(conv);
                 const relativeTime = formatRelativeBanglaTime(commentDisplayIso);
                 const fullTime = commentDisplayIso ? formatDhakaTime(commentDisplayIso) : '';
+                const isInlineOpenOnThisComment =
+                  activeInlineReply?.conversationId === conv.id;
 
                 return (
                   <article
@@ -1001,7 +1412,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                       if (conv.commentId) commentRowRefs.current[conv.commentId] = el;
                     }}
                     data-testid={`comment-card-${conv.id}`}
-                    className={`p-4 sm:p-5 transition-colors ${
+                    className={`p-4 sm:p-5 transition-colors first:rounded-t-2xl last:rounded-b-2xl ${
                       isHighlighted
                         ? 'bg-[#FFF7ED] dark:bg-orange-950/30 ring-1 ring-inset ring-[#FDBA74] dark:ring-orange-800'
                         : replyState.isHidden
@@ -1028,7 +1439,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span
-                              className={`text-[14px] truncate ${
+                              className={`text-[15px] truncate leading-[1.4] ${
                                 isUnread
                                   ? 'font-bold text-[#0F172A] dark:text-white'
                                   : 'font-semibold text-[#0F172A] dark:text-slate-100'
@@ -1037,11 +1448,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               {commenterName}
                             </span>
 
-                            {/* Honest Primary Status Markers (NO guessing when unknown) */}
                             {replyState.isHidden ? (
                               <span
                                 data-testid={`comment-status-hidden-${conv.id}`}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-[10.5px] font-semibold text-slate-700 dark:text-slate-300"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-300"
                               >
                                 <EyeOff className="w-3 h-3" />
                                 <span>লুকানো</span>
@@ -1051,7 +1461,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 {replyState.isUnanswered && (
                                   <span
                                     data-testid={`comment-status-unanswered-${conv.id}`}
-                                    className="px-2 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 text-[#C2410C] dark:text-orange-300 border border-[#FED7AA] dark:border-orange-900/60 text-[10.5px] font-semibold"
+                                    className="px-2 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 text-[#C2410C] dark:text-orange-300 border border-[#FED7AA] dark:border-orange-900/60 text-[11.5px] font-medium"
                                   >
                                     উত্তর বাকি
                                   </span>
@@ -1059,7 +1469,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 {replyState.hasPublicReply && (
                                   <span
                                     data-testid={`comment-status-answered-${conv.id}`}
-                                    className="px-2 py-0.5 rounded-full bg-[#F0FDF4] dark:bg-emerald-950/40 text-[#15803D] dark:text-emerald-300 border border-[#BBF7D0] dark:border-emerald-900/50 text-[10.5px] font-semibold"
+                                    className="px-2 py-0.5 rounded-full bg-[#F0FDF4] dark:bg-emerald-950/40 text-[#15803D] dark:text-emerald-300 border border-[#BBF7D0] dark:border-emerald-900/50 text-[11.5px] font-medium"
                                   >
                                     পাবলিক উত্তর
                                   </span>
@@ -1067,7 +1477,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 {replyState.hasPrivateReply && (
                                   <span
                                     data-testid={`comment-status-private-${conv.id}`}
-                                    className="px-2 py-0.5 rounded-full bg-[#EFF6FF] dark:bg-sky-950/40 text-[#1D4ED8] dark:text-sky-300 border border-[#BFDBFE] dark:border-sky-900/50 text-[10.5px] font-semibold"
+                                    className="px-2 py-0.5 rounded-full bg-[#EFF6FF] dark:bg-sky-950/40 text-[#0070E0] dark:text-sky-300 border border-[#BFDBFE] dark:border-sky-900/50 text-[11.5px] font-medium"
                                   >
                                     প্রাইভেট রিপ্লাই দেওয়া
                                   </span>
@@ -1075,7 +1485,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 {replyState.isAmbiguousUnknown && (
                                   <span
                                     data-testid={`comment-status-unknown-${conv.id}`}
-                                    className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[#64748B] dark:text-slate-400 text-[10.5px] font-medium"
+                                    className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[#64748B] dark:text-slate-400 text-[11.5px] font-medium"
                                   >
                                     অবস্থা জানা নেই
                                   </span>
@@ -1083,11 +1493,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               </>
                             )}
 
-                            {/* Minimal 111 keyword marker */}
                             {markers.keywordMatched && (
                               <span
                                 data-testid="comment-keyword-marker"
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F0FDFA] dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300 text-[10.5px] font-medium"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F0FDFA] dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300 text-[11.5px] font-medium"
                               >
                                 <Zap className="w-2.5 h-2.5 shrink-0" />
                                 <span className="truncate max-w-[140px]">
@@ -1099,17 +1508,17 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
 
                           <span
                             title={fullTime}
-                            className="text-[11.5px] text-[#94A3B8] tabular-nums shrink-0"
+                            className="text-[12px] text-[#64748B] dark:text-slate-400 tabular-nums shrink-0"
                           >
                             {fullTime}
                           </span>
                         </div>
 
-                        {/* Comment Body Text (clean readable block, NOT chat bubble) */}
+                        {/* Comment Body Text (15px Hind Siliguri, readable 1.55 line-height) */}
                         <div className="space-y-1.5">
                           <p
                             data-testid="comment-primary-text"
-                            className={`text-[14px] leading-relaxed whitespace-pre-wrap break-words ${
+                            className={`text-[15px] font-normal leading-[1.55] whitespace-pre-wrap break-words ${
                               replyState.isHidden
                                 ? 'text-[#64748B] dark:text-slate-400'
                                 : 'text-[#1E293B] dark:text-slate-100'
@@ -1126,7 +1535,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   [conv.id]: !isTextExpanded,
                                 }))
                               }
-                              className="text-[12px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
+                              className="text-[12.5px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline cursor-pointer"
                             >
                               {isTextExpanded ? 'কম দেখুন' : 'আরও দেখুন'}
                             </button>
@@ -1153,7 +1562,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               href={getSafeWhatsAppMediaUrl(primaryMsg.fileUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-[12px] font-medium text-[#0F766E]"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-[12.5px] font-medium text-[#0F766E]"
                             >
                               <FileText className="w-3.5 h-3.5 shrink-0" />
                               <span>{primaryMsg.filename || 'সংযুক্ত ফাইল দেখুন'}</span>
@@ -1161,7 +1570,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                           )}
                         </div>
 
-                        {/* E7) Facebook-style লাইক · উত্তর · relative time row + Reactions summary (ONLY when synced data present) */}
+                        {/* Facebook-style লাইক · উত্তর · time row + Reactions summary + Reply collapse toggle */}
                         <div
                           data-testid={`comment-fb-actions-${conv.id}`}
                           className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5 min-h-[32px]"
@@ -1188,7 +1597,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   currentCount: effectiveLikeCount,
                                 })
                               }
-                              className={`min-h-[32px] text-[12.5px] inline-flex items-center gap-1.5 cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]/40 disabled:cursor-wait ${
+                              className={`min-h-[32px] text-[13px] inline-flex items-center gap-1.5 cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]/40 disabled:cursor-wait ${
                                 likeBusy ? 'opacity-60' : ''
                               } ${
                                 effectiveLiked
@@ -1214,9 +1623,13 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               <button
                                 type="button"
                                 data-testid={`comment-reply-btn-${conv.id}`}
+                                aria-expanded={
+                                  activeInlineReply?.conversationId === conv.id &&
+                                  activeInlineReply?.commentId === commentId
+                                }
                                 aria-label={`${commenterName}-এর কমেন্টে উত্তর লিখুন`}
                                 onClick={() =>
-                                  focusComposerForTarget({
+                                  toggleInlineReplyForTarget({
                                     conversationId: conv.id,
                                     commentId,
                                     authorName: commenterName,
@@ -1224,7 +1637,12 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                     isNestedReply: false,
                                   })
                                 }
-                                className="min-h-[32px] text-[12.5px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/40"
+                                className={`min-h-[32px] text-[13px] font-semibold cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF]/40 ${
+                                  activeInlineReply?.conversationId === conv.id &&
+                                  activeInlineReply?.commentId === commentId
+                                    ? 'text-[#0084FF] dark:text-sky-400'
+                                    : 'text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white'
+                                }`}
                               >
                                 উত্তর
                               </button>
@@ -1233,7 +1651,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                             {relativeTime && (
                               <span
                                 title={fullTime}
-                                className="text-[12px] text-[#94A3B8] tabular-nums"
+                                className="text-[12.5px] text-[#64748B] dark:text-slate-400 tabular-nums"
                               >
                                 {relativeTime}
                               </span>
@@ -1243,16 +1661,16 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               <button
                                 type="button"
                                 data-testid={`comment-toggle-replies-${conv.id}`}
-                                aria-expanded={isRepliesExpanded}
+                                aria-expanded={isRepliesOpen}
                                 onClick={() =>
-                                  setExpandedReplyIds((prev) => ({
+                                  setCollapsedReplyIds((prev) => ({
                                     ...prev,
-                                    [conv.id]: !isRepliesExpanded,
+                                    [conv.id]: isRepliesOpen,
                                   }))
                                 }
-                                className="min-h-[32px] text-[12px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                                className="min-h-[32px] text-[12.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer tabular-nums"
                               >
-                                {isRepliesExpanded ? (
+                                {isRepliesOpen ? (
                                   <>
                                     <ChevronUp className="w-3.5 h-3.5" />
                                     <span>উত্তর লুকান</span>
@@ -1275,7 +1693,6 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                             )}
                           </div>
 
-                          {/* Facebook-style reaction summary (renders NOTHING when data absent) */}
                           <CommentReactionSummary
                             reactions={commentReactions}
                             testId={`comment-reaction-summary-${conv.id}`}
@@ -1287,7 +1704,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                         {replyState.isHidden && (conv.hiddenBy || conv.hiddenAt) && (
                           <div
                             data-testid="comment-hidden-banner"
-                            className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex flex-wrap items-center gap-1.5"
+                            className="text-[12px] text-[#64748B] dark:text-slate-400 flex flex-wrap items-center gap-1.5"
                           >
                             <span>লুকানো আছে</span>
                             {conv.hiddenBy && <span>· {conv.hiddenBy}</span>}
@@ -1303,7 +1720,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                         {markers.orderNumber && (
                           <div
                             data-testid="comment-order-marker"
-                            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[12px] ${
+                            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[12.5px] ${
                               markers.orderLinkFailed
                                 ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
                                 : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
@@ -1315,7 +1732,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 <span>অর্ডার তৈরি হয়েছে · #{markers.orderNumber}</span>
                               </div>
                               {markers.orderLinkFailed && (
-                                <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                                <p className="text-[11.5px] text-amber-800 dark:text-amber-300">
                                   {conv.orderLinkError ||
                                     'অর্ডার তৈরি হয়েছে, তবে কমেন্টের সাথে সার্ভারে লিঙ্ক করা যায়নি'}
                                 </p>
@@ -1334,7 +1751,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                       setRetryingOrderId(null);
                                     }
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 text-[11.5px] font-semibold text-amber-900 dark:text-amber-200 cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 text-[12px] font-medium text-amber-900 dark:text-amber-200 cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
                                 >
                                   {retryingOrderId === conv.id ? (
                                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -1349,7 +1766,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   type="button"
                                   data-testid="comment-view-order-btn"
                                   onClick={() => onViewOrder(markers.orderId || markers.orderNumber)}
-                                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-[11.5px] font-semibold text-emerald-800 dark:text-emerald-200 cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-[12px] font-medium text-emerald-800 dark:text-emerald-200 cursor-pointer"
                                 >
                                   অর্ডার দেখুন
                                 </button>
@@ -1362,7 +1779,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                         {markers.hasPrivateReply && conv.privateReplyConversationId && onOpenInboxConversation && (
                           <div
                             data-testid="comment-private-reply-marker"
-                            className="inline-flex flex-wrap items-center gap-2 text-[11.5px] text-[#1D4ED8] dark:text-sky-400"
+                            className="inline-flex flex-wrap items-center gap-2 text-[12px] text-[#0070E0] dark:text-sky-400"
                           >
                             <span className="inline-flex items-center gap-1 font-medium">
                               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -1379,104 +1796,124 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               onClick={() =>
                                 onOpenInboxConversation(conv.privateReplyConversationId!)
                               }
-                              className="font-semibold underline underline-offset-2 hover:text-[#1E3A8A] dark:hover:text-sky-300 cursor-pointer"
+                              className="font-semibold underline underline-offset-2 hover:text-[#0050A8] dark:hover:text-sky-300 cursor-pointer"
                             >
                               ইনবক্সে দেখুন
                             </button>
                           </div>
                         )}
 
-                        {/* D) Redesigned Staff Management Action Pills — clear 3-tier hierarchy, 2×2 grid on 360px mobile, even row on desktop */}
+                        {/* Prompt 114 A: ICON-ONLY Staff Management Action Row (ZERO visible text labels) */}
                         <div
                           data-testid={`comment-card-actions-${conv.id}`}
-                          className="border-t border-[#F1F5F9] dark:border-slate-800/80 pt-2.5 mt-1 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2"
+                          className="border-t border-[#F1F5F9] dark:border-slate-800/80 pt-2.5 mt-1 flex flex-wrap items-center gap-2"
                         >
                           {canReply && (
-                            <button
-                              type="button"
-                              data-testid="comment-action-private-reply"
-                              onClick={() => {
-                                setOpenPrivateReplyId((prev) =>
-                                  prev === conv.id ? null : conv.id
-                                );
-                                window.setTimeout(
-                                  () => privateTextareaRef.current?.focus(),
-                                  60
-                                );
-                              }}
-                              className={`h-10 sm:h-[34px] px-3.5 rounded-full border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/40 ${
-                                isPrivateOpen
-                                  ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white shadow-sm'
-                                  : 'bg-[#EFF6FF] dark:bg-sky-950/55 border-[#BFDBFE] dark:border-sky-800/80 text-[#1D4ED8] dark:text-sky-200 hover:bg-[#DBEAFE] dark:hover:bg-sky-900/60 hover:border-[#93C5FD] shadow-[0_1px_2px_rgba(29,78,216,0.08)]'
-                              }`}
-                            >
-                              <MessageCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
-                              <span>প্রাইভেট রিপ্লাই</span>
-                            </button>
+                            <IconActionTooltip label="প্রাইভেট রিপ্লাই">
+                              <button
+                                type="button"
+                                data-testid="comment-action-private-reply"
+                                aria-label="প্রাইভেট রিপ্লাই"
+                                title="প্রাইভেট রিপ্লাই"
+                                aria-pressed={isPrivateOpen}
+                                onClick={() => {
+                                  setOpenPrivateReplyId((prev) =>
+                                    prev === conv.id ? null : conv.id
+                                  );
+                                  window.setTimeout(
+                                    () => privateTextareaRef.current?.focus(),
+                                    60
+                                  );
+                                }}
+                                className={`w-10 h-10 sm:w-9 sm:h-9 rounded-full border inline-flex items-center justify-center cursor-pointer transition-all duration-150 hover:-translate-y-[1px] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF]/45 ${
+                                  isPrivateOpen
+                                    ? 'bg-[#0084FF] border-[#0084FF] text-white shadow-sm'
+                                    : 'bg-[#EBF4FF] dark:bg-sky-950/60 border-[#BDD8FF] dark:border-sky-800/80 text-[#0084FF] dark:text-sky-300 hover:bg-[#D9EBFF] dark:hover:bg-sky-900/70 hover:border-[#93C5FD]'
+                                }`}
+                              >
+                                <MessengerMarkIcon className="w-[18px] h-[18px]" />
+                              </button>
+                            </IconActionTooltip>
                           )}
 
-                          <button
-                            type="button"
-                            data-testid="comment-action-create-order"
-                            disabled={creatingOrderId === conv.id}
-                            onClick={() => onCreateOrderFromComment(conv)}
-                            className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-800/90 hover:bg-[#FFF5F7] dark:hover:bg-slate-800 hover:border-[#E5B8C4] dark:hover:border-[#B23A55]/50 text-[12px] font-semibold text-[#0F172A] dark:text-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] shadow-[0_1px_2px_rgba(15,23,42,0.04)] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 disabled:opacity-60 disabled:cursor-wait"
-                          >
-                            {creatingOrderId === conv.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B23A55] shrink-0" />
-                            ) : (
-                              <ShoppingBag className="w-3.5 h-3.5 text-[#B23A55] dark:text-[#F48AA4] shrink-0" strokeWidth={1.9} />
-                            )}
-                            <span>অর্ডার তৈরি করুন</span>
-                          </button>
+                          <IconActionTooltip label="অর্ডার তৈরি করুন">
+                            <button
+                              type="button"
+                              data-testid="comment-action-create-order"
+                              aria-label="অর্ডার তৈরি করুন"
+                              title="অর্ডার তৈরি করুন"
+                              disabled={creatingOrderId === conv.id}
+                              onClick={() => onCreateOrderFromComment(conv)}
+                              className="w-10 h-10 sm:w-9 sm:h-9 rounded-full border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-800/90 hover:bg-[#FFF5F7] dark:hover:bg-slate-800 hover:border-[#E5B8C4] dark:hover:border-[#B23A55]/55 text-[#B23A55] dark:text-[#F48AA4] inline-flex items-center justify-center cursor-pointer transition-all duration-150 hover:-translate-y-[1px] active:scale-95 shadow-[0_1px_2px_rgba(15,23,42,0.04)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/40 disabled:opacity-55 disabled:cursor-wait"
+                            >
+                              {creatingOrderId === conv.id ? (
+                                <Loader2 className="w-[17px] h-[17px] animate-spin" />
+                              ) : (
+                                <ShoppingBag className="w-[17px] h-[17px]" strokeWidth={1.9} />
+                              )}
+                            </button>
+                          </IconActionTooltip>
 
                           {replyState.isHidden ? (
-                            <button
-                              type="button"
-                              data-testid="comment-action-unhide"
-                              disabled={hideBusy}
-                              onClick={() => void handleUnhide(conv)}
-                              className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#99F6E4] dark:border-teal-800 bg-[#F0FDFA]/70 dark:bg-teal-950/35 hover:bg-[#CCFBF1]/70 dark:hover:bg-teal-900/40 text-[12px] font-semibold text-[#0F766E] dark:text-teal-300 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 disabled:opacity-60 disabled:cursor-wait"
-                            >
-                              {hideBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
-                              )}
-                              <span>আবার দেখান</span>
-                            </button>
+                            <IconActionTooltip label="আবার দেখান">
+                              <button
+                                type="button"
+                                data-testid="comment-action-unhide"
+                                aria-label="আবার দেখান"
+                                title="আবার দেখান"
+                                disabled={hideBusy}
+                                onClick={() => void handleUnhide(conv)}
+                                className="w-10 h-10 sm:w-9 sm:h-9 rounded-full border border-[#99F6E4] dark:border-teal-800 bg-[#F0FDFA] dark:bg-teal-950/45 hover:bg-[#CCFBF1] dark:hover:bg-teal-900/50 text-[#0F766E] dark:text-teal-300 inline-flex items-center justify-center cursor-pointer transition-all duration-150 hover:-translate-y-[1px] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 disabled:opacity-55 disabled:cursor-wait"
+                              >
+                                {hideBusy ? (
+                                  <Loader2 className="w-[17px] h-[17px] animate-spin" />
+                                ) : (
+                                  <Eye className="w-[17px] h-[17px]" strokeWidth={1.9} />
+                                )}
+                              </button>
+                            </IconActionTooltip>
                           ) : (
-                            <button
-                              type="button"
-                              data-testid="comment-action-hide"
-                              disabled={hideBusy}
-                              onClick={() =>
-                                setConfirmHideId((prev) =>
-                                  prev === conv.id ? null : conv.id
-                                )
-                              }
-                              className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#E2E8F0] dark:border-slate-700/80 bg-transparent hover:bg-slate-100/90 dark:hover:bg-slate-800/80 hover:border-[#CBD5E1] dark:hover:border-slate-600 text-[12px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#334155] dark:hover:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/40 disabled:opacity-60 disabled:cursor-wait"
-                            >
-                              {hideBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <EyeOff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
-                              )}
-                              <span>লুকান</span>
-                            </button>
+                            <IconActionTooltip label="লুকান">
+                              <button
+                                type="button"
+                                data-testid="comment-action-hide"
+                                aria-label="লুকান"
+                                title="লুকান"
+                                disabled={hideBusy}
+                                onClick={() =>
+                                  setConfirmHideId((prev) =>
+                                    prev === conv.id ? null : conv.id
+                                  )
+                                }
+                                className={`w-10 h-10 sm:w-9 sm:h-9 rounded-full border inline-flex items-center justify-center cursor-pointer transition-all duration-150 hover:-translate-y-[1px] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/45 disabled:opacity-55 disabled:cursor-wait ${
+                                  isHideConfirmOpen
+                                    ? 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600 text-[#1E293B] dark:text-white'
+                                    : 'bg-[#F8FAFC] dark:bg-slate-800/55 border-[#E2E8F0] dark:border-slate-700/80 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-[#CBD5E1] dark:hover:border-slate-600 text-[#64748B] dark:text-slate-400 hover:text-[#334155] dark:hover:text-slate-200'
+                                }`}
+                              >
+                                {hideBusy ? (
+                                  <Loader2 className="w-[17px] h-[17px] animate-spin" />
+                                ) : (
+                                  <EyeOff className="w-[17px] h-[17px]" strokeWidth={1.9} />
+                                )}
+                              </button>
+                            </IconActionTooltip>
                           )}
 
                           {permalinkUrl && (
-                            <a
-                              href={permalinkUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid="comment-action-facebook-link"
-                              className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#E2E8F0] dark:border-slate-700/80 bg-transparent hover:bg-[#F8FAFC] dark:hover:bg-slate-800/80 hover:border-[#BFDBFE] dark:hover:border-sky-800 text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-sky-300 inline-flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/35"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
-                              <span>Facebook-এ দেখুন</span>
-                            </a>
+                            <IconActionTooltip label="Facebook-এ দেখুন">
+                              <a
+                                href={permalinkUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                data-testid="comment-action-facebook-link"
+                                aria-label="Facebook-এ দেখুন"
+                                title="Facebook-এ দেখুন"
+                                className="w-10 h-10 sm:w-9 sm:h-9 rounded-full border border-[#E2E8F0] dark:border-slate-700/80 bg-[#F8FAFC] dark:bg-slate-800/55 hover:bg-[#EFF6FF] dark:hover:bg-sky-950/45 hover:border-[#BFDBFE] dark:hover:border-sky-800 text-[#1877F2] dark:text-sky-400 inline-flex items-center justify-center transition-all duration-150 hover:-translate-y-[1px] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]/40"
+                              >
+                                <FacebookMarkIcon className="w-[18px] h-[18px]" />
+                              </a>
+                            </IconActionTooltip>
                           )}
                         </div>
 
@@ -1486,7 +1923,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                             data-testid="comment-hide-confirm"
                             className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2.5"
                           >
-                            <span className="text-[12.5px] font-semibold text-amber-950 dark:text-amber-200">
+                            <span className="text-[13px] font-medium text-amber-950 dark:text-amber-200">
                               এই কমেন্টটি Facebook পেজ থেকে লুকাবেন?
                             </span>
                             <div className="flex items-center gap-2 shrink-0">
@@ -1494,7 +1931,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 type="button"
                                 disabled={hideBusy}
                                 onClick={() => setConfirmHideId(null)}
-                                className="h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                                className="h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                               >
                                 বাতিল
                               </button>
@@ -1503,7 +1940,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 data-testid="comment-hide-confirm-yes"
                                 disabled={hideBusy}
                                 onClick={() => void handleConfirmHide(conv)}
-                                className="h-8 px-3 rounded-lg bg-[#B23A55] hover:bg-[#992F47] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                className="h-8 px-3 rounded-lg bg-[#B23A55] hover:bg-[#992F47] text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                               >
                                 {hideBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                                 <span>হ্যাঁ, লুকান</span>
@@ -1515,7 +1952,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                         {hideErr && (
                           <div
                             role="alert"
-                            className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[12px] text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2"
+                            className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[12.5px] text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2"
                           >
                             <span className="inline-flex items-center gap-1.5">
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -1528,23 +1965,23 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   ? void handleUnhide(conv)
                                   : void handleConfirmHide(conv)
                               }
-                              className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-rose-300 text-[11px] font-semibold cursor-pointer"
+                              className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-rose-300 text-[12px] font-medium cursor-pointer"
                             >
                               পুনরায় চেষ্টা করুন
                             </button>
                           </div>
                         )}
 
-                        {/* Inline Private Reply Composer (111, preserved per comment) */}
+                        {/* Inline Private Reply Composer (unchanged flow, Messenger icon) */}
                         {isPrivateOpen && canReply && (
                           <form
                             onSubmit={(e) => void handleSubmitPrivate(conv, e)}
                             data-testid="comment-private-reply-composer"
-                            className="mt-2 rounded-2xl bg-[#FAFBFD] dark:bg-slate-950/70 border border-[#0F766E]/35 dark:border-teal-800 p-3.5 space-y-2.5"
+                            className="mt-2 rounded-2xl bg-[#FAFBFD] dark:bg-slate-950/70 border border-[#0084FF]/35 dark:border-sky-800 p-3.5 space-y-2.5"
                           >
-                            <div className="flex items-center justify-between gap-2 text-[12.5px] font-bold text-[#0F172A] dark:text-white">
+                            <div className="flex items-center justify-between gap-2 text-[13px] font-semibold text-[#0F172A] dark:text-white">
                               <span className="inline-flex items-center gap-1.5">
-                                <ChannelBadgeIcon channel="messenger" className="w-4 h-4 shrink-0" />
+                                <MessengerMarkIcon className="w-4 h-4 text-[#0084FF] shrink-0" />
                                 <span>প্রাইভেট রিপ্লাই (Messenger ইনবক্সে যাবে)</span>
                               </span>
                               <button
@@ -1561,7 +1998,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               <div
                                 role="alert"
                                 data-testid="comment-private-reply-error"
-                                className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center gap-1.5"
+                                className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[12px] text-rose-700 dark:text-rose-300 flex items-center gap-1.5"
                               >
                                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                 <span>{privateErr}</span>
@@ -1575,7 +2012,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   role="listbox"
                                   className="mb-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-lg overflow-hidden"
                                 >
-                                  <div className="px-3 py-1.5 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center justify-between bg-[#FAFBFD] dark:bg-slate-950/60 text-[11px] font-bold">
+                                  <div className="px-3 py-1.5 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center justify-between bg-[#FAFBFD] dark:bg-slate-950/60 text-[12px] font-semibold">
                                     <span className="inline-flex items-center gap-1">
                                       <Zap className="w-3 h-3 text-[#0F766E]" />
                                       <span>কুইক রিপ্লাই</span>
@@ -1591,11 +2028,11 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                     )}
                                   </div>
                                   {activeQuickRepliesTotal === 0 ? (
-                                    <div className="p-2.5 text-center text-[11.5px] text-slate-500">
+                                    <div className="p-2.5 text-center text-[12px] text-slate-500">
                                       কোনো কুইক রিপ্লাই নেই
                                     </div>
                                   ) : privateFilteredQrs.length === 0 ? (
-                                    <div className="p-2 text-center text-[11.5px] text-slate-500">
+                                    <div className="p-2 text-center text-[12px] text-slate-500">
                                       কোনো মিল পাওয়া যায়নি
                                     </div>
                                   ) : (
@@ -1616,15 +2053,15 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                               : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                                           }`}
                                         >
-                                          <div className="text-[12px] font-semibold text-[#0F172A] dark:text-white truncate">
+                                          <div className="text-[12.5px] font-semibold text-[#0F172A] dark:text-white truncate">
                                             {qr.title}
                                             {qr.shortcut && (
-                                              <span className="ml-1.5 text-[10.5px] font-mono text-[#0F766E]">
+                                              <span className="ml-1.5 text-[11px] font-mono text-[#0F766E]">
                                                 {qr.shortcut}
                                               </span>
                                             )}
                                           </div>
-                                          <p className="text-[11px] text-slate-500 truncate">
+                                          <p className="text-[11.5px] text-slate-500 truncate">
                                             {qr.message}
                                           </p>
                                         </button>
@@ -1683,7 +2120,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   }
                                 }}
                                 placeholder="প্রাইভেট মেসেজ লিখুন বা / লিখে কুইক রিপ্লাই বাছুন..."
-                                className="w-full p-2.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:border-[#0F766E] resize-y"
+                                className="w-full p-2.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-900 text-[13.5px] leading-[1.5] text-[#0F172A] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0084FF] resize-y"
                               />
                             </div>
 
@@ -1692,7 +2129,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 type="button"
                                 disabled={privateBusy}
                                 onClick={() => setOpenPrivateReplyId(null)}
-                                className="h-8 px-3 rounded-full border border-[#E5EAF1] dark:border-slate-700 text-[12px] font-semibold text-[#475569] dark:text-slate-300 cursor-pointer"
+                                className="h-8 px-3 rounded-full border border-[#E2E8F0] dark:border-slate-700 text-[12.5px] font-medium text-[#475569] dark:text-slate-300 cursor-pointer"
                               >
                                 বাতিল
                               </button>
@@ -1704,7 +2141,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   !activePrivateDraft.trim() ||
                                   activePrivateDraft.trim() === '/'
                                 }
-                                className="h-8 px-3.5 rounded-full bg-[#0F766E] hover:bg-[#0D625B] disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                                className="h-8 px-3.5 rounded-full bg-[#0084FF] hover:bg-[#006FE0] disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                               >
                                 {privateBusy ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1717,206 +2154,227 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                           </form>
                         )}
 
-                        {/* Inline Indented Nested Replies (Facebook-style thread line) */}
-                        {isRepliesExpanded && totalNestedCount > 0 && (
+                        {/* Prompt 114 B: Nested Replies — OPEN by default, smooth collapsible height */}
+                        {totalNestedCount > 0 && (
                           <div
-                            data-testid={`comment-nested-replies-${conv.id}`}
-                            className="mt-2 ml-1 sm:ml-2 pl-3.5 border-l-2 border-[#E5EAF1] dark:border-slate-800 space-y-2.5"
+                            aria-hidden={!isRepliesOpen}
+                            className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+                              isRepliesOpen
+                                ? 'grid-rows-[1fr] opacity-100 mt-2.5'
+                                : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+                            }`}
                           >
-                            {[...publicNestedReplies, ...privateNestedReplies].map(
-                              (reply: ChatBotMessage) => {
-                                const isCust = reply.sender === 'customer';
-                                const isStaff = isMessageStaffReply(reply);
-                                const isPrivate = Boolean(
-                                  reply.isPrivateReply ||
-                                    reply.replyVisibility === 'private'
-                                );
-                                const authorLabel = isCust
-                                  ? commenterName
-                                  : isStaff
-                                    ? resolveAdminInboxStaffName(
-                                        reply,
-                                        conv,
-                                        staffList,
-                                        currentStaff
-                                      )
-                                    : resolveAdminInboxAiLabel(reply, conv);
-                                const realReplyCommentId =
-                                  !isPrivate ? getRealNestedReplyCommentId(reply) : null;
-                                const replyLikeKey = realReplyCommentId
-                                  ? `reply:${realReplyCommentId}`
-                                  : '';
-                                const serverReplyLike = resolveMessageLikeState(reply);
-                                const ovReplyLike = replyLikeKey
-                                  ? likeOverrides[replyLikeKey]
-                                  : undefined;
-                                const replyLiked =
-                                  ovReplyLike !== undefined
-                                    ? ovReplyLike.liked
-                                    : Boolean(serverReplyLike.liked);
-                                const replyLikeCount =
-                                  ovReplyLike !== undefined &&
-                                  ovReplyLike.likeCount !== undefined
-                                    ? ovReplyLike.likeCount
-                                    : serverReplyLike.likeCount;
-                                const replyLikeBusy = replyLikeKey
-                                  ? Boolean(likeInFlightKeys[replyLikeKey])
-                                  : false;
-                                const replyReactions = resolveCommentReactions(reply);
+                            <div className="overflow-hidden">
+                              <div
+                                data-testid={`comment-nested-replies-${conv.id}`}
+                                className="ml-1 sm:ml-2 pl-3 sm:pl-3.5 border-l-2 border-[#E2E8F0] dark:border-slate-700/80 space-y-2.5 pt-0.5"
+                              >
+                                {[...publicNestedReplies, ...privateNestedReplies].map(
+                                  (reply: ChatBotMessage) => {
+                                    const isCust = reply.sender === 'customer';
+                                    const isStaff = isMessageStaffReply(reply);
+                                    const isPrivate = Boolean(
+                                      reply.isPrivateReply ||
+                                        reply.replyVisibility === 'private'
+                                    );
+                                    const authorLabel = isCust
+                                      ? commenterName
+                                      : isStaff
+                                        ? resolveAdminInboxStaffName(
+                                            reply,
+                                            conv,
+                                            staffList,
+                                            currentStaff
+                                          )
+                                        : resolveAdminInboxAiLabel(reply, conv);
+                                    const realReplyCommentId = !isPrivate
+                                      ? getRealNestedReplyCommentId(reply)
+                                      : null;
+                                    const replyLikeKey = realReplyCommentId
+                                      ? `reply:${realReplyCommentId}`
+                                      : '';
+                                    const serverReplyLike = resolveMessageLikeState(reply);
+                                    const ovReplyLike = replyLikeKey
+                                      ? likeOverrides[replyLikeKey]
+                                      : undefined;
+                                    const replyLiked =
+                                      ovReplyLike !== undefined
+                                        ? ovReplyLike.liked
+                                        : Boolean(serverReplyLike.liked);
+                                    const replyLikeCount =
+                                      ovReplyLike !== undefined &&
+                                      ovReplyLike.likeCount !== undefined
+                                        ? ovReplyLike.likeCount
+                                        : serverReplyLike.likeCount;
+                                    const replyLikeBusy = replyLikeKey
+                                      ? Boolean(likeInFlightKeys[replyLikeKey])
+                                      : false;
+                                    const replyReactions = resolveCommentReactions(reply);
 
-                                return (
-                                  <div key={reply.id} className="space-y-1">
-                                    <div className="flex items-start gap-2.5">
-                                      {isCust ? (
-                                        <CustomerAvatar
-                                          conversation={conv}
-                                          message={reply}
-                                          displayName={commenterName}
-                                          size="sm"
-                                          loading="lazy"
-                                        />
-                                      ) : (
-                                        <span
-                                          className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-[11px] font-bold ${
-                                            isPrivate
-                                              ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800'
-                                              : isStaff
-                                                ? 'bg-[#F0FDFA] dark:bg-teal-950/60 text-[#0F766E] dark:text-teal-300 border border-[#99F6E4] dark:border-teal-800'
-                                                : 'bg-[#FFF7ED] dark:bg-orange-950/50 text-[#EA580C] dark:text-orange-400 border border-[#FED7AA] dark:border-orange-900'
-                                          }`}
-                                          aria-hidden="true"
-                                        >
-                                          {isStaff ? (
-                                            <UserCheck className="w-3.5 h-3.5" />
+                                    return (
+                                      <div key={reply.id} className="space-y-1">
+                                        <div className="flex items-start gap-2">
+                                          {isCust ? (
+                                            <CustomerAvatar
+                                              conversation={conv}
+                                              message={reply}
+                                              displayName={commenterName}
+                                              size="sm"
+                                              loading="lazy"
+                                            />
                                           ) : (
-                                            <MessageSquareText className="w-3.5 h-3.5" />
-                                          )}
-                                        </span>
-                                      )}
-
-                                      <div className="min-w-0 flex-1 space-y-1">
-                                        <div className="rounded-xl bg-[#F8FAFC] dark:bg-slate-800/60 px-3 py-2 space-y-1">
-                                          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-                                            <span className="font-bold text-[#0F172A] dark:text-white">
-                                              {authorLabel}
-                                            </span>
-                                            {!isCust && (
-                                              <span
-                                                className={`text-[10.5px] font-semibold ${
-                                                  isPrivate
-                                                    ? 'text-[#1D4ED8] dark:text-sky-400'
-                                                    : 'text-[#0F766E] dark:text-teal-400'
-                                                }`}
-                                              >
-                                                · {isPrivate ? 'প্রাইভেট মেসেজ' : 'পাবলিক রিপ্লাই'}
-                                              </span>
-                                            )}
-                                          </div>
-                                          {reply.imageUrl && (
-                                            <a
-                                              href={getSafeWhatsAppMediaUrl(reply.imageUrl)}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="block overflow-hidden rounded-lg border border-[#E5EAF1] dark:border-slate-700 my-1"
+                                            <span
+                                              className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold ${
+                                                isPrivate
+                                                  ? 'bg-sky-50 dark:bg-sky-950/60 text-[#0070E0] dark:text-sky-300 border border-sky-200 dark:border-sky-800'
+                                                  : isStaff
+                                                    ? 'bg-[#F0FDFA] dark:bg-teal-950/60 text-[#0F766E] dark:text-teal-300 border border-[#99F6E4] dark:border-teal-800'
+                                                    : 'bg-[#FFF7ED] dark:bg-orange-950/50 text-[#EA580C] dark:text-orange-400 border border-[#FED7AA] dark:border-orange-900'
+                                              }`}
+                                              aria-hidden="true"
                                             >
-                                              <img
-                                                src={getSafeWhatsAppMediaUrl(reply.imageUrl)}
-                                                alt="রিপ্লাই ছবি"
-                                                referrerPolicy="no-referrer"
-                                                className="max-h-40 w-auto object-cover"
-                                              />
-                                            </a>
+                                              {isStaff ? (
+                                                <UserCheck className="w-3.5 h-3.5" />
+                                              ) : (
+                                                <MessageSquareText className="w-3.5 h-3.5" />
+                                              )}
+                                            </span>
                                           )}
-                                          {reply.text && (
-                                            <p className="text-[13px] leading-relaxed text-[#1E293B] dark:text-slate-100 whitespace-pre-wrap break-words">
-                                              {reply.text}
-                                            </p>
-                                          )}
-                                        </div>
 
-                                        {/* Nested reply own লাইক · উত্তর · time + Reactions summary */}
-                                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pl-1 text-[11.5px]">
-                                          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
-                                            {realReplyCommentId && (
-                                              <button
-                                                type="button"
-                                                aria-pressed={replyLiked}
-                                                aria-label={`${authorLabel}-এর উত্তরে ${
-                                                  replyLiked ? 'লাইক সরান' : 'লাইক দিন'
-                                                }`}
-                                                disabled={replyLikeBusy}
-                                                onClick={() =>
-                                                  void handleToggleLike({
-                                                    likeKey: replyLikeKey,
-                                                    conversationId: conv.id,
-                                                    commentId: realReplyCommentId,
-                                                    messageId: reply.id,
-                                                    currentLiked: replyLiked,
-                                                    currentCount: replyLikeCount,
-                                                  })
-                                                }
-                                                className={`min-h-[28px] inline-flex items-center gap-1 cursor-pointer transition-colors disabled:cursor-wait ${
-                                                  replyLikeBusy ? 'opacity-60' : ''
-                                                } ${
-                                                  replyLiked
-                                                    ? 'text-[#1877F2] dark:text-sky-400 font-bold'
-                                                    : 'text-[#64748B] dark:text-slate-400 hover:text-[#1877F2] dark:hover:text-sky-400 font-semibold'
-                                                }`}
-                                              >
-                                                <ThumbsUp
-                                                  className="w-3 h-3"
-                                                  fill={replyLiked ? 'currentColor' : 'none'}
-                                                />
-                                                <span>লাইক</span>
-                                                {replyLikeCount !== undefined && !replyReactions && (
-                                                  <span className="tabular-nums">
-                                                    ({toBanglaDigits(replyLikeCount)})
+                                          <div className="min-w-0 flex-1 space-y-1">
+                                            <div className="rounded-2xl bg-[#F4F6F9] dark:bg-slate-800/75 px-3 py-2 space-y-0.5">
+                                              <div className="flex flex-wrap items-center gap-1.5 text-[13px] leading-[1.35]">
+                                                <span className="font-semibold text-[#0F172A] dark:text-white">
+                                                  {authorLabel}
+                                                </span>
+                                                {!isCust && (
+                                                  <span
+                                                    className={`text-[11.5px] font-medium ${
+                                                      isPrivate
+                                                        ? 'text-[#0070E0] dark:text-sky-400'
+                                                        : 'text-[#0F766E] dark:text-teal-400'
+                                                    }`}
+                                                  >
+                                                    · {isPrivate ? 'প্রাইভেট মেসেজ' : 'পাবলিক রিপ্লাই'}
                                                   </span>
                                                 )}
-                                              </button>
-                                            )}
+                                              </div>
+                                              {reply.imageUrl && (
+                                                <a
+                                                  href={getSafeWhatsAppMediaUrl(reply.imageUrl)}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="block overflow-hidden rounded-lg border border-[#E5EAF1] dark:border-slate-700 my-1"
+                                                >
+                                                  <img
+                                                    src={getSafeWhatsAppMediaUrl(reply.imageUrl)}
+                                                    alt="রিপ্লাই ছবি"
+                                                    referrerPolicy="no-referrer"
+                                                    className="max-h-40 w-auto object-cover"
+                                                  />
+                                                </a>
+                                              )}
+                                              {reply.text && (
+                                                <p className="text-[14px] font-normal leading-[1.5] text-[#1E293B] dark:text-slate-100 whitespace-pre-wrap break-words">
+                                                  {reply.text}
+                                                </p>
+                                              )}
+                                            </div>
 
-                                            {canReply && !isPrivate && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  focusComposerForTarget({
-                                                    conversationId: conv.id,
-                                                    commentId: realReplyCommentId || commentId,
-                                                    parentCommentId: commentId,
-                                                    authorName: authorLabel,
-                                                    excerpt: (reply.text || '').slice(0, 90),
-                                                    isNestedReply: true,
-                                                  })
-                                                }
-                                                className="min-h-[28px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
-                                              >
-                                                উত্তর
-                                              </button>
-                                            )}
+                                            {/* Nested reply own লাইক · উত্তর · time + Reactions summary */}
+                                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pl-1.5 text-[12px]">
+                                              <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
+                                                {realReplyCommentId && (
+                                                  <button
+                                                    type="button"
+                                                    aria-pressed={replyLiked}
+                                                    aria-label={`${authorLabel}-এর উত্তরে ${
+                                                      replyLiked ? 'লাইক সরান' : 'লাইক দিন'
+                                                    }`}
+                                                    disabled={replyLikeBusy}
+                                                    onClick={() =>
+                                                      void handleToggleLike({
+                                                        likeKey: replyLikeKey,
+                                                        conversationId: conv.id,
+                                                        commentId: realReplyCommentId,
+                                                        messageId: reply.id,
+                                                        currentLiked: replyLiked,
+                                                        currentCount: replyLikeCount,
+                                                      })
+                                                    }
+                                                    className={`min-h-[28px] inline-flex items-center gap-1 cursor-pointer transition-colors disabled:cursor-wait ${
+                                                      replyLikeBusy ? 'opacity-60' : ''
+                                                    } ${
+                                                      replyLiked
+                                                        ? 'text-[#1877F2] dark:text-sky-400 font-bold'
+                                                        : 'text-[#64748B] dark:text-slate-400 hover:text-[#1877F2] dark:hover:text-sky-400 font-semibold'
+                                                    }`}
+                                                  >
+                                                    <ThumbsUp
+                                                      className="w-3 h-3"
+                                                      fill={replyLiked ? 'currentColor' : 'none'}
+                                                    />
+                                                    <span>লাইক</span>
+                                                    {replyLikeCount !== undefined && !replyReactions && (
+                                                      <span className="tabular-nums">
+                                                        ({toBanglaDigits(replyLikeCount)})
+                                                      </span>
+                                                    )}
+                                                  </button>
+                                                )}
 
-                                            <span
-                                              title={formatDhakaTime(reply.timestamp)}
-                                              className="text-[#94A3B8] tabular-nums"
-                                            >
-                                              {formatRelativeBanglaTime(reply.timestamp)}
-                                            </span>
+                                                {canReply && !isPrivate && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      toggleInlineReplyForTarget({
+                                                        conversationId: conv.id,
+                                                        commentId: realReplyCommentId || commentId,
+                                                        parentCommentId: commentId,
+                                                        authorName: authorLabel,
+                                                        excerpt: (reply.text || '').slice(0, 90),
+                                                        isNestedReply: true,
+                                                      })
+                                                    }
+                                                    className={`min-h-[28px] font-semibold cursor-pointer ${
+                                                      activeInlineReply?.conversationId === conv.id &&
+                                                      activeInlineReply?.commentId ===
+                                                        (realReplyCommentId || commentId)
+                                                        ? 'text-[#0084FF] dark:text-sky-400'
+                                                        : 'text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white'
+                                                    }`}
+                                                  >
+                                                    উত্তর
+                                                  </button>
+                                                )}
+
+                                                <span
+                                                  title={formatDhakaTime(reply.timestamp)}
+                                                  className="text-[#64748B] dark:text-slate-400 tabular-nums"
+                                                >
+                                                  {formatRelativeBanglaTime(reply.timestamp)}
+                                                </span>
+                                              </div>
+
+                                              <CommentReactionSummary
+                                                reactions={replyReactions}
+                                                testId={`reply-reaction-summary-${reply.id}`}
+                                                compact
+                                              />
+                                            </div>
                                           </div>
-
-                                          <CommentReactionSummary
-                                            reactions={replyReactions}
-                                            testId={`reply-reaction-summary-${reply.id}`}
-                                            compact
-                                          />
                                         </div>
                                       </div>
-                                    </div>
-                                  </div>
-                                );
-                              }
-                            )}
+                                    );
+                                  }
+                                )}
+                              </div>
+                            </div>
                           </div>
                         )}
+
+                        {/* Prompt 114 C: Facebook-style Inline Reply Input right under this comment */}
+                        {isInlineOpenOnThisComment && renderInlineReplyBox(conv)}
                       </div>
                     </div>
                   </article>
@@ -1924,11 +2382,11 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
               })}
 
               {remainingCommentsCount > 0 && (
-                <div className="p-3 text-center bg-[#FAFBFD] dark:bg-slate-950/40">
+                <div className="p-3 text-center bg-[#FAFBFD] dark:bg-slate-950/40 rounded-b-2xl">
                   <button
                     type="button"
                     onClick={() => setVisibleLimit((prev) => prev + INITIAL_VISIBLE_COMMENTS)}
-                    className="h-9 px-4 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 cursor-pointer tabular-nums"
+                    className="h-9 px-4 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[13px] font-medium text-[#334155] dark:text-slate-200 cursor-pointer tabular-nums"
                   >
                     আরও {toBanglaDigits(remainingCommentsCount)}টি কমেন্ট দেখুন
                   </button>
@@ -1944,9 +2402,9 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
         <div
           role="status"
           data-testid="comment-like-toast"
-          className="pointer-events-none absolute left-0 right-0 bottom-20 z-30 px-4 sm:px-6 lg:px-7 max-w-[880px] flex justify-center sm:justify-start"
+          className="pointer-events-none absolute left-0 right-0 bottom-5 z-30 px-4 sm:px-6 lg:px-7 max-w-[880px] flex justify-center sm:justify-start"
         >
-          <div className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[12px] font-medium shadow-lg">
+          <div className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[12.5px] font-medium shadow-lg">
             <AlertTriangle className="w-3.5 h-3.5 text-amber-400 dark:text-amber-600 shrink-0" />
             <span>{likeToast.text}</span>
             <button
@@ -1957,277 +2415,6 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
             >
               <X className="w-3.5 h-3.5" />
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* 4) Post-Level Public Reply Composer Pill (aligned pixel-flush with max-w-[880px] comment column) */}
-      {canReply && (
-        <div className="relative shrink-0 bg-white dark:bg-slate-900 border-t border-[#EEF2F7] dark:border-slate-800 py-3">
-          <div className="w-full max-w-[880px] px-3.5 sm:px-6 lg:px-7 space-y-2">
-            {/* Target Quoted Strip */}
-            {replyTarget && (
-              <div
-                data-testid="comment-reply-target-strip"
-                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#FFF7ED] dark:bg-orange-950/40 border border-[#FED7AA] dark:border-orange-900/60 text-[12px]"
-              >
-                <div className="min-w-0 flex-1 truncate text-[#9A3412] dark:text-orange-200">
-                  <span className="font-bold">উত্তর দিচ্ছেন: {replyTarget.authorName}</span>
-                  {replyTarget.excerpt && (
-                    <span className="opacity-80"> — “{replyTarget.excerpt}”</span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  data-testid="comment-reply-target-cancel"
-                  aria-label="উত্তরের টার্গেট বাতিল করুন"
-                  onClick={() => {
-                    setReplyTarget(null);
-                    setPublicError(null);
-                  }}
-                  className="w-6 h-6 rounded-full hover:bg-orange-200/60 dark:hover:bg-orange-900/60 text-[#9A3412] dark:text-orange-200 flex items-center justify-center shrink-0 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {/* Honest Send Error */}
-            {publicError && (
-              <div
-                role="alert"
-                data-testid="comment-public-reply-error"
-                className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[12px] font-medium text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{publicError}</span>
-                </span>
-                <button
-                  type="button"
-                  aria-label="বন্ধ করুন"
-                  onClick={() => setPublicError(null)}
-                  className="p-0.5 cursor-pointer opacity-75 hover:opacity-100"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {/* Attached Image Preview */}
-            {attachedImage && (
-              <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700">
-                <img
-                  src={attachedImage}
-                  alt="preview"
-                  className="w-10 h-10 rounded-lg object-cover border border-[#E5EAF1]"
-                />
-                <span className="text-[12px] text-[#475569] dark:text-slate-300 truncate flex-1">
-                  ছবি সংযুক্ত করা হয়েছে
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setAttachedImage(null)}
-                  className="p-1 text-[#64748B] hover:text-rose-600 cursor-pointer"
-                  aria-label="ছবি সরান"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {/* Floating Slash Quick Reply Picker */}
-            {isPublicSlashOpen && (
-              <div
-                data-testid="public-reply-slash-picker"
-                role="listbox"
-                aria-label="পাবলিক রিপ্লাই কুইক রিপ্লাই"
-                className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-lg overflow-hidden"
-              >
-                <div className="px-3.5 py-2 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center justify-between bg-[#FAFBFD] dark:bg-slate-950/60 text-[12px] font-bold">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Zap className="w-3.5 h-3.5 text-[#0F766E]" />
-                    <span>কুইক রিপ্লাই</span>
-                  </span>
-                  {onOpenQuickReplySettings && (
-                    <button
-                      type="button"
-                      onClick={onOpenQuickReplySettings}
-                      className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
-                    >
-                      <Settings className="w-3 h-3" />
-                      <span>সেটিংস</span>
-                    </button>
-                  )}
-                </div>
-                {activeQuickRepliesTotal === 0 ? (
-                  <div className="p-3 text-center text-[12px] text-slate-500">
-                    কোনো কুইক রিপ্লাই নেই — সেটিংস থেকে যোগ করুন
-                  </div>
-                ) : publicFilteredQrs.length === 0 ? (
-                  <div className="p-2.5 text-center text-[12px] text-slate-500">
-                    কোনো মিল পাওয়া যায়নি
-                  </div>
-                ) : (
-                  <div className="max-h-52 overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-slate-800">
-                    {publicFilteredQrs.map((qr, idx) => (
-                      <button
-                        key={qr.id}
-                        type="button"
-                        role="option"
-                        aria-selected={idx === publicQrIdx}
-                        onMouseEnter={() => setPublicQrIdx(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          handleInsertPublicQr(qr);
-                        }}
-                        className={`w-full px-3.5 py-2 text-left cursor-pointer ${
-                          idx === publicQrIdx
-                            ? 'bg-[#F0FDFA] dark:bg-teal-950/40'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 text-[12.5px] font-bold text-[#0F172A] dark:text-white">
-                          <span className="truncate">{qr.title}</span>
-                          {qr.shortcut && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10.5px] font-mono text-[#0F766E] dark:text-teal-300">
-                              {qr.shortcut}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11.5px] text-slate-500 truncate">{qr.message}</p>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Single Clean Composer Pill */}
-            <form
-              onSubmit={(e) => void handleSubmitPublic(e)}
-              className="flex items-end gap-2 rounded-full bg-[#F8FAFC] dark:bg-slate-950/80 border border-[#E5EAF1] dark:border-slate-700 px-2 py-1.5 focus-within:bg-white dark:focus-within:bg-slate-900 focus-within:border-[#EA580C]/55 transition-colors"
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                onChange={handlePickImage}
-                className="hidden"
-              />
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title="ছবি যুক্ত করুন"
-                aria-label="ছবি যুক্ত করুন"
-                className="w-8 h-8 rounded-full hover:bg-slate-200/70 dark:hover:bg-slate-800 text-[#64748B] flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                <Paperclip className="w-4 h-4" />
-              </button>
-
-              <div className="relative shrink-0" ref={emojiRef}>
-                <button
-                  type="button"
-                  onClick={() => setShowEmojiPicker((prev) => !prev)}
-                  title="ইমোজি"
-                  aria-label="ইমোজি"
-                  className="w-8 h-8 rounded-full hover:bg-slate-200/70 dark:hover:bg-slate-800 text-[#64748B] flex items-center justify-center cursor-pointer"
-                >
-                  <Smile className="w-4 h-4" />
-                </button>
-                {showEmojiPicker && (
-                  <div className="absolute left-0 bottom-10 z-40 p-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-lg grid grid-cols-6 gap-1 w-52">
-                    {QUICK_EMOJIS.map((emoji) => (
-                      <button
-                        key={emoji}
-                        type="button"
-                        onClick={() => {
-                          setPublicDraft((prev) => prev + emoji);
-                          setShowEmojiPicker(false);
-                        }}
-                        className="h-8 rounded-lg hover:bg-[#F4F6FA] dark:hover:bg-slate-800 text-base flex items-center justify-center cursor-pointer"
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <textarea
-                ref={composerTextareaRef}
-                rows={1}
-                data-testid="comment-public-reply-input"
-                value={publicDraft}
-                onChange={(e) => {
-                  setPublicDraft(e.target.value);
-                  if (publicSlashDismissed !== null) setPublicSlashDismissed(null);
-                  const el = composerTextareaRef.current;
-                  if (el) {
-                    el.style.height = 'auto';
-                    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (isPublicSlashOpen) {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setPublicSlashDismissed(publicDraft);
-                      return;
-                    }
-                    if (publicFilteredQrs.length > 0) {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setPublicQrIdx((i) => (i + 1) % publicFilteredQrs.length);
-                        return;
-                      }
-                      if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setPublicQrIdx(
-                          (i) => (i - 1 + publicFilteredQrs.length) % publicFilteredQrs.length
-                        );
-                        return;
-                      }
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        const chosen = publicFilteredQrs[publicQrIdx] || publicFilteredQrs[0];
-                        if (chosen) handleInsertPublicQr(chosen);
-                        return;
-                      }
-                    }
-                  }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-                    e.preventDefault();
-                    if (canSendPublic) void handleSubmitPublic();
-                  }
-                }}
-                placeholder={
-                  replyTarget
-                    ? `${replyTarget.authorName}-কে উত্তর লিখুন বা / লিখুন...`
-                    : 'কমেন্টে "উত্তর" চাপুন বা / লিখে কুইক রিপ্লাই বাছুন...'
-                }
-                className="flex-1 min-w-0 min-h-[32px] max-h-28 py-1.5 px-1.5 bg-transparent text-[13.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none resize-none overflow-y-auto leading-snug"
-              />
-
-              <button
-                type="submit"
-                data-testid="comment-public-reply-send"
-                aria-label="উত্তর পাঠান"
-                disabled={!canSendPublic}
-                className={`w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
-                  canSendPublic
-                    ? 'bg-[#EA580C] hover:bg-[#C2410C] text-white cursor-pointer'
-                    : 'bg-[#E2E8F0] dark:bg-slate-800 text-[#94A3B8] cursor-not-allowed'
-                }`}
-              >
-                {sendingPublic ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </form>
           </div>
         </div>
       )}

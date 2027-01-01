@@ -307,7 +307,7 @@ assert.match(postViewSrc, /getCommentDisplayTimestampIso/, 'CommentPostView uses
 assert.match(postViewSrc, /CommentReactionSummary/, 'CommentPostView integrates reactions summary');
 assert.match(postViewSrc, /toFriendlyCommentErrorBn/, 'CommentPostView uses friendly Bangla error mapping');
 assert.match(postViewSrc, /max-w-\[880px\]/, 'CommentPostView uses widened left-aligned 880px column');
-assert.match(postViewSrc, /grid-cols-2\s+sm:flex/, 'Action buttons use 2x2 grid on mobile and flex row on desktop');
+assert.match(postViewSrc, /w-10 h-10 sm:w-9 sm:h-9 rounded-full/, 'Action buttons refined in Prompt 114 to circular icon-only row (>=40px mobile)');
 assert.doesNotMatch(postViewSrc, /এই পোস্টের ছবি পাওয়া যায়নি/, 'Dashed missing-image placeholder removed');
 assert.doesNotMatch(postViewSrc, /graph\.facebook\.com/i, 'No direct Graph API call in CommentPostView');
 assert.doesNotMatch(reactionsSrc, /graph\.facebook\.com/i, 'No direct Graph API call in CommentReactions');

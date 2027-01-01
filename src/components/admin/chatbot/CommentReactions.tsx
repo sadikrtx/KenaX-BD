@@ -196,7 +196,7 @@ export const CommentReactionSummary: React.FC<CommentReactionSummaryProps> = ({
               triggerRef.current?.focus();
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-950/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] [letter-spacing:0] fixed inset-0 z-50 bg-slate-950/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-2xl overflow-hidden max-h-[80vh] flex flex-col">
             {/* Dialog Header */}
