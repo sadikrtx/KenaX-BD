@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v57-permission-send-serialize-photo-sweep-vision-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v58-pending-delivery-sweep-send-timeout-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -108,6 +108,7 @@ export async function releaseReplyClaim({ env, targetEnv, fetchImpl, convId, cla
   } catch {}
 }
 let _lastUnansweredSweepAt = 0;
+let _lastUndeliveredSweepAt = 0; // v58
 export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImpl, request, convId, customerName, customerText, mid, tsIso, effectiveText, hasNewerInPayload = false, waitMs = DEBOUNCE_WAIT_MS }) {
   const combinedFallback = String(effectiveText || customerText || '');
   if (targetEnv === 'production') return { deferred: false, combinedText: combinedFallback, parts: 1 };
@@ -135,7 +136,7 @@ export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImp
   const photoOnly = /^\[ছবি\]$/.test(String(customerText || '').trim());
   const quietMs = captionLike ? Math.max(waitMs, 7000) /* v56 budget */ : photoOnly ? Math.max(waitMs, 6500) : waitMs;
   const startWait = Date.now();
-  const maxWaitUntil = startWait + 20000; // v56: fit waitUntil lifetime
+  const maxWaitUntil = startWait + 15000; // v58: fit waitUntil lifetime
   let quietUntil = startWait + quietMs;
   while (true) {
     const sleepMs = Math.min(750, Math.max(0, quietUntil - Date.now()));
@@ -279,19 +280,28 @@ async function sendMessengerTextInner(env, kvPrefix, psid, text, fetchImpl = fet
   const cfg = await loadMessengerConfig(env, kvPrefix);
   if (!cfg?.pageAccessToken || !psid || !text) return { ok: false, error: 'messenger_not_configured', attempts: 0 };
   let last = { ok: false, error: 'graph_unreachable' };
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) { // v58: fit waitUntil budget
     try {
-      const resp = await fetchImpl(`${GRAPH}/me/messages`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.pageAccessToken}` },
-        body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE', message: { text: String(text).slice(0, 2000) } }),
-      });
+      // v58: no fetch timeout meant a hung Graph call ate the whole
+      // waitUntil budget; handler died before delivery tagging, reply
+      // sat in admin with NO deliveryStatus and no sweep would resend.
+      const _ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const _timer = _ctl ? setTimeout(() => { try { _ctl.abort(); } catch {} }, 7000) : null;
+      let resp;
+      try {
+        resp = await fetchImpl(`${GRAPH}/me/messages`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.pageAccessToken}` },
+          body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE', message: { text: String(text).slice(0, 2000) } }),
+          ...(_ctl ? { signal: _ctl.signal } : {}),
+        });
+      } finally { if (_timer) clearTimeout(_timer); }
       const data = await resp.json().catch(() => null);
       if (resp.ok) return { ok: true, messageId: String(data?.message_id || ''), attempts: attempt };
       last = { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0, attempts: attempt };
       const transient = resp.status === 429 || resp.status >= 500 || /permission|rate|temporar|try again/i.test(last.error);
       if (!transient) return last;
     } catch (e) { last = { ok: false, error: 'graph_unreachable', attempts: attempt }; }
-    if (attempt < 4) await new Promise((r) => setTimeout(r, /permission/i.test(last.error) ? attempt * 3000 : attempt * 1000));
+    if (attempt < 3) await new Promise((r) => setTimeout(r, /permission/i.test(last.error) ? attempt * 2000 : attempt * 1000));
   }
   return last;
 }
@@ -1722,43 +1732,124 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         }
         if (_changedB) await saveConversationsStore(env, targetEnv, _stB, fetchImpl);
       } catch {}
-      // v53 undelivered Messenger sweep: bot reply exists in admin but
-      // Graph send failed (deliveryStatus 'failed', new field — old
-      // messages are never resent). Bounded + throttled, TEST only.
-      try {
+      // v58: undelivered sweep in BACKGROUND with isolate throttle.
+      // Live 13:05 photo+text: bot reply appended in admin but handler
+      // died in send/tagging -> deliveryStatus undefined. Old sweep
+      // only took deliveryStatus 'failed' and unanswered sweep only
+      // last=customer, so the reply NEVER reached Messenger (15min+).
+      // Now also: bot is last message, no deliveryStatus/messageId,
+      // 90s-2h old, recent era only (never resend pre-v53 delivered).
+      const _runUndeliveredSweep = async () => { try {
+        if (Date.now() - _lastUndeliveredSweepAt < 20000) return;
+        _lastUndeliveredSweepAt = Date.now();
         const _stU = await loadConversationsStore(env, targetEnv, fetchImpl);
-        let _changedU = false; let _triedU = 0;
+        let _triedU = 0;
         for (const _convU of _stU.items || []) {
-          if (_triedU >= 3) break;
+          if (_triedU >= 2) break;
           if (_convU.channel !== 'messenger' || !_convU.messengerPsid) continue;
           const _msgsU = _convU.messages || [];
           for (let _iU = 0; _iU < _msgsU.length; _iU++) {
             const _mU = _msgsU[_iU];
-            if (_triedU >= 3) break;
-            if (_mU.sender !== 'bot' || _mU.deliveryStatus !== 'failed' || _mU.messengerDelivered) continue;
-            // v57: a newer bot/staff reply already reached the customer;
-            // resending the stale failed one would duplicate/confuse.
-            if (_msgsU.slice(_iU + 1).some((x) => (x.sender === 'bot' || x.sender === 'staff') && x.deliveryStatus !== 'failed')) continue;
+            if (_triedU >= 2) break;
+            if (_mU.sender !== 'bot' || _mU.messengerDelivered || _mU.messengerMessageId) continue;
             const _ageU = Date.now() - (Date.parse(_mU.timestamp || '') || 0);
+            const _pendingU = !_mU.deliveryStatus && _iU === _msgsU.length - 1
+              && _ageU >= 90000 && _ageU <= 2 * 3600 * 1000
+              && String(_mU.timestamp || '') >= '2027-01-01T12:30:00.000Z';
+            if (_mU.deliveryStatus !== 'failed' && !_pendingU) continue;
+            if (_msgsU.slice(_iU + 1).some((x) => (x.sender === 'bot' || x.sender === 'staff') && x.deliveryStatus !== 'failed')) continue;
             if (!Number.isFinite(_ageU) || _ageU > 24 * 3600 * 1000) continue;
-            // v57: cap was 6 attempts = 2 sweep rounds, burned inside
-            // the permission race window; permission clears minutes
-            // later (12:29 reply delivered on a later sweep).
             if (Number(_mU.messengerSendAttempts || 0) >= 18) continue;
             const _retryTs = Date.parse(_mU.messengerRetryAt || '');
             if (Number.isFinite(_retryTs) && Date.now() - _retryTs < 90 * 1000) continue;
-            _triedU++; _mU.messengerRetryAt = new Date().toISOString(); _changedU = true;
-            const _sentU = await sendMessengerText(env, kvPrefix, _convU.messengerPsid, String(_mU.text || ''), fetchImpl).catch(() => null);
-            _mU.messengerSendAttempts = Number(_mU.messengerSendAttempts || 0) + Number(_sentU?.attempts || 1);
-            if (_sentU?.ok) {
-              _mU.messengerDelivered = true; _mU.deliveryStatus = 'sent';
-              if (_sentU.messageId) _mU.messengerMessageId = _sentU.messageId;
-              delete _mU.messengerError;
-            } else if (_sentU?.error) { _mU.messengerError = String(_sentU.error).slice(0, 200); _mU.messengerErrorCode = _sentU.errorCode || 0; _mU.messengerErrorSubcode = _sentU.errorSubcode || 0; }
+            _triedU++;
+            // Claim BEFORE send (save retryAt first) so concurrent polls
+            // in other isolates do not double-send.
+            _mU.messengerRetryAt = new Date().toISOString();
+            _mU.deliveryStatus = 'failed';
+            await saveConversationsStore(env, targetEnv, _stU, fetchImpl).catch(() => {});
+            // v58: generic fallback + customer photo tail = vision had
+            // failed in webhook. Retry vision from persisted bytes and
+            // regenerate a correct reply; never send the generic text.
+            let _textU = String(_mU.text || '');
+            let _regenU = '';
+            const _genericU = /Dhonnobad! Apnar question peyechi|আপনার মেসেজটা পেয়েছি|chobita peyechi|ছবিটা পেয়েছি/.test(_textU);
+            let _tailU = [];
+            for (let i = _iU - 1; i >= 0; i--) { if (_msgsU[i].sender === 'bot' || _msgsU[i].sender === 'staff') break; _tailU.unshift(_msgsU[i]); }
+            const _photoU = _tailU.find((m) => m.sender === 'customer' && (m.imageUrl || (Array.isArray(m.attachments) && m.attachments.some((a) => a?.type === 'image'))));
+            if (_genericU && _photoU && typeof recognizePhoto === 'function' && typeof generateAiReply === 'function') {
+              try {
+                if (!_photoU.photoDescription) {
+                  const _attU = (Array.isArray(_photoU.attachments) ? _photoU.attachments : []).find((a) => a?.type === 'image');
+                  const _urlU = String(_attU?.url || _photoU.imageUrl || '');
+                  let _inlineU = null;
+                  const _idU = _urlU.includes('/api/chat-media/') ? decodeURIComponent(_urlU.split('/api/chat-media/')[1].split(/[?#]/)[0]) : '';
+                  if (_idU) { const _mediaU = await readTestChatMedia(env, _idU, fetchImpl).catch(() => null); if (_mediaU?.base64) _inlineU = { data: _mediaU.base64, mime: _mediaU.mime || 'image/jpeg' }; }
+                  const _vrU = await withTimeout(recognizePhoto(_attU?.originalUrl || _urlU, _inlineU), 9000, 'undelivered_vision');
+                  if (_vrU?.description) { _photoU.photoDescription = String(_vrU.description).slice(0, 800); delete _photoU.photoError; }
+                  else if (_vrU?.error) _photoU.photoError = String(_vrU.error).slice(0, 200);
+                  await saveConversationsStore(env, targetEnv, _stU, fetchImpl).catch(() => {});
+                }
+                if (_photoU.photoDescription) {
+                  const _custTextU = _tailU.filter((m) => m.sender === 'customer' && String(m.text || '').trim() && m.text !== '[ছবি]').map((m) => m.text).join('\n') || '(শুধু ছবি)';
+                  const _aiU = await withTimeout(generateAiReply({
+                    conversationId: _convU.id,
+                    message: `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${_photoU.photoDescription}. এই ছবির variant (রঙ) মিলিয়ে catalog থেকে খুঁজে ক্রেতার লেখা অনুযায়ী উত্তর দাও; দাম শুধু ক্রেতা দাম চাইলে। কোন product জিজ্ঞেস করবে না। ক্রেতার লেখা: ${_custTextU}`,
+                    customerName: _convU.customerName || 'Messenger ক্রেতা',
+                    customerExternalMessageId: _photoU.externalMessageId || undefined,
+                    timestamp: _photoU.timestamp, channel: 'messenger', isTest: targetEnv === 'test',
+                  }), 18000, 'undelivered_ai').catch(() => null);
+                  if (_aiU?.ok && _aiU.reply && !/Dhonnobad! Apnar question peyechi/.test(String(_aiU.reply))) _regenU = String(_aiU.reply).trim();
+                }
+              } catch {}
+              if (!_regenU) {
+                const _romanU = _tailU.some((m) => /[A-Za-z]/.test(String(m.text || '')) && !/[\u0980-\u09FF]/.test(String(m.text || '')));
+                _textU = _romanU ? 'Ji, chobita peyechi. Ektu miliye dekhe janacchi.' : 'জি, ছবিটা পেয়েছি। একটু মিলিয়ে দেখে জানাচ্ছি।';
+                _mU.text = _textU;
+              }
+            }
+            const _sendTextU = _regenU || _textU;
+            const _sentU = await sendMessengerText(env, kvPrefix, _convU.messengerPsid, _sendTextU, fetchImpl).catch(() => null);
+            try {
+              const _stU2 = await loadConversationsStore(env, targetEnv, fetchImpl);
+              const _cU2 = _stU2.items.find((x) => x.id === _convU.id);
+              if (_cU2) {
+                const _oldU = (_cU2.messages || []).find((x) => x.id === _mU.id);
+                if (_regenU) {
+                  // generateAiReply appended the correct reply; old
+                  // generic stays as audit, marked superseded, unsent.
+                  if (_oldU) { _oldU.deliveryStatus = 'superseded'; _oldU.messengerRetryAt = new Date().toISOString(); }
+                  const _newU = [...(_cU2.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === _regenU.normalize('NFC'));
+                  if (_newU) {
+                    _newU.channel = 'messenger';
+                    _newU.messengerDelivered = Boolean(_sentU?.ok);
+                    _newU.deliveryStatus = _sentU?.ok ? 'sent' : 'failed';
+                    _newU.messengerSendAttempts = Number(_sentU?.attempts || 0);
+                    if (_sentU?.messageId) _newU.messengerMessageId = _sentU.messageId;
+                    if (_sentU && !_sentU.ok) { _newU.messengerError = String(_sentU.error || '').slice(0, 200); _newU.messengerErrorCode = _sentU.errorCode || 0; _newU.messengerErrorSubcode = _sentU.errorSubcode || 0; }
+                  }
+                } else if (_oldU) {
+                  _oldU.channel = 'messenger';
+                  _oldU.text = _sendTextU;
+                  _oldU.messengerSendAttempts = Number(_oldU.messengerSendAttempts || 0) + Number(_sentU?.attempts || 1);
+                  _oldU.messengerRetryAt = new Date().toISOString();
+                  if (_sentU?.ok) {
+                    _oldU.messengerDelivered = true; _oldU.deliveryStatus = 'sent';
+                    if (_sentU.messageId) _oldU.messengerMessageId = _sentU.messageId;
+                    delete _oldU.messengerError;
+                  } else {
+                    _oldU.deliveryStatus = 'failed';
+                    if (_sentU?.error) { _oldU.messengerError = String(_sentU.error).slice(0, 200); _oldU.messengerErrorCode = _sentU.errorCode || 0; _oldU.messengerErrorSubcode = _sentU.errorSubcode || 0; }
+                  }
+                }
+                await saveConversationsStore(env, targetEnv, _stU2, fetchImpl);
+              }
+            } catch {}
           }
         }
-        if (_changedU) await saveConversationsStore(env, targetEnv, _stU, fetchImpl);
-      } catch {}
+      } catch {} };
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(_runUndeliveredSweep().catch(() => {}));
+      else await _runUndeliveredSweep().catch(() => {});
       let store = await loadConversationsStore(env, targetEnv, fetchImpl);
       // v54 unanswered sweep: webhook handler died/timed out before AI
       // (photo+text: pre-AI store loads took 48s, Meta cancelled, claim
@@ -2059,7 +2150,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const imageAtt = atts.find(a=>a.type==='image');
         let photoDescription = '';
         if (imageAtt?.url && typeof recognizePhoto === 'function' && targetEnv !== 'production') {
-          try { const vr = await withTimeout(recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null), 9000, 'vision'); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
+          try { const vr = await withTimeout(recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null), 7000, 'vision'); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
           // v51 store description on the message so debounce leader /
           // memory keeps it when photo and text arrive separately.
           if (photoDescription) { try { const _st = await loadConversationsStore(env, targetEnv, fetchImpl); const _c = _st.items.find((x) => x.id === convId); const _m = [...(_c?.messages || [])].reverse().find((m) => m.sender === 'customer' && (m.externalMessageId === mid || m.id === mid)); if (_m) { _m.photoDescription = photoDescription; await saveConversationsStore(env, targetEnv, _st, fetchImpl); } } catch {} }
@@ -2137,7 +2228,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               conversationId: convId, message: _effectiveText, customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
               channel: 'messenger', isTest: targetEnv === 'test', audioUrl: webhookTranscript ? '' : ((atts.find(a=>a.type==='audio')||{}).url || ''), transcript: webhookTranscript || undefined,
-            }), 22000, 'ai_reply'); // v56 budget
+            }), 18000, 'ai_reply'); // v58 budget
           } catch (e) { aiResult = null; debug.aiError = String(e?.message || e).slice(0, 200); }
         }
         let replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
