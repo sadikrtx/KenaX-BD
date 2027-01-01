@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v54-no-reply-webhook-background-unanswered-sweep-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v55-photo-text-pairing-order-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -29,6 +29,35 @@ const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // unanswered parts combined. Earlier parts defer (stored + tagged, no AI).
 const DEBOUNCE_WAIT_MS = 4500;
 const _batchLatestMemory = new Map(); // convId -> { mid, at } same-isolate
+// v55 photo+text pairing order: Messenger delivers a photo and its caption
+// text as SEPARATE webhook events, seconds apart, in either order. The text
+// part pre-processes fast and used to finish its 4.5s debounce and reply
+// BEFORE the photo part (slow: download+persist+vision) even registered as
+// a batch part -> generic/wrong reply first, photo processed after (Sadik:
+// "product age message er reply diche, product image geche pore"). Fix:
+// register every part the moment its webhook arrives (before persist /
+// vision), and a would-be leader waits while a sibling part is still
+// arriving/processing, then ONE combined reply (photo description + text).
+const _batchPartsMemory = new Map(); // convId -> [{mid,at,arrivedAt,stage,hasImage}]
+export function registerBatchArrival(convId, mid, tsMs, hasImage) {
+  if (!convId || !mid) return;
+  const now = Date.now();
+  const list = (_batchPartsMemory.get(convId) || []).filter((x) => now - x.arrivedAt < 120000);
+  const ex = list.find((x) => x.mid === String(mid));
+  if (ex) { ex.hasImage = ex.hasImage || Boolean(hasImage); }
+  else list.push({ mid: String(mid), at: Number(tsMs) || now, arrivedAt: now, stage: 'arrived', hasImage: Boolean(hasImage) });
+  _batchPartsMemory.set(convId, list);
+  if (_batchPartsMemory.size > 500) _batchPartsMemory.clear();
+  const prev = _batchLatestMemory.get(convId);
+  const at = Number(tsMs) || now;
+  if (!prev || at >= prev.at) _batchLatestMemory.set(convId, { mid: String(mid), at });
+}
+function markBatchStage(convId, mid, stage) {
+  const list = _batchPartsMemory.get(convId) || [];
+  const ex = list.find((x) => x.mid === String(mid || ''));
+  if (ex) ex.stage = stage;
+  return ex || null;
+}
 // v46 one-reply claim (TEST only): Meta retries the webhook while the first
 // attempt is still inside debounce+AI generation (seconds). KV mid claim is
 // eventually consistent and the store had no bot reply yet, so each retry
@@ -83,7 +112,12 @@ export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImp
   const combinedFallback = String(effectiveText || customerText || '');
   if (targetEnv === 'production') return { deferred: false, combinedText: combinedFallback, parts: 1 };
   const myAt = Date.parse(tsIso || '') || Date.now();
-  // Store my part first so the leader can combine it even if I defer.
+  const myMid = String(mid || '');
+  if (myMid && !(_batchPartsMemory.get(convId) || []).some((x) => x.mid === myMid)) {
+    registerBatchArrival(convId, myMid, myAt, /\[ছবি\]|ছবি পাঠিয়েছেন/.test(combinedFallback));
+  }
+  const me = markBatchStage(convId, myMid, 'debouncing');
+  const myArrivedAt = me?.arrivedAt || Date.now();
   try {
     await appendChatExchange(env, targetEnv, {
       conversationId: convId, customerName, customerText,
@@ -92,28 +126,68 @@ export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImp
     }, request, fetchImpl);
   } catch {}
   const prevLatest = _batchLatestMemory.get(convId);
-  if (!prevLatest || myAt >= prevLatest.at) _batchLatestMemory.set(convId, { mid: String(mid || ''), at: myAt });
+  if (!prevLatest || myAt >= prevLatest.at) _batchLatestMemory.set(convId, { mid: myMid, at: myAt });
   if (_batchLatestMemory.size > 500) _batchLatestMemory.clear();
-  // A newer part in the same webhook payload will be the leader.
-  if (hasNewerInPayload) return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_payload' };
-  await new Promise((r) => setTimeout(r, waitMs));
-  // Same-isolate newer part arrived while waiting -> it leads.
-  const latest = _batchLatestMemory.get(convId);
-  if (latest && latest.mid && mid && latest.mid !== String(mid) && latest.at >= myAt) {
-    return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_memory' };
+  if (hasNewerInPayload) { markBatchStage(convId, myMid, 'deferred'); return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_payload' }; }
+  // v55: caption-like text often has a photo sibling still in flight ->
+  // longer quiet wait. Photo-only part waits more for its caption text.
+  const captionLike = /(^|\s)(eta|ei ?ta|eita|ota|oi ?ta|this|that)(\s|$)|এটা|এইটা|ওটা|ছবি/i.test(String(customerText || ''));
+  const photoOnly = /^\[ছবি\]$/.test(String(customerText || '').trim());
+  const quietMs = captionLike ? Math.max(waitMs, 9000) : photoOnly ? Math.max(waitMs, 6500) : waitMs;
+  const startWait = Date.now();
+  const maxWaitUntil = startWait + 35000;
+  let quietUntil = startWait + quietMs;
+  while (true) {
+    const sleepMs = Math.min(750, Math.max(0, quietUntil - Date.now()));
+    if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
+    if (Date.now() < quietUntil) continue;
+    const siblings = (_batchPartsMemory.get(convId) || []).filter((x) =>
+      x.mid !== myMid && Math.abs(x.at - myAt) <= 60000 &&
+      x.arrivedAt >= myArrivedAt - 60000 && x.stage !== 'deferred');
+    const pendingArrival = siblings.find((x) => x.stage === 'arrived' && x.arrivedAt >= myArrivedAt - 15000);
+    const newerLeader = siblings.find((x) => (x.stage === 'debouncing' || x.stage === 'leader') && x.at >= myAt && x.arrivedAt >= myArrivedAt - 15000);
+    if (newerLeader && newerLeader.stage === 'debouncing') {
+      markBatchStage(convId, myMid, 'deferred');
+      return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_sibling_leads' };
+    }
+    // Sibling still downloading/persisting/vision -> wait, do NOT reply
+    // to my part alone (that was the ulta-order bug).
+    if (pendingArrival && Date.now() < maxWaitUntil) { quietUntil = Date.now() + 1500; continue; }
+    if (newerLeader && newerLeader.stage === 'leader' && Date.now() < maxWaitUntil) {
+      try {
+        const store0 = await loadConversationsStore(env, targetEnv, fetchImpl);
+        const msgs0 = store0.items.find((x) => x.id === convId)?.messages || [];
+        const idx0 = myMid ? msgs0.findIndex((m) => m.externalMessageId === myMid || m.id === myMid) : -1;
+        if (idx0 >= 0 && msgs0.slice(idx0 + 1).some((m) => m.sender === 'bot' || m.sender === 'staff')) {
+          markBatchStage(convId, myMid, 'deferred');
+          return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'already_answered' };
+        }
+      } catch {}
+      quietUntil = Date.now() + 1500; continue;
+    }
+    break;
   }
   try {
     const store = await loadConversationsStore(env, targetEnv, fetchImpl);
     const conv = store.items.find((x) => x.id === convId);
     const msgs = conv?.messages || [];
     const myIdx = mid ? msgs.findIndex((m) => m.externalMessageId === mid || m.id === mid) : -1;
-    // Already answered (staff/AI) after my part -> never reply again.
     if (myIdx >= 0 && msgs.slice(myIdx + 1).some((m) => m.sender === 'bot' || m.sender === 'staff')) {
+      markBatchStage(convId, myMid, 'deferred');
       return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'already_answered' };
     }
-    // Newer customer part in store (other isolate) -> it leads.
-    if (myIdx >= 0 && msgs.slice(myIdx + 1).some((m) => m.sender === 'customer')) {
-      return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_store' };
+    // Newer customer part in store -> it leads, UNLESS it is the photo
+    // sibling that deferred to me: then I lead, combining its description.
+    if (myIdx >= 0) {
+      const newer = msgs.slice(myIdx + 1).filter((m) => m.sender === 'customer');
+      const newerLeads = newer.some((m) => {
+        const reg = (_batchPartsMemory.get(convId) || []).find((x) => x.mid === String(m.externalMessageId || m.id || ''));
+        return !reg || reg.stage !== 'deferred';
+      });
+      if (newerLeads) {
+        markBatchStage(convId, myMid, 'deferred');
+        return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_store' };
+      }
     }
     // Leader: combine unanswered customer parts from the last 90s
     // (tail after the last bot/staff message), oldest first.
@@ -125,11 +199,13 @@ export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImp
       .filter((m) => m.sender === 'customer' && Math.abs(myAt - (Date.parse(m.timestamp || '') || myAt)) <= 90_000)
       .map((m) => (mid && (m.externalMessageId === mid || m.id === mid))
         ? combinedFallback
-        : (String(m.text || '').replace(/^\[ভয়েস বার্তা\]\n/, '').trim() + (m.photoDescription ? ` [ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${m.photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও।` : '')))
+        : (String(m.text || '').replace(/^\[ভয়েস বার্তা\]\n/, '').trim() + (m.photoDescription ? ` [ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${m.photoDescription}. এই ছবির variant (রঙ) মিলিয়ে catalog থেকে খুঁজে ক্রেতার লেখা অনুযায়ী উত্তর দাও; দাম শুধু ক্রেতা দাম চাইলে। কোন product জিজ্ঞেস করবে না।` : '')))
       .filter(Boolean);
     const combinedText = parts.length ? parts.join('\n') : combinedFallback;
+    markBatchStage(convId, myMid, 'leader');
     return { deferred: false, combinedText, parts: Math.max(1, parts.length) };
   } catch {
+    markBatchStage(convId, myMid, 'leader');
     return { deferred: false, combinedText: combinedFallback, parts: 1 };
   }
 }
@@ -1823,6 +1899,12 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const replyToMid = String(ev.message?.reply_to?.mid || ''); // v48 quote-reply on a photo/card
         const atts = (Array.isArray(ev.message?.attachments) ? ev.message.attachments : [])
           .map(a => ({ type: String(a?.type || 'file'), url: String(a?.payload?.url || '') })).filter(a => a.url);
+        // v55: register as batch part IMMEDIATELY (before slow persist /
+        // vision) so a caption-text sibling waits for this photo instead
+        // of replying alone first. TEST only.
+        if (targetEnv !== 'production' && psid && mid && !ev.message?.is_echo) {
+          registerBatchArrival(`messenger-${psid}`, mid, Number(ev.timestamp || 0) || Date.now(), atts.some((a) => a.type === 'image'));
+        }
         // v36: persist attachment bytes (FB CDN urls expire -> voice won't
         // play later, photo alt-text only). Rewrite to Worker serve URL.
         if (targetEnv !== 'production') for (const a of atts) {
