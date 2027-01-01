@@ -1271,10 +1271,16 @@ function buildChatProductCards(productsList, question, replyText, resolvedProduc
   const list = Array.isArray(productsList) ? productsList : [];
   if (!list.length) return [];
   const q = String(question || '');
+  // v47 owner rule: NO repeated card. A card goes ONLY when the customer
+  // actually wants to SEE products/photos/popular list. Normal talk —
+  // price, stock, colour, size, delivery, order questions — gets a normal
+  // human text reply, never a card again and again.
+  const wantsToSee = /(জনপ্রিয়|জনপ্রিয়|সেরা|popular|best\s*sell|trending|সব\s*পণ্য|পণ্যগুলো|products?\s*(দেখ|show|list|deo|den|pathao)|দেখান|দেখাও|দেখতে\s*চাই|dekhte\s*chai|dekhan|dekhao|ছবি|পিকচার|ফটো|photos?|pictures?|images?|chobi|pics?\b|কী\s*কী\s*আছে|ki\s*ki\s*ache|collection|কালেকশন)/i.test(q);
+  if (!wantsToSee) return [];
   const isPopular = /(জনপ্রিয়|জনপ্রিয়|সেরা|popular|best\s*sell|trending|সব\s*পণ্য|পণ্যগুলো\s*দেখ|products?\s*(দেখ|show|list))/i.test(q);
   let picked = [];
-  if (resolvedProduct) picked = [resolvedProduct];
-  else if (isPopular) picked = [...list].sort((a,b)=>(Number(b.soldCount||b.sales||b.orderCount||0)-Number(a.soldCount||a.sales||a.orderCount||0))).slice(0,6);
+  if (isPopular) picked = [...list].sort((a,b)=>(Number(b.soldCount||b.sales||b.orderCount||0)-Number(a.soldCount||a.sales||a.orderCount||0))).slice(0,6);
+  else if (resolvedProduct) picked = [resolvedProduct];
   else {
     const hay = `${q} ${replyText || ''}`.toLowerCase();
     picked = list.filter((p)=>{const n=String(p?.name||'').toLowerCase(); return n.length>=4 && hay.includes(n);}).slice(0,6);
@@ -3844,7 +3850,7 @@ export async function handleAiAndChatRoutes({
     const isRomanBangla = !/[\u0980-\u09FF]/.test(question) && /\b(ache|ase|koto|dam|ki|na|hobe|lagbe|chai|den|din|bhai|apu|vai|chobi|rong|colour|color)\b/i.test(question);
     const historyText = (Array.isArray(body.history)?body.history:Array.isArray(body.recentMessages)?body.recentMessages:[]).slice(-8).map(m=>`${m.role||m.sender||'customer'}: ${String(m.text||m.content||'').slice(0,300)}`).join('\n');
     const politeInstruction =
-      'POLITE BUILD (ভদ্র নম্র): Address the customer as আপনি/apni by default. STYLE MIRROR (strict): reply in the SAME script and length as the customer — Roman Bangla (ache ki, dam koto) -> short Roman Bangla reply, Bangla script -> Bangla script, English -> English. Short casual message -> 1-2 short sentences, no formal essay, no repeated greeting, no repeating the same sentence/price twice. Use conversation context: pronouns (eta/ota/ওটা/এটা) and follow-ups (colour? dam? chobi?) refer to the last product discussed — never ask again which product if context names it, never restart with a generic welcome mid-conversation. COLOUR: answer colour availability ONLY from catalog colors/variants of that product; if colour data is absent say colour confirm korte team janabe, never invent and never answer a different product just because it has that colour. PHOTO: never contradict yourself — if product cards/photos are being sent, say chobi pathalam/dekhun; only say photo unavailable when truly no image exists, and then do not claim you sent it. Complete every sentence; never stop mid-sentence. Never be rude or argue. Complaint -> sorry first, then help. Price -> price from facts plus gentle order invite.' +
+      'HUMAN CONVERSATION (owner rule, strict): Talk like a normal human shop person, the way people chat — first normal conversation, then only what the customer needs. Answer ONLY what was asked, nothing extra: price ONLY if they ask price, stock ONLY if they ask stock/available, delivery/payment ONLY if asked, order steps/name-address ONLY if they say they want to order/buy. Never volunteer price, never push order, never repeat a product card offer, never restart with greeting/welcome mid-conversation (greet only if customer greets or it is the very first message). Address as আপনি/apni. STYLE MIRROR: SAME script and length as customer — Roman Bangla (ache ki, dam koto) -> short Roman Bangla, Bangla script -> Bangla, English -> English. Short message -> 1-2 short sentences, no formal essay, no repeating same sentence/price. Context: eta/ota/ওটা/এটা and follow-ups (colour? size? dam? chobi?) refer to the last product discussed — remember it, never ask again which product if context names it. COLOUR/SIZE: answer ONLY from that product catalog data; if absent say honestly ei product-e oi colour/size nei ba confirm kora nei — never invent, never answer a different product. PHOTO: if customer asks photo, photos are sent — say chobi pathalam; never say photo unavailable while sending, never contradict. Complete every sentence. Never rude. Complaint -> sorry first, then help.' +
       (isRomanBangla ? ' Customer wrote Roman Bangla: your whole reply MUST be Roman Bangla.' : '') +
       (historyText ? `\nRecent conversation (context, oldest first):\n${historyText}` : '') +
       (body.channel === 'comment' ? ' This is a public comment: keep the reply shorter, and move personal/order details to inbox.' : '');
@@ -3923,9 +3929,23 @@ export async function handleAiAndChatRoutes({
             ? 'ইন স্টক'
             : 'স্টক আউট';
       const colorNote = resolvedColorLabel ? ` (${resolvedColorLabel})` : '';
-      const sessionReply = ownMemory?.address
-        ? `জি ${ownMemory.name}, ${resolvedProduct.name}${colorNote}-এর বর্তমান দাম ৳${livePrice}। ${stockNote}। আপনার সেভ করা ঠিকানা "${ownMemory.address}"-এ অর্ডার করতে চাইলে কনফার্ম করুন।`
-        : `${resolvedProduct.name}${colorNote}-এর বর্তমান দাম ৳${livePrice}। ${stockNote}। অর্ডার করতে চাইলে নাম ও ঠিকানা দিন।`;
+      // v47 human: answer only what was asked. Stock-only -> stock only
+      // (no price, no order push). Price-only -> price only. Both -> both.
+      const asksPrice = /(দাম|কত\s*টাকা|price|cost|dam)/i.test(question);
+      const asksStock = /(স্টক|stock|আছে\s*কিনা|available|ache\s*ki|ase\s*ki)/i.test(question);
+      const inStock = stockCount !== null && stockCount > 0;
+      let sessionReply;
+      if (asksStock && !asksPrice) {
+        sessionReply = isRomanBangla
+          ? (stockCount === null ? 'Ji, stock-ta confirm kore janacchi.' : inStock ? 'Ji, in stock ache.' : 'Sorry, eta ekhon stock out.')
+          : (stockCount === null ? 'জি, স্টকটা নিশ্চিত করে জানাচ্ছি।' : inStock ? 'জি, ইন স্টক আছে।' : 'দুঃখিত, এটা এখন স্টক আউট।');
+      } else if (asksPrice && !asksStock) {
+        sessionReply = isRomanBangla ? `${resolvedProduct.name} er dam ${livePrice} taka.` : `${resolvedProduct.name}${colorNote}-এর দাম ৳${livePrice}।`;
+      } else {
+        sessionReply = isRomanBangla
+          ? `${resolvedProduct.name} er dam ${livePrice} taka, ${inStock ? 'in stock ache' : stockNote}.`
+          : `${resolvedProduct.name}${colorNote}-এর দাম ৳${livePrice}। ${stockNote}।`;
+      }
       responsePayload = {
         ok: true,
         provider,
@@ -4004,7 +4024,7 @@ export async function handleAiAndChatRoutes({
       };
     } else if (/(জনপ্রিয়|জনপ্রিয়|সেরা|popular|best\s*sell|trending|সব\s*পণ্য|পণ্যগুলো\s*দেখ|products?\s*(দেখ|show|list))/i.test(question) && productsList.length > 0) {
       answerSource = 'catalog';
-      const popReply = isEnglishQuery ? 'Here are our popular products — tap a card to view or order:' : 'আমাদের জনপ্রিয় পণ্যগুলো দেখুন — কার্ডে চাপ দিলেই বিস্তারিত ও অর্ডার করতে পারবেন:';
+      const popReply = isRomanBangla ? 'Ji, amader popular product gulo pathalam, dekhun.' : isEnglishQuery ? 'Here are our popular products:' : 'জি, আমাদের জনপ্রিয় পণ্যগুলো পাঠালাম, দেখুন।';
       responsePayload = { ok: true, provider, sourceBot: provider, sourceBotLabel: spec.shortLabel, model: merged.model, engineLabel: `${spec.shortLabel} (Popular Products)`, reply: popReply, message: popReply };
     } else if (knowledgeMatch) {
       answerSource = 'knowledge';
