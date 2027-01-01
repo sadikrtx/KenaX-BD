@@ -102,6 +102,22 @@ const UNAVAILABLE_COOLDOWN_MS = 24*60*60*1000;
 const cooldownMem = new Map();
 async function readCooldowns(env,bucket){ try{ const r=await kvGetTextSafe(env,bucket+':ai_autoshift_cooldowns'); if(r.ok&&r.value) return JSON.parse(r.value)||{}; }catch{} return Object.fromEntries([...cooldownMem].filter(([k])=>k.startsWith(bucket+':')).map(([k,v])=>[k.slice(bucket.length+1),v])); }
 async function writeCooldown(env,bucket,id,until){ cooldownMem.set(bucket+':'+id,until); try{ const cur=await readCooldowns(env,bucket); if(until>Date.now()) cur[id]=until; else delete cur[id]; await kvPutSafe(env,bucket+':ai_autoshift_cooldowns',JSON.stringify(cur)); }catch{} }
+// v65 engine ON/OFF (Prompt 129): frontend saves engineEnabled
+// {xadik,gemini,builtin} booleans (default all true). OFF engine is
+// skipped entirely in rotation — never called, no quota burn.
+export function normalizeEngineEnabledFlags(raw){
+  const o=(raw&&typeof raw==='object')?raw:{};
+  const b=(keys)=>{for(const k of keys){if(typeof o[k]==='boolean')return o[k];}return true;};
+  return {xadik:b(['xadik','xadik_ai']),gemini:b(['gemini']),builtin:b(['builtin','kenax','kenax_default'])};
+}
+async function readEngineEnabledFlags(env,bucket,fetchImpl,hint){
+  try{const st=await loadChatbotSettingsStore(env,bucket,fetchImpl);if(st&&st.engineEnabled)return normalizeEngineEnabledFlags(st.engineEnabled);}catch{}
+  if(hint&&typeof hint==='object')return normalizeEngineEnabledFlags(hint);
+  try{const g=await loadMessengerGrounding(env,bucket,fetchImpl);if(g?.botSettings?.engineEnabled)return normalizeEngineEnabledFlags(g.botSettings.engineEnabled);}catch{}
+  return normalizeEngineEnabledFlags(null);
+}
+const ROTATION_ORDER=['xadik_ai','gemini','kenax'];
+const rotationKeyOf=(provider)=>provider==='xadik_ai'?'xadik':provider==='gemini'?'gemini':provider==='kenax'?'builtin':null;
 const KV_CACHE_TTL_MIN_SECONDS = 60;
 const KV_VERIFY_RETRY_DELAYS_MS = [0, 120, 300, 600];
 const KV_LIMIT_BACKOFF_MS = 60_000;
@@ -1239,6 +1255,7 @@ async function loadMessengerGrounding(env, bucket, fetchImpl = fetch) {
         knowledgeBase: ai.knowledgeBase || '',
         temperature: ai.temperature, maxTokens: ai.maxTokens,
         aiBotName: s.aiBotName || ai.botName || '',
+        ...(s.engineEnabled && typeof s.engineEnabled === 'object' ? { engineEnabled: s.engineEnabled } : {}),
       };
     }
   } catch {}
@@ -1297,11 +1314,13 @@ function buildChatProductCards(productsList, question, replyText, resolvedProduc
 // a key-level failure (401/403/429) moves to the NEXT KEY immediately
 // instead of burning every model on a dead key.
 async function collectGeminiKeys(env, targetEnv, decryptSecret, fetchImpl) {
+  const flags = await readEngineEnabledFlags(env, targetEnv, fetchImpl);
   const keys = [];
   const seen = new Set();
   const add = (k, label) => { const v = String(k || '').trim(); if (v && !seen.has(v)) { seen.add(v); keys.push({ key: v, label }); } };
-  try { const c = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl); add(c?.apiKey, 'kenax'); } catch {}
-  try { const c = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl); add(c?.apiKey, 'gemini'); } catch {}
+  if (flags.builtin) { try { const c = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl); add(c?.apiKey, 'kenax'); } catch {} }
+  if (flags.gemini) { try { const c = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl); add(c?.apiKey, 'gemini'); } catch {} }
+  if (!flags.gemini && !flags.builtin) return keys;
   add(env?.GEMINI_API_KEY, 'env');
   add(env?.GOOGLE_API_KEY, 'env_google');
   add(env?.GEMINI_API_KEY_2, 'env2');
@@ -3779,6 +3798,21 @@ export async function handleAiAndChatRoutes({
       : (activeEngine.activeProvider || body.provider || settings.provider || 'kenax');
     let provider = normalizeAiProvider(rawProvider);
     let spec = getEngineSpec(provider);
+    // v65: OFF engine skip — selected OFF starts at next ON in rotation
+    // order (wrap); all OFF = honest holding, no AI call, no crash.
+    const engineEnabled = await readEngineEnabledFlags(env, bucket, fetchImpl, settings.engineEnabled || body.engineEnabled);
+    if (rotationKeyOf(provider) && !engineEnabled[rotationKeyOf(provider)]) {
+      const start = ROTATION_ORDER.indexOf(provider);
+      let next = null;
+      for (let i = 1; i <= ROTATION_ORDER.length; i++) {
+        const cand = ROTATION_ORDER[(start + i) % ROTATION_ORDER.length];
+        if (engineEnabled[rotationKeyOf(cand)]) { next = cand; break; }
+      }
+      if (!next) {
+        return jsonResponse({ ok: true, provider: 'off', sourceBot: 'off', engineEnabled, needsHuman: true, reply: 'দুঃখিত, এই মুহূর্তে AI উত্তর দিতে পারছে না। আমাদের টিম শীঘ্রই উত্তর দেবে।', message: 'দুঃখিত, এই মুহূর্তে AI উত্তর দিতে পারছে না। আমাদের টিম শীঘ্রই উত্তর দেবে।' }, 200, request, env);
+      }
+      provider = next; spec = getEngineSpec(provider);
+    }
     const question = String(body.message || body.question || '').trim();
     const rulesStore = await loadChatbotRulesStore(env, bucket, fetchImpl);
     const mergedRules = body.rules ? { ...rulesStore, rules: body.rules } : rulesStore;
@@ -4292,7 +4326,7 @@ export async function handleAiAndChatRoutes({
       // Auto-shift (owner order): XADIK -> Gemini latest free models -> KenaX built-in.
       // XADIK widget/knowledge had no grounded answer here, so shift instead of dead-ending.
       let shifted = null;
-      for (const nextProvider of ['gemini','kenax']) {
+      for (const nextProvider of ['gemini','kenax'].filter((p) => engineEnabled[rotationKeyOf(p)])) {
         const r = await runAi(nextProvider, {...merged, model: undefined}, question);
         if (r.payload.ok && r.payload.reply && !r.payload.keyMissing) { shifted = {nextProvider, r}; break; }
         if (nextProvider==='kenax' && r.payload.ok && r.payload.reply) { shifted = {nextProvider, r}; break; }
@@ -4344,7 +4378,7 @@ export async function handleAiAndChatRoutes({
       let r = await runAi(provider, merged, question);
       // Gemini quota exhausted (429 only, owner rule) -> built-in.
       // Other Gemini failures do NOT shift engine/model.
-      if (!r.payload.ok && provider==='gemini' && r.payload.error==='rate_limited') { const r2 = await runAi('kenax', {...merged, model: undefined}, question); if (r2.payload.ok) { provider='kenax'; spec=getEngineSpec(provider); r=r2; r.payload.autoShiftedFrom='gemini'; } }
+      if (!r.payload.ok && provider==='gemini' && r.payload.error==='rate_limited' && engineEnabled.builtin) { const r2 = await runAi('kenax', {...merged, model: undefined}, question); if (r2.payload.ok) { provider='kenax'; spec=getEngineSpec(provider); r=r2; r.payload.autoShiftedFrom='gemini'; } }
       if (r.payload.ok && !r.payload.keyMissing) {
         answerSource = 'ai_grounded';
         responsePayload = {
