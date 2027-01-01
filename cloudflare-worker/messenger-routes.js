@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v31-messenger-dedupe-speed-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v32-messenger-card-real-photo-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
@@ -126,8 +126,12 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
   const imageOk = async (u) => {
     if (!u) return false;
     try {
-      const r = await fetchImpl(u, { method: 'HEAD' });
-      return r.ok && String(r.headers?.get?.('content-type') || '').startsWith('image/');
+      // v32: HEAD lies for Drive thumbnails (302 + application/binary)
+      // and some hosts; verify with a ranged GET instead.
+      const r = await fetchImpl(u, { method: 'GET', headers: { Range: 'bytes=0-2047' } });
+      const ct = String(r.headers?.get?.('content-type') || '');
+      try { await r.body?.cancel?.(); } catch {}
+      return r.ok && (ct.startsWith('image/') || ct.startsWith('application/binary'));
     } catch { return false; }
   };
   const elements = [];
@@ -137,7 +141,7 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
     const url = `https://gen-lang-client-0077501500.web.app/product/${encodeURIComponent(slug)}`;
     const rawImage = String(c.image || c.imageUrl || '').trim();
     const catalogImage = id ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(id)}/0?env=test` : '';
-    let image = /^https:\/\//i.test(rawImage) ? rawImage : catalogImage;
+    let image = /^https:\/\//i.test(rawImage) && !rawImage.includes('kenax-logo') ? rawImage : catalogImage;
     if (!(await imageOk(image))) image = (image !== catalogImage && await imageOk(catalogImage)) ? catalogImage : LOGO;
     const price = Math.round(Number(c.price || 0)) || 0;
     const orig = Math.round(Number(c.originalPrice || 0)) || 0;

@@ -1257,7 +1257,10 @@ function toChatProductCard(p, bucket) {
   if (/test/i.test(`${name} ${p.sku || ''}`)) return null;
   const price = Math.round(Number(p.discountPrice || p.price || 0)) || 0;
   const orig = Math.round(Number(p.originalPrice || p.compareAtPrice || (p.discountPrice ? p.price : 0) || 0)) || 0;
-  const rawImage = [p.image, p.imageUrl, p.featuredImage, Array.isArray(p.images) ? p.images[0] : ''].map((x)=> x && typeof x==='object' ? (x.url||x.src||x.imageUrl||'') : x).find((x) => typeof x === 'string' && x.trim()) || '';
+  const allImgs = [p.image, p.imageUrl, p.featuredImage, ...(Array.isArray(p.images) ? p.images : [])].map((x)=> x && typeof x==='object' ? (x.url||x.src||x.imageUrl||'') : x).filter((x) => typeof x === 'string' && x.trim());
+  // v32: skip logo placeholder data URI; prefer https, then root path via
+  // catalog-image resolver, then media/data via catalog-image.
+  const rawImage = allImgs.find((x) => /^https?:\/\//i.test(x.trim())) || allImgs.find((x) => x.trim().length !== 13075) || '';
   // Product photos are often base64 data URIs in Firestore; the storefront
   // strips those before calling the Worker and XADIK drops them, leaving
   // ছবি নেই. Serve the photo through the Worker's catalog-image route.

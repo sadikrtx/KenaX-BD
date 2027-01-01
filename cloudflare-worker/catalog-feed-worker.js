@@ -375,7 +375,55 @@ export async function handleCatalogFeedRequest(request, env = {}, fetchImpl = fe
         return new Response('Not found', { status: 404, headers: CORS_HEADERS });
       }
       const rawImgs = getProductRawImages(doc);
-      const decoded = decodeDataUriToBytes(rawImgs[idx]);
+      // v32: images[0] is often the KenaX logo placeholder data URI while
+      // the real photos are media://productImageMedia/<id> refs (chunked
+      // Firestore docs) or root-relative paths. Resolve in order starting
+      // at idx, skipping the known placeholder, so cards show real photos.
+      const PLACEHOLDER_LEN = 13075;
+      const order = rawImgs.map((_, i) => i).sort((a, b) => (a === idx ? -1 : b === idx ? 1 : a - b));
+      let decoded = null;
+      for (const i of order) {
+        const raw = String(rawImgs[i] || '').trim();
+        if (!raw) continue;
+        if (raw.startsWith('data:')) {
+          if (raw.length === PLACEHOLDER_LEN) continue;
+          decoded = decodeDataUriToBytes(raw);
+          if (decoded) break;
+          continue;
+        }
+        if (raw.startsWith('media://')) {
+          const mediaId = raw.replace('media://productImageMedia/', '').replace('media://', '');
+          for (const proj of [projectId, projectId === 'kenaxbd' ? 'gen-lang-client-0077501500' : 'kenaxbd']) {
+            try {
+              const mRes = await fetchImpl(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(proj)}/databases/${encodeURIComponent(databaseId)}/documents/productImageMedia/${encodeURIComponent(mediaId)}`, { headers: { Accept: 'application/json' } });
+              if (!mRes.ok) continue;
+              const mDoc = decodeFirestoreDocument(await mRes.json());
+              let full = '';
+              if (!mDoc.isChunked) full = String(mDoc.data || '');
+              else {
+                const parts = [];
+                for (let c = 0; c < Number(mDoc.totalChunks || 0); c++) {
+                  const cRes = await fetchImpl(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(proj)}/databases/${encodeURIComponent(databaseId)}/documents/productImageMedia/${encodeURIComponent(mediaId)}/chunks/chunk_${c}`, { headers: { Accept: 'application/json' } });
+                  if (cRes.ok) parts.push(String(decodeFirestoreDocument(await cRes.json()).data || ''));
+                }
+                full = parts.join('');
+              }
+              if (full && full.length !== PLACEHOLDER_LEN) { decoded = decodeDataUriToBytes(full); if (decoded) break; }
+            } catch {}
+          }
+          if (decoded) break;
+          continue;
+        }
+        if (raw.startsWith('/')) {
+          try {
+            const r = await fetchImpl(storefrontUrl.replace(/\/$/, '') + raw);
+            if (r.ok && String(r.headers.get('content-type') || '').startsWith('image/')) {
+              decoded = { bytes: new Uint8Array(await r.arrayBuffer()), contentType: String(r.headers.get('content-type')).split(';')[0] };
+              break;
+            }
+          } catch {}
+        }
+      }
       if (!decoded) {
         return new Response('Not found', { status: 404, headers: CORS_HEADERS });
       }
