@@ -1351,7 +1351,7 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
 export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl = fetch, inline = null) {
   try {
     const geminiKeys = await collectGeminiKeys(env, targetEnv, decryptSecret, fetchImpl);
-    if (!geminiKeys.length) return { ok: false, description: '', error: 'gemini_not_configured' };
+    if (!geminiKeys.length) return { ok: false, description: '', error: 'gemini_not_configured:keys=0', keysTried: 0, keysAvailable: 0 };
     // v51: caller may pass bytes it already downloaded (persist step).
     // Fetching our own /api/chat-media URL from inside the Worker fails
     // (self-fetch), which silently killed recognition -> AI asked
@@ -1369,7 +1369,13 @@ export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSec
     }
     if (!mime.startsWith('image/')) mime = 'image/jpeg';
     const errors = [];
+    // v62: report how many distinct keys were actually tried — live
+    // photoError showed one 403 with no hint that only ONE distinct
+    // key exists in KenaX (slots inherit same key), so owner thought
+    // 3 keys rotated. keys=1(kenax) makes the dead-key state honest.
+    const keysTriedLabels = [];
     for (const { key, label } of geminiKeys) {
+    keysTriedLabels.push(label);
     for (const model of LATEST_GEMINI_MODELS) {
       const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
@@ -1386,11 +1392,11 @@ export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSec
       // do not burn every model on it. 400/404 = model capability -> next model.
       if (!res.ok) { errors.push(label + '/' + model + ':' + res.status); if (res.status === 401 || res.status === 403 || res.status === 429) break; continue; }
       const description = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
-      if (description) return { ok: true, description: description.slice(0, 800), model, keyLabel: label };
+      if (description) return { ok: true, description: description.slice(0, 800), model, keyLabel: label, keysTried: keysTriedLabels.length, keysAvailable: geminiKeys.length };
       errors.push(label + '/' + model + ':empty');
     }
     }
-    return { ok: false, description: '', error: 'vision_failed:' + errors.join('|').slice(0, 200) };
+    return { ok: false, description: '', keysTried: keysTriedLabels.length, keysAvailable: geminiKeys.length, error: ('vision_failed:keys=' + keysTriedLabels.length + '(' + keysTriedLabels.join(',') + '):' + errors.join('|')).slice(0, 220) };
   } catch (e) { return { ok: false, description: '', error: String(e?.message || e).slice(0, 160) }; }
 }
 

@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v61-staff-reply-messenger-delivery-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v62-restriction-cooldown-vision-keys-takeover-resume-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -300,7 +300,9 @@ async function sendMessengerTextInner(env, kvPrefix, psid, text, fetchImpl = fet
       last = { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0, attempts: attempt };
       // v59: subcode 1893063 = Page temporarily restricted from
       // sending (Meta Messaging Policies, live 13:26). Retrying every
-      // 90s only prolongs it — return at once, sweep cools down 6h.
+      // 90s only prolongs it — return at once. v62: sweep cooldown is
+      // exponential 15/30/60min (6h stranded replies long after the
+      // restriction lifted; staff send succeeded same evening).
       if (Number(last.errorSubcode) === 1893063) return { ...last, restricted: true };
       const transient = resp.status === 429 || resp.status >= 500 || /permission|rate|temporar|try again/i.test(last.error);
       if (!transient) return last;
@@ -1747,6 +1749,16 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         if (Date.now() - _lastUndeliveredSweepAt < 20000) return;
         _lastUndeliveredSweepAt = Date.now();
         const _stU = await loadConversationsStore(env, targetEnv, fetchImpl);
+        // v62: any successful bot/staff send AFTER a restriction failure
+        // proves the Page restriction has lifted — clear its cooldown
+        // instead of waiting out the full window.
+        let _lastSuccessAtU = 0;
+        for (const _cOkU of _stU.items || []) for (const _mOkU of _cOkU.messages || []) {
+          if ((_mOkU.sender === 'bot' || _mOkU.sender === 'staff') && (_mOkU.deliveryStatus === 'sent' || _mOkU.messengerDelivered)) {
+            const _tsOkU = Date.parse(_mOkU.messengerRetryAt || _mOkU.timestamp || '');
+            if (Number.isFinite(_tsOkU) && _tsOkU > _lastSuccessAtU) _lastSuccessAtU = _tsOkU;
+          }
+        }
         let _triedU = 0;
         for (const _convU of _stU.items || []) {
           if (_triedU >= 2) break;
@@ -1767,7 +1779,13 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             if (!Number.isFinite(_ageU) || _ageU > 24 * 3600 * 1000) continue;
             if (Number(_mU.messengerSendAttempts || 0) >= 18) continue;
             const _retryTs = Date.parse(_mU.messengerRetryAt || '');
-            const _cooldownU = Number(_mU.messengerErrorSubcode) === 1893063 ? 6 * 3600 * 1000 : 90 * 1000;
+            // v62 exponential restriction cooldown 15/30/60min by how
+            // many restricted retries already failed; cleared early when
+            // a later send succeeded (restriction lifted).
+            const _restrictionTierU = Math.min(Number(_mU.messengerRestrictionRetries || 0), 2);
+            const _cooldownU = Number(_mU.messengerErrorSubcode) === 1893063
+              ? (_lastSuccessAtU > (_retryTs || 0) ? 0 : [15, 30, 60][_restrictionTierU] * 60 * 1000)
+              : 90 * 1000;
             if (Number.isFinite(_retryTs) && Date.now() - _retryTs < _cooldownU) continue;
             _triedU++;
             // Claim BEFORE send (save retryAt first) so concurrent polls
@@ -1795,7 +1813,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                   if (_idU) { const _mediaU = await readTestChatMedia(env, _idU, fetchImpl).catch(() => null); if (_mediaU?.base64) _inlineU = { data: _mediaU.base64, mime: _mediaU.mime || 'image/jpeg' }; }
                   const _vrU = await withTimeout(recognizePhoto(_attU?.originalUrl || _urlU, _inlineU), 9000, 'undelivered_vision');
                   if (_vrU?.description) { _photoU.photoDescription = String(_vrU.description).slice(0, 800); delete _photoU.photoError; }
-                  else if (_vrU?.error) _photoU.photoError = String(_vrU.error).slice(0, 200);
+                  else if (_vrU?.error) _photoU.photoError = String(_vrU.error).slice(0, 220);
                   await saveConversationsStore(env, targetEnv, _stU, fetchImpl).catch(() => {});
                 }
                 if (_photoU.photoDescription) {
@@ -1834,7 +1852,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                     _newU.deliveryStatus = _sentU?.ok ? 'sent' : 'failed';
                     _newU.messengerSendAttempts = Number(_sentU?.attempts || 0);
                     if (_sentU?.messageId) _newU.messengerMessageId = _sentU.messageId;
-                    if (_sentU && !_sentU.ok) { _newU.messengerError = String(_sentU.error || '').slice(0, 200); _newU.messengerErrorCode = _sentU.errorCode || 0; _newU.messengerErrorSubcode = _sentU.errorSubcode || 0; }
+                    if (_sentU && !_sentU.ok) { _newU.messengerError = String(_sentU.error || '').slice(0, 200); _newU.messengerErrorCode = _sentU.errorCode || 0; _newU.messengerErrorSubcode = _sentU.errorSubcode || 0; if (Number(_sentU.errorSubcode) === 1893063) _newU.messengerRestrictionRetries = Number(_mU.messengerRestrictionRetries || 0) + 1; _newU.messengerRetryAt = new Date().toISOString(); }
                   }
                 } else if (_oldU) {
                   _oldU.channel = 'messenger';
@@ -1847,7 +1865,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                     delete _oldU.messengerError;
                   } else {
                     _oldU.deliveryStatus = 'failed';
-                    if (_sentU?.error) { _oldU.messengerError = String(_sentU.error).slice(0, 200); _oldU.messengerErrorCode = _sentU.errorCode || 0; _oldU.messengerErrorSubcode = _sentU.errorSubcode || 0; }
+                    if (_sentU?.error) { _oldU.messengerError = String(_sentU.error).slice(0, 200); _oldU.messengerErrorCode = _sentU.errorCode || 0; _oldU.messengerErrorSubcode = _sentU.errorSubcode || 0; if (Number(_sentU.errorSubcode) === 1893063) _oldU.messengerRestrictionRetries = Number(_oldU.messengerRestrictionRetries || 0) + 1; }
                   }
                 }
                 await saveConversationsStore(env, targetEnv, _stU2, fetchImpl);
@@ -1911,7 +1929,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                   if (_idP) { const _mediaP = await readTestChatMedia(env, _idP, fetchImpl).catch(() => null); if (_mediaP?.base64) _inlineP = { data: _mediaP.base64, mime: _mediaP.mime || 'image/jpeg' }; }
                   const _vrP = await withTimeout(recognizePhoto(_attP?.originalUrl || _urlP, _inlineP), 9000, 'sweep_vision');
                   if (_vrP?.description) { _mP.photoDescription = String(_vrP.description).slice(0, 800); delete _mP.photoError; }
-                  else if (_vrP?.error) _mP.photoError = String(_vrP.error).slice(0, 200);
+                  else if (_vrP?.error) _mP.photoError = String(_vrP.error).slice(0, 220);
                 } catch (e) { _mP.photoError = String(e?.message || e).slice(0, 200); }
               }
               await saveConversationsStore(env, targetEnv, store, fetchImpl).catch(() => {});
@@ -2002,7 +2020,18 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       const recentThreads = [...(store.items || [])]
         .sort((a, b) => String(b.updatedAt || b.lastMessageAt || '').localeCompare(String(a.updatedAt || a.lastMessageAt || '')))
         .slice(0, 30)
-        .map((conv) => ({ ...conv, messages: Array.isArray(conv.messages) ? conv.messages.slice(-60) : [] }));
+        .map((conv) => {
+          // v62: expose when AI auto-resumes after staff takeover
+          // (last staff reply + 6min) so admin banner can count down
+          // instead of AI looking silently dead. Toggle off = immediate.
+          let aiResumeAt = null;
+          if (conv.humanTakeover || conv.humanRequested) {
+            const _lastStaff = [...(conv.messages || [])].reverse().find((x) => x.sender === 'staff');
+            const _ref = Date.parse(_lastStaff?.timestamp || conv.takenOverAt || conv.humanTakeoverAt || '');
+            if (Number.isFinite(_ref)) aiResumeAt = new Date(_ref + 6 * 60 * 1000).toISOString();
+          }
+          return { ...conv, aiResumeAt, messages: Array.isArray(conv.messages) ? conv.messages.slice(-60) : [] };
+        });
       return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics, posts, recentThreads }, 200, request);
     }
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
@@ -2158,7 +2187,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const imageAtt = atts.find(a=>a.type==='image');
         let photoDescription = '';
         if (imageAtt?.url && typeof recognizePhoto === 'function' && targetEnv !== 'production') {
-          try { const vr = await withTimeout(recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null), 7000, 'vision'); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
+          try { const vr = await withTimeout(recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null), 7000, 'vision'); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 220); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
           // v51 store description on the message so debounce leader /
           // memory keeps it when photo and text arrive separately.
           if (photoDescription) { try { const _st = await loadConversationsStore(env, targetEnv, fetchImpl); const _c = _st.items.find((x) => x.id === convId); const _m = [...(_c?.messages || [])].reverse().find((m) => m.sender === 'customer' && (m.externalMessageId === mid || m.id === mid)); if (_m) { _m.photoDescription = photoDescription; await saveConversationsStore(env, targetEnv, _st, fetchImpl); } } catch {} }
