@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v29-messenger-product-cards-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v30-messenger-card-image-dedupe-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -100,32 +100,56 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
     if (picked.length >= 10) break;
   }
   if (!psid || !picked.length) return { ok: false, skipped: true, error: 'no_cards' };
+  // Duplicate guard (v30): Meta retries the webhook when AI generation is
+  // slow, and KV is eventually consistent, so a check-then-send-then-mark
+  // flow sent the carousel TWICE. Claim BOTH keys BEFORE sending: the
+  // per-message key and a content key (same psid + same card ids within
+  // 10 min = duplicate, whatever mid the retry carries).
+  const contentKey = `${kvPrefix}messenger_cards_content:${psid}:${picked.map((c) => String(c.id || c.productId || c.slug || c.name || '')).join(',')}`;
   const dedupeKey = opts.dedupeKey ? `${kvPrefix}messenger_cards:${opts.dedupeKey}` : '';
-  if (dedupeKey && env?.INTEGRATIONS_KV) {
-    const done = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
-    if (done) return { ok: true, skipped: true, duplicate: true, count: picked.length };
+  if (env?.INTEGRATIONS_KV) {
+    for (const k of [dedupeKey, contentKey].filter(Boolean)) {
+      const done = await env.INTEGRATIONS_KV.get(k).catch(() => null);
+      if (done) return { ok: true, skipped: true, duplicate: true, count: picked.length };
+    }
+    if (dedupeKey) await env.INTEGRATIONS_KV.put(dedupeKey, 'pending', { expirationTtl: 604800 }).catch(() => {});
+    await env.INTEGRATIONS_KV.put(contentKey, 'pending', { expirationTtl: 600 }).catch(() => {});
   }
   const cfg = await loadMessengerConfig(env, kvPrefix);
   if (!cfg?.pageAccessToken) return { ok: false, error: 'messenger_not_configured' };
-  const elements = picked.map((c) => {
+  // Image guard (v30): a product with NO photo data (empty images array)
+  // produced a catalog-image URL that 404s, so Messenger showed a blank
+  // card. Verify every image_url actually serves an image; fall back to
+  // catalog-image, then the store logo (public https, verified 200).
+  const LOGO = 'https://gen-lang-client-0077501500.web.app/kenax-logo.png';
+  const imageOk = async (u) => {
+    if (!u) return false;
+    try {
+      const r = await fetchImpl(u, { method: 'HEAD' });
+      return r.ok && String(r.headers?.get?.('content-type') || '').startsWith('image/');
+    } catch { return false; }
+  };
+  const elements = [];
+  for (const c of picked) {
     const id = String(c.id || c.productId || c.slug || '').trim();
     const slug = String(c.slug || id).trim();
     const url = `https://gen-lang-client-0077501500.web.app/product/${encodeURIComponent(slug)}`;
     const rawImage = String(c.image || c.imageUrl || '').trim();
-    const image = /^https:\/\//i.test(rawImage) ? rawImage
-      : (id ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(id)}/0?env=test` : '');
+    const catalogImage = id ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(id)}/0?env=test` : '';
+    let image = /^https:\/\//i.test(rawImage) ? rawImage : catalogImage;
+    if (!(await imageOk(image))) image = (image !== catalogImage && await imageOk(catalogImage)) ? catalogImage : LOGO;
     const price = Math.round(Number(c.price || 0)) || 0;
     const orig = Math.round(Number(c.originalPrice || 0)) || 0;
     const stock = c.inStock === false ? 'স্টক আউট' : 'ইন স্টক';
     const subtitle = [price ? `৳${price}` : '', orig > price ? `আগের দাম ৳${orig}` : '', stock].filter(Boolean).join(' · ').slice(0, 80);
-    return {
+    elements.push({
       title: String(c.name || c.title).slice(0, 80),
       ...(subtitle ? { subtitle } : {}),
-      ...(image ? { image_url: image } : {}),
+      image_url: image,
       default_action: { type: 'web_url', url, webview_height_ratio: 'full' },
       buttons: [{ type: 'web_url', url, title: 'অর্ডার করুন' }],
-    };
-  });
+    });
+  }
   try {
     const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
