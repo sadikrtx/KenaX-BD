@@ -472,18 +472,24 @@ export async function recordBotOrderLink(payload: {
 // pic map (id/commentId/commenterId/PSID -> CDN URL) into any item that
 // has no picture yet. Throttled + localStorage-cached; never overwrites
 // an existing picture, never touches unread/timestamps.
-const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v2';
-let profilePicMapCache: { at: number; pics: Record<string, string> } | null = null;
-async function fetchProfilePicMap(): Promise<Record<string, string>> {
+const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v3';
+type CommentPostContext = {
+  postId?: string; postTitle?: string; postMessage?: string; postImageUrl?: string;
+  postUrl?: string; commentUrl?: string; postLikeCount?: number; postCommentCount?: number;
+  postShareCount?: number; commentLikeCount?: number; commentReplyCount?: number;
+};
+type ProfilePicMapData = { pics: Record<string, string>; posts: Record<string, CommentPostContext> };
+let profilePicMapCache: ({ at: number } & ProfilePicMapData) | null = null;
+async function fetchProfilePicMap(): Promise<ProfilePicMapData> {
   const now = Date.now();
-  if (profilePicMapCache && now - profilePicMapCache.at < 60_000) return profilePicMapCache.pics;
+  if (profilePicMapCache && now - profilePicMapCache.at < 60_000) return profilePicMapCache;
   try {
     const raw = typeof window !== 'undefined' ? window.localStorage.getItem(PROFILE_PIC_MAP_CACHE_KEY) : null;
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed.at === 'number' && parsed.pics && now - parsed.at < 60_000) {
-        profilePicMapCache = parsed;
-        return parsed.pics;
+        profilePicMapCache = { at: parsed.at, pics: parsed.pics, posts: parsed.posts || {} };
+        return profilePicMapCache;
       }
     }
   } catch {}
@@ -496,44 +502,76 @@ async function fetchProfilePicMap(): Promise<Record<string, string>> {
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => null);
       const pics = data?.pics && typeof data.pics === 'object' ? data.pics : {};
+      const posts = data?.posts && typeof data.posts === 'object' ? data.posts : {};
       // Never cache an empty map: it would suppress retries for 60s.
-      if (Object.keys(pics).length) {
-        profilePicMapCache = { at: now, pics };
+      if (Object.keys(pics).length || Object.keys(posts).length) {
+        profilePicMapCache = { at: now, pics, posts };
         try { window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache)); } catch {}
       }
-      return pics;
+      return { pics, posts };
     }
   } catch {}
-  return profilePicMapCache?.pics || {};
+  return profilePicMapCache || { pics: {}, posts: {} };
 }
 async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(merged: T): Promise<T> {
-  const missing = (merged.items || []).some((c) => !resolveConversationProfilePicture(c));
+  const isComment = (c: ChatBotConversation) =>
+    c.channel === 'comment' || String(c.id || '').startsWith('comment-');
+  const missing = (merged.items || []).some(
+    (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as Record<string, unknown>).postMessage)))
+  );
   if (!missing) return merged;
-  const pics = await fetchProfilePicMap();
-  if (!Object.keys(pics).length) return merged;
-  const items = merged.items.map((c) => {
-    if (resolveConversationProfilePicture(c)) return c;
+  const { pics, posts } = await fetchProfilePicMap();
+  if (!Object.keys(pics).length && !Object.keys(posts).length) return merged;
+  const lookup = <V,>(map: Record<string, V>, c: ChatBotConversation): V | undefined => {
     const anyC = c as ChatBotConversation & Record<string, unknown>;
     const keys = [c.id, anyC.commentId, anyC.commenterId, anyC.messengerPsid,
       ...(Array.isArray(c.mergedIds) ? c.mergedIds : [])];
     for (const k of keys) {
-      const pic = pics[String(k || '').trim()];
-      if (pic) return { ...c, profilePictureUrl: pic };
+      const hit = map[String(k || '').trim()];
+      if (hit) return hit;
     }
     // Cached comment id may carry the other Page-id prefix form, or only
     // the suffix after the underscore (comment-<suffix> / bare suffix).
-    const candidates = [anyC.commentId, c.id, ...(Array.isArray(c.mergedIds) ? c.mergedIds : [])];
-    for (const cand of candidates) {
+    for (const cand of keys) {
       const cid = String(cand || '').trim().replace(/^comment-/, '');
       const suffix = cid.includes('_') ? cid.slice(cid.indexOf('_') + 1) : cid;
       if (!suffix) continue;
-      const direct = pics[suffix] || pics[`comment-${suffix}`];
-      if (direct) return { ...c, profilePictureUrl: direct };
-      for (const [k, pic] of Object.entries(pics)) {
-        if (k.endsWith(`_${suffix}`)) return { ...c, profilePictureUrl: pic };
+      const direct = map[suffix] || map[`comment-${suffix}`];
+      if (direct) return direct;
+      for (const [k, v] of Object.entries(map)) {
+        if (k.endsWith(`_${suffix}`)) return v;
       }
     }
-    return c;
+    return undefined;
+  };
+  const items = merged.items.map((c) => {
+    let next = c;
+    if (!resolveConversationProfilePicture(next)) {
+      const pic = lookup(pics, next);
+      if (pic) next = { ...next, profilePictureUrl: pic };
+    }
+    // v23: merge source-post context into cached comment rows so the 111
+    // group header + thread post card show the real post, not unknown.
+    if (isComment(next) && (!next.postId || !next.postTitle || !next.postImageUrl)) {
+      const post = lookup(posts, next);
+      if (post) {
+        next = {
+          ...next,
+          ...(!next.postId && post.postId ? { postId: post.postId } : {}),
+          ...(!next.postTitle && (post.postTitle || post.postMessage)
+            ? { postTitle: post.postTitle || post.postMessage } : {}),
+          ...(!next.postImageUrl && post.postImageUrl ? { postImageUrl: post.postImageUrl } : {}),
+          ...(!next.postUrl && post.postUrl ? { postUrl: post.postUrl } : {}),
+          ...(!next.commentUrl && post.commentUrl ? { commentUrl: post.commentUrl } : {}),
+          ...(next.postLikeCount === undefined && post.postLikeCount !== undefined ? { postLikeCount: post.postLikeCount } : {}),
+          ...(next.postCommentCount === undefined && post.postCommentCount !== undefined ? { postCommentCount: post.postCommentCount } : {}),
+          ...(next.postShareCount === undefined && post.postShareCount !== undefined ? { postShareCount: post.postShareCount } : {}),
+          ...(next.commentLikeCount === undefined && post.commentLikeCount !== undefined ? { commentLikeCount: post.commentLikeCount } : {}),
+          ...(next.commentReplyCount === undefined && post.commentReplyCount !== undefined ? { commentReplyCount: post.commentReplyCount } : {}),
+        };
+      }
+    }
+    return next;
   });
   return { ...merged, items };
 }

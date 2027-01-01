@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v22-commentpic-picmap-fast-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v23-comment-post-context-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -256,7 +256,9 @@ async function fetchPostContext(cfg, postId, fetchImpl) {
       const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(postId)}?fields=${fields}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data) continue;
-      return { postMessage: String(data.message || '').slice(0, 300), postUrl: String(data.permalink_url || ''), ...postStats(data) };
+      const msg = String(data.message || '').slice(0, 300);
+      // v23: 111 UI reads postTitle; Worker historically saved postMessage.
+      return { postMessage: msg, postTitle: msg, postUrl: String(data.permalink_url || ''), ...postStats(data) };
     } catch {}
   }
   return {};
@@ -503,7 +505,7 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
         if (fromId) conv.commenterId = fromId;
         const cPic = commenterPicFrom(c.from) || (fromId ? (await fetchCommenterProfile(cfg, fromId, fetchImpl)).profilePic : '');
         if (cPic) applyCustomerProfilePic(conv, cPic, true);
-        if (post.message) conv.postMessage = String(post.message).slice(0, 300); if (post.permalink_url) conv.postUrl = String(post.permalink_url);
+        if (post.message) { conv.postMessage = String(post.message).slice(0, 300); conv.postTitle = conv.postMessage; } if (post.permalink_url) conv.postUrl = String(post.permalink_url);
         applyCommentStats(conv, post, c);
         for (const m of conv.messages || []) if (m.externalMessageId === commentId) { m.channel = 'comment'; if (photo) { m.imageUrl = photo; m.attachments = [{ type: 'image', url: photo }]; } }
         if (replyText) { const b = [...(conv.messages || [])].reverse().find(x => x.sender === 'bot' && x.text === replyText.normalize('NFC')) || [...(conv.messages || [])].reverse().find(x => x.sender === 'bot');
@@ -797,6 +799,58 @@ async function backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl 
   return debug;
 }
 
+// v23: existing comment conversations may lack post context (postId /
+// postMessage / postImageUrl) or carry postMessage while the 111 UI reads
+// postTitle -- group header showed "পোস্ট জানা নেই" and the thread post
+// card a placeholder. Backfill from Graph by postId (derivable from the
+// commentId prefix), max 5, 10m attempt throttle, seen/unread untouched.
+async function backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl = fetch }) {
+  const debug = { at: new Date().toISOString(), attempted: 0, updated: 0, errors: [] };
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken) { debug.errors.push('messenger_not_configured'); return debug; }
+  const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+  const candidates = [];
+  for (const conv of store.items || []) {
+    if (candidates.length >= 5) break;
+    const isComment = conv.channel === 'comment' || String(conv.id || '').startsWith('comment-');
+    if (!isComment) continue;
+    if (conv.postId && (conv.postTitle || conv.postMessage) && conv.postImageUrl) continue;
+    const attemptTs = Date.parse(conv.postContextAttemptAt || '');
+    if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 600 * 1000) continue;
+    const commentId = String(conv.commentId || String(conv.id || '').slice('comment-'.length) || '').trim();
+    const postId = String(conv.postId || (commentId.includes('_') ? commentId.slice(0, commentId.indexOf('_')) : '') || '').trim();
+    if (!postId && !commentId) continue;
+    candidates.push({ id: conv.id, commentId, postId });
+  }
+  if (!candidates.length) return debug;
+  const results = await Promise.all(candidates.map(async (c) => {
+    let ctxPost = c.postId ? await fetchPostContext(cfg, c.postId, fetchImpl) : {};
+    let cStats = {};
+    if (c.commentId) { try { cStats = await fetchCommentStats(cfg, c.commentId, fetchImpl); } catch {} }
+    return { ...c, ctxPost, cStats };
+  }));
+  debug.attempted = results.length;
+  const fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
+  let changed = false;
+  for (const r of results) {
+    const conv = (fresh.items || []).find((x) => x.id === r.id);
+    if (!conv) continue;
+    conv.postContextAttemptAt = debug.at; changed = true;
+    if (r.postId && !conv.postId) conv.postId = r.postId;
+    const p = r.ctxPost || {};
+    if (p.postMessage) { conv.postMessage = p.postMessage; conv.postTitle = p.postTitle || p.postMessage; }
+    else if (conv.postMessage && !conv.postTitle) conv.postTitle = conv.postMessage;
+    if (p.postUrl) conv.postUrl = p.postUrl;
+    for (const k of ['postImageUrl', 'postLikeCount', 'postCommentCount', 'postShareCount']) if (p[k] !== undefined) conv[k] = p[k];
+    for (const k of ['commentLikeCount', 'commentReplyCount', 'commentUrl']) if (r.cStats?.[k] !== undefined) conv[k] = r.cStats[k];
+    if (conv.postId && (conv.postTitle || conv.postMessage)) debug.updated++;
+    else debug.errors.push('post_context_empty:' + String(r.postId || r.commentId).slice(-6));
+  }
+  if (changed) await saveConversationsStore(env, targetEnv, fresh, fetchImpl);
+  await saveMessengerMetaDebug(env, kvPrefix, { lastCommentPostBackfill: debug });
+  return debug;
+}
+
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice, ctx }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
@@ -984,24 +1038,42 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       // returned the map fine to a patient client. Pics already in the
       // store are what the map serves; refresh them in the background.
       try {
-        const bg = runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'profile_pics', auth: { ok: false, reason: 'profile_pics_trigger' }, source: 'diagnostics' }).catch(() => {});
+        const bg = Promise.allSettled([
+          runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'profile_pics', auth: { ok: false, reason: 'profile_pics_trigger' }, source: 'diagnostics' }),
+          backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl }),
+        ]).catch(() => {});
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(bg);
       } catch {}
       const store = await loadConversationsStore(env, targetEnv, fetchImpl);
       const pics = {};
+      // v23: same cached-fallback root cause hid the source post (group
+      // "পোস্ট জানা নেই", placeholder post card). Serve post context keyed
+      // exactly like pics so the frontend merges it into cached rows.
+      const posts = {};
       for (const conv of store.items || []) {
         const pic = String(conv.customerProfilePic || conv.profilePictureUrl || conv.customerAvatarUrl || conv.avatarUrl || '').trim();
-        if (!pic) continue;
-        for (const key of [conv.id, conv.commentId, conv.commenterId, conv.messengerPsid]) {
-          const k = String(key || '').trim();
-          if (k) pics[k] = pic;
-        }
-        // Cached frontend rows may carry only the comment suffix id form.
         const cid = String(conv.commentId || String(conv.id || '').replace(/^comment-/, '') || '');
         const suffix = cid.includes('_') ? cid.slice(cid.indexOf('_') + 1) : '';
-        if (suffix) { pics[suffix] = pic; pics[`comment-${suffix}`] = pic; }
+        const keys = [conv.id, conv.commentId, conv.commenterId, conv.messengerPsid, suffix, suffix ? `comment-${suffix}` : '']
+          .map((k) => String(k || '').trim()).filter(Boolean);
+        if (pic) for (const k of keys) pics[k] = pic;
+        const isComment = conv.channel === 'comment' || String(conv.id || '').startsWith('comment-');
+        if (isComment) {
+          const postTitle = String(conv.postTitle || conv.postMessage || '').trim();
+          const entry = {
+            ...(conv.postId ? { postId: String(conv.postId) } : suffix && cid.includes('_') ? { postId: cid.slice(0, cid.indexOf('_')) } : {}),
+            ...(postTitle ? { postTitle, postMessage: postTitle } : {}),
+            ...(conv.postImageUrl ? { postImageUrl: String(conv.postImageUrl) } : {}),
+            ...(conv.postUrl ? { postUrl: String(conv.postUrl) } : {}),
+            ...(conv.commentUrl ? { commentUrl: String(conv.commentUrl) } : {}),
+          };
+          for (const k of ['postLikeCount', 'postCommentCount', 'postShareCount', 'commentLikeCount', 'commentReplyCount']) {
+            if (conv[k] !== undefined && conv[k] !== null) entry[k] = conv[k];
+          }
+          if (Object.keys(entry).length) for (const k of keys) posts[k] = entry;
+        }
       }
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics, posts }, 200, request);
     }
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       // v18 decoupled trigger (see runInlinePicBackfill): run pic stages
@@ -1009,7 +1081,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       try { await runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'diagnostics', auth: { ok: false, reason: 'diagnostics_trigger' }, source: 'diagnostics' }); } catch {}
       const dbgMeta = await loadMessengerDebug(env, kvPrefix, cfg);
       const poll = dbgMeta.lastCommentPoll || null;
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: dbgMeta.lastVoiceBackfill || null, lastProfilePicBackfill: dbgMeta.lastProfilePicBackfill || null, lastCommentPicBackfill: dbgMeta.lastCommentPicBackfill || null, lastInboxTrigger: dbgMeta.lastInboxTrigger || null, lastAdminAuthFailure: dbgMeta.lastAdminAuthFailure || null, debugWriteError: dbgMeta.debugWriteError || '', debugUpdatedAt: dbgMeta.updatedAt || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: dbgMeta.lastVoiceBackfill || null, lastProfilePicBackfill: dbgMeta.lastProfilePicBackfill || null, lastCommentPicBackfill: dbgMeta.lastCommentPicBackfill || null, lastCommentPostBackfill: dbgMeta.lastCommentPostBackfill || null, lastInboxTrigger: dbgMeta.lastInboxTrigger || null, lastAdminAuthFailure: dbgMeta.lastAdminAuthFailure || null, debugWriteError: dbgMeta.debugWriteError || '', debugUpdatedAt: dbgMeta.updatedAt || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
     }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');
@@ -1212,7 +1284,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             c.postId = postId; c.pageId = cfg.pageId; c.customerName = customerName;
             if (fromId) c.commenterId = fromId;
             if (commenterPic) applyCustomerProfilePic(c, commenterPic, true);
-            if (postCtx.postMessage) c.postMessage = postCtx.postMessage;
+            if (postCtx.postMessage) { c.postMessage = postCtx.postMessage; c.postTitle = postCtx.postTitle || postCtx.postMessage; }
             if (postCtx.postUrl) c.postUrl = postCtx.postUrl;
             for (const k of ['postImageUrl','postLikeCount','postCommentCount','postShareCount']) if (postCtx[k] !== undefined) c[k] = postCtx[k];
             for (const k of ['commentLikeCount','commentReplyCount','commentUrl']) if (cStats[k] !== undefined) c[k] = cStats[k];
