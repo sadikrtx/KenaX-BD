@@ -1691,9 +1691,14 @@ export async function handleAiAndChatRoutes({
       // required, no exceptions, untouched.
       const isStaffReply = request.method === 'POST'
         && /^\/api\/admin\/chatbot\/conversations\/[^/]+\/staff-reply$/.test(pathname);
+      // v64 Memory/Knowledge (TEST only): same staff-session 401 made
+      // Memory show red "unauthorized" and জ্ঞান ভান্ডার "তথ্য লোড হয়নি"
+      // while XADIK was connected. Memory/knowledge/unanswered routes
+      // get the same TEST-origin fallback; production bearer unchanged.
+      const isMemoryKnowledge = /^\/api\/admin\/chatbot\/(memory|knowledge|unanswered)(\/|$)/.test(pathname);
       const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
       const testOrigin = ['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost);
-      if (bucket === 'test' && isStaffReply && testOrigin) {
+      if (bucket === 'test' && (isStaffReply || isMemoryKnowledge) && testOrigin) {
         auth = { ok: true, staffSessionFallback: true, name: '', email: '' };
       } else {
         return jsonResponse(
