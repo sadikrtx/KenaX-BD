@@ -31,7 +31,8 @@ import {
   Settings,
   ArrowDown,
   Zap,
-  ChevronDown,
+  ChevronRight,
+  MessageSquareText,
   Eye,
   EyeOff,
 } from 'lucide-react';
@@ -60,9 +61,11 @@ import {
   releaseConversationToBot,
   replayXadikServerOutbox,
   sendCommentPrivateReplyApi,
+  sendCommentPublicReplyApi,
   sendStaffHumanReply,
   syncInboundXadikMerchantEvents,
   takeoverConversation,
+  toggleCommentLikeApi,
   triggerXadikServerBackfill,
   unhideCommentApi,
   type XadikServerOutboxStatus,
@@ -136,6 +139,7 @@ import {
 import {
   CHANNEL_META,
   CHANNEL_ORDER,
+  MESSAGE_CHANNEL_ORDER,
   computeChannelCounts,
   getCommentContextLabel,
   resolveConversationChannel,
@@ -185,16 +189,16 @@ import {
 } from '../WhatsAppMediaViewer';
 import { hasPermission } from '../../../lib/permissions';
 import {
+  UNKNOWN_COMMENT_POST_KEY,
   buildCommentOrderPrefillPayload,
-  getCommentStatusMarkers,
+  formatRelativeBanglaTime,
   groupCommentsByPost,
   isCommentConversation,
-  partitionHiddenComments,
-  readCollapsedCommentPostKeys,
-  writeCollapsedCommentPostKeys,
   type CommentOrderPrefillPayload,
+  type CommentSortKey,
+  type CommentStatusFilterKey,
 } from '../../../lib/commentInboxHelpers';
-import { CommentCardThread } from './CommentCardThread';
+import { CommentPostView } from './CommentPostView';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -316,6 +320,33 @@ function resolveValidChannelKey(raw?: string | null): InboxChannelKey {
   const clean = String(raw || '').trim().toLowerCase() as InboxChannelKey;
   return CHANNEL_ORDER.includes(clean) ? clean : 'all';
 }
+
+const CommentPostThumbnail: React.FC<{ url?: string; title: string }> = ({ url, title }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [url]);
+  if (url && !failed) {
+    return (
+      <img
+        src={url}
+        alt={title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="w-12 h-12 rounded-xl object-cover border border-[#E5EAF1] dark:border-slate-700 shrink-0 bg-[#F1F5F9] dark:bg-slate-800"
+      />
+    );
+  }
+  return (
+    <div
+      aria-hidden="true"
+      className="w-12 h-12 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/40 flex items-center justify-center text-amber-600/80 dark:text-amber-400 shrink-0"
+    >
+      <ImageIcon className="w-5 h-5" strokeWidth={1.6} />
+    </div>
+  );
+};
 
 export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps> = ({
   brains,
@@ -446,9 +477,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     () => computeChannelCounts(allConversations),
     [allConversations]
   );
-  // Always show all 8 channel filter icons regardless of conversation counts
-  const visibleChannelKeys = CHANNEL_ORDER;
-  // Prompt 108/111: All tab strictly excludes Facebook comments (sub-filter counts stay clean)
+  // Prompt 112: Exactly 7 message-only channels in the icon row; কমেন্ট sits in its own button below
+  const visibleChannelKeys = MESSAGE_CHANNEL_ORDER;
+  const isCommentsView = activeChannel === 'comments';
+  // Prompt 108/111/112: All tab strictly excludes Facebook comments
   const channelFilteredConversations = useMemo(
     () =>
       activeChannel === 'all'
@@ -462,46 +494,101 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   );
   const items = useMemo(
     () =>
-      filterAndSearchConversations(allConversations, {
-        channel: activeChannel,
-        filter: activeFilter,
-        search,
-      }),
-    [allConversations, activeChannel, activeFilter, search]
+      isCommentsView
+        ? []
+        : filterAndSearchConversations(allConversations, {
+            channel: activeChannel,
+            filter: activeFilter,
+            search,
+          }),
+    [allConversations, activeChannel, activeFilter, search, isCommentsView]
   );
 
+  // Prompt 112: Independent post-first comment workspace state (preserved when switching channels)
   const [showHiddenComments, setShowHiddenComments] = useState(false);
-  const [collapsedPostKeys, setCollapsedPostKeys] = useState<Record<string, boolean>>(() =>
-    readCollapsedCommentPostKeys()
-  );
+  const [selectedCommentPostKey, setSelectedCommentPostKey] = useState<string | null>(null);
+  const [commentStatusFilter, setCommentStatusFilter] = useState<CommentStatusFilterKey>('all');
+  const [commentSortKey, setCommentSortKey] = useState<CommentSortKey>('newest');
+  const [commentPostSearch, setCommentPostSearch] = useState('');
+  const [mobileShowCommentPost, setMobileShowCommentPost] = useState(false);
+  const [highlightCommentId, setHighlightCommentId] = useState<string | null>(null);
   const [creatingCommentOrderId, setCreatingCommentOrderId] = useState<string | null>(null);
 
-  const commentHiddenPartition = useMemo(
-    () =>
-      activeChannel === 'comments'
-        ? partitionHiddenComments(items, showHiddenComments, activeConvId)
-        : { visible: items, hiddenCount: 0 },
-    [activeChannel, items, showHiddenComments, activeConvId]
+  const allCommentConversations = useMemo(
+    () => allConversations.filter((c) => isCommentConversation(c)),
+    [allConversations]
   );
 
-  const visibleItems = useMemo(
-    () => (activeChannel === 'comments' ? commentHiddenPartition.visible : items),
-    [activeChannel, commentHiddenPartition.visible, items]
+  const totalHiddenCommentsCount = useMemo(
+    () => allCommentConversations.filter((c) => Boolean(c.isHidden)).length,
+    [allCommentConversations]
   );
 
-  const commentPostGroups = useMemo(
-    () => (activeChannel === 'comments' ? groupCommentsByPost(visibleItems) : []),
-    [activeChannel, visibleItems]
+  const commentPostGroupsAll = useMemo(
+    () => groupCommentsByPost(allCommentConversations),
+    [allCommentConversations]
   );
 
-  const toggleCommentPostCollapsed = useCallback((groupKey: string) => {
-    setCollapsedPostKeys((prev) => {
-      const next = { ...prev, [groupKey]: !prev[groupKey] };
-      if (!next[groupKey]) delete next[groupKey];
-      writeCollapsedCommentPostKeys(next);
-      return next;
+  const filteredCommentPostGroups = useMemo(() => {
+    const q = search.normalize('NFC').trim().toLowerCase();
+    if (!q) return commentPostGroupsAll;
+    return commentPostGroupsAll.filter((group) => {
+      const hay = [
+        group.postTitle,
+        group.postAuthorName,
+        ...group.comments.flatMap((c) => [
+          resolveCustomerDisplayName(c),
+          c.customerName,
+          c.keywordMatched,
+          c.linkedOrderNumber,
+          ...(c.messages || []).map((m) => m?.text || ''),
+        ]),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .normalize('NFC')
+        .toLowerCase();
+      return hay.includes(q);
     });
+  }, [commentPostGroupsAll, search]);
+
+  const selectedPostGroup = useMemo(() => {
+    if (!selectedCommentPostKey) return null;
+    if (
+      search.trim() &&
+      !filteredCommentPostGroups.some((g) => g.groupKey === selectedCommentPostKey)
+    ) {
+      return null;
+    }
+    return commentPostGroupsAll.find((g) => g.groupKey === selectedCommentPostKey) || null;
+  }, [commentPostGroupsAll, filteredCommentPostGroups, selectedCommentPostKey, search]);
+
+  // Auto-select first post on desktop when entering comments view with no active post
+  useEffect(() => {
+    if (!isCommentsView) return;
+    if (typeof window === 'undefined' || window.innerWidth < 1024) return;
+    if (filteredCommentPostGroups.length === 0) return;
+    const stillExists =
+      selectedCommentPostKey &&
+      filteredCommentPostGroups.some((g) => g.groupKey === selectedCommentPostKey);
+    if (!stillExists) {
+      setSelectedCommentPostKey(filteredCommentPostGroups[0].groupKey);
+    }
+  }, [isCommentsView, filteredCommentPostGroups, selectedCommentPostKey]);
+
+  const handleSelectChannel = useCallback((nextChannel: InboxChannelKey) => {
+    setActiveChannel(nextChannel);
+    setShowActionMenu(false);
+    setShowEmojiPicker(false);
+    // Never mark conversations/comments read on channel switch
+    if (nextChannel === 'comments') {
+      setMobileShowThread(false);
+    } else {
+      setMobileShowCommentPost(false);
+    }
   }, []);
+
+  const visibleItems = items;
 
   const canReplyToComments = useMemo(() => {
     const role = (currentRole || 'admin') as any;
@@ -524,10 +611,18 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     );
     if (matched) {
       if (isCommentConversation(matched)) {
+        const postKey = String(matched.postId || '').trim() || UNKNOWN_COMMENT_POST_KEY;
         setActiveChannel('comments');
-      } else if (activeChannel === 'comments') {
+        setSelectedCommentPostKey(postKey);
+        setHighlightCommentId(matched.id);
+        setMobileShowCommentPost(true);
+        setMobileShowThread(false);
+        return;
+      }
+      if (activeChannel === 'comments') {
         setActiveChannel(resolveConversationChannel(matched));
       }
+      setMobileShowCommentPost(false);
       setActiveConvId(matched.id);
       setMobileShowThread(true);
     }
@@ -788,6 +883,27 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       hiddenBy: prevEntry.hiddenBy,
                     }
                   : {}),
+                ...(c.commentLikedByPage === undefined && prevEntry?.commentLikedByPage !== undefined
+                  ? { commentLikedByPage: prevEntry.commentLikedByPage }
+                  : {}),
+                ...(c.likedByPage === undefined && prevEntry?.likedByPage !== undefined
+                  ? { likedByPage: prevEntry.likedByPage }
+                  : {}),
+                ...(c.pageLiked === undefined && prevEntry?.pageLiked !== undefined
+                  ? { pageLiked: prevEntry.pageLiked }
+                  : {}),
+                ...(c.commentLikeCount === undefined && prevEntry?.commentLikeCount !== undefined
+                  ? { commentLikeCount: prevEntry.commentLikeCount }
+                  : {}),
+                ...(c.replyStatus === undefined && prevEntry?.replyStatus !== undefined
+                  ? { replyStatus: prevEntry.replyStatus }
+                  : {}),
+                ...(c.postAuthorName === undefined && prevEntry?.postAuthorName !== undefined
+                  ? { postAuthorName: prevEntry.postAuthorName }
+                  : {}),
+                ...(c.pageName === undefined && prevEntry?.pageName !== undefined
+                  ? { pageName: prevEntry.pageName }
+                  : {}),
                 ...(linkedOrderId ? { linkedOrderId, orderId: linkedOrderId } : {}),
                 ...(linkedOrderNumber ? { linkedOrderNumber } : {}),
                 ...(prevEntry?.orderLinkFailed && !c.linkedOrderId
@@ -809,7 +925,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           didInitialAutoSelectRef.current = true;
           const targetOpen = list.find((c) => c.id === initialOpenConversationId);
           if (targetOpen && isCommentConversation(targetOpen)) {
+            const postKey = String(targetOpen.postId || '').trim() || UNKNOWN_COMMENT_POST_KEY;
             setActiveChannel('comments');
+            setSelectedCommentPostKey(postKey);
+            setHighlightCommentId(targetOpen.id);
+            setMobileShowCommentPost(true);
+            return prev;
           }
           return initialOpenConversationId;
         }
@@ -848,17 +969,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           return prev;
         }
         if (
+          activeChannel !== 'comments' &&
           !didInitialAutoSelectRef.current &&
           typeof window !== 'undefined' &&
           window.innerWidth >= 1024 &&
           list.length > 0
         ) {
           const first = list.find((c) =>
-            activeChannel === 'comments'
-              ? isCommentConversation(c)
-              : activeChannel === 'all'
-                ? !isCommentConversation(c)
-                : resolveConversationChannel(c) === activeChannel
+            activeChannel === 'all'
+              ? !isCommentConversation(c)
+              : resolveConversationChannel(c) === activeChannel
           );
           if (first) {
             didInitialAutoSelectRef.current = true;
@@ -1254,6 +1374,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   // Ensure right thread pane NEVER shows a stale conversation when filtered/searched list is empty or switched
   useEffect(() => {
+    if (isCommentsView) return;
     const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
     const { nextActiveConvId, shouldClearMobile } = syncEmptyFilteredSelection(
       visibleItems,
@@ -1278,7 +1399,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     if (shouldClearMobile) {
       setMobileShowThread(false);
     }
-  }, [visibleItems, activeConvId]);
+  }, [isCommentsView, visibleItems, activeConvId]);
 
   const activeConv = useMemo(() => {
     if (!activeConvId || visibleItems.length === 0) return null;
@@ -1427,9 +1548,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     [currentStaffName]
   );
 
-  // Auto-mark visible active thread as read (handles initial desktop auto-open + live incoming msgs while open)
+  // Auto-mark visible active message thread as read (never touches comments or unseen on channel toggle)
   useEffect(() => {
-    if (!activeConv) return;
+    if (isCommentsView || !activeConv || isCommentConversation(activeConv)) return;
     const checkAndMarkVisibleSeen = () => {
       const isThreadVisible =
         typeof window === 'undefined' || window.innerWidth >= 1024 || mobileShowThread;
@@ -1459,7 +1580,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     checkAndMarkVisibleSeen();
     document.addEventListener('visibilitychange', checkAndMarkVisibleSeen);
     return () => document.removeEventListener('visibilitychange', checkAndMarkVisibleSeen);
-  }, [activeConv, mobileShowThread, markConvSeenNow]);
+  }, [isCommentsView, activeConv, mobileShowThread, markConvSeenNow]);
 
   const handleSelectConversation = async (conv: ChatBotConversation) => {
     selectedConvMetaRef.current = {
@@ -2028,6 +2149,124 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     [showToast]
   );
 
+  const handleToggleCommentLike = useCallback(
+    async (payload: {
+      conversationId: string;
+      commentId: string;
+      nextLiked: boolean;
+      messageId?: string;
+    }): Promise<{ liked: boolean; likeCount?: number }> => {
+      const res = await toggleCommentLikeApi({
+        commentId: payload.commentId,
+        liked: payload.nextLiked,
+      });
+      setAllConvsById((prev) => {
+        const cur = prev.get(payload.conversationId);
+        if (!cur) return prev;
+        const next = new Map(prev);
+        if (payload.messageId) {
+          const updatedMessages = (cur.messages || []).map((m) =>
+            m && m.id === payload.messageId
+              ? {
+                  ...m,
+                  commentLikedByPage: res.liked,
+                  likedByPage: res.liked,
+                  pageLiked: res.liked,
+                  ...(res.likeCount !== undefined
+                    ? { commentLikeCount: res.likeCount, likeCount: res.likeCount }
+                    : {}),
+                }
+              : m
+          );
+          next.set(
+            payload.conversationId,
+            applyPersistentReadState({ ...cur, messages: updatedMessages })
+          );
+        } else {
+          const patch: Partial<ChatBotConversation> = {
+            commentLikedByPage: res.liked,
+            likedByPage: res.liked,
+            pageLiked: res.liked,
+            ...(res.likeCount !== undefined ? { commentLikeCount: res.likeCount } : {}),
+          };
+          patchUnifiedCommentConversationState(payload.conversationId, patch);
+          next.set(
+            payload.conversationId,
+            applyPersistentReadState({ ...cur, ...patch })
+          );
+        }
+        return next;
+      });
+      return {
+        liked: res.liked,
+        ...(res.likeCount !== undefined ? { likeCount: res.likeCount } : {}),
+      };
+    },
+    []
+  );
+
+  const handleSendCommentPublicReply = useCallback(
+    async (payload: {
+      conversationId: string;
+      commentId: string;
+      parentCommentId?: string;
+      text: string;
+      imageUrl?: string;
+    }): Promise<void> => {
+      const res = await sendCommentPublicReplyApi({
+        conversationId: payload.conversationId,
+        commentId: payload.commentId,
+        parentCommentId: payload.parentCommentId,
+        text: payload.text,
+        imageUrl: payload.imageUrl,
+        staffName: currentStaffName,
+        staffId: currentStaffId,
+      });
+      const replyMsg: ChatBotMessage = {
+        id: res.messageId,
+        sender: 'staff',
+        senderType: 'staff',
+        staffName: currentStaffName,
+        staffId: currentStaffId,
+        text: payload.text,
+        ...(payload.imageUrl ? { imageUrl: payload.imageUrl } : {}),
+        timestamp: res.timestamp,
+        replyVisibility: 'public',
+        isCommentReply: true,
+        parentCommentId: payload.parentCommentId || payload.commentId,
+      };
+      setAllConvsById((prev) => {
+        const cur = prev.get(payload.conversationId);
+        if (!cur && !res.conversation) return prev;
+        const base = res.conversation
+          ? { ...(cur || res.conversation), ...res.conversation }
+          : cur!;
+        const mergedMessages = dedupeConversationMessages([
+          ...(cur?.messages || []),
+          ...(res.conversation?.messages || []),
+          replyMsg,
+        ]);
+        const patch: Partial<ChatBotConversation> = {
+          replyStatus: 'answered',
+          updatedAt: res.timestamp || base.updatedAt,
+        };
+        patchUnifiedCommentConversationState(payload.conversationId, patch);
+        const next = new Map(prev);
+        next.set(
+          payload.conversationId,
+          applyPersistentReadState({
+            ...base,
+            ...patch,
+            messages: mergedMessages,
+          })
+        );
+        return next;
+      });
+      showToast('ok', 'পাবলিক উত্তর পাঠানো হয়েছে');
+    },
+    [currentStaffName, currentStaffId, showToast]
+  );
+
   const handleOpenPrivateInboxConversation = useCallback(
     (targetConvId: string) => {
       if (!targetConvId) return;
@@ -2038,6 +2277,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       setActiveChannel(targetChannel === 'comments' ? 'messenger' : targetChannel);
       setActiveFilter('all');
       setSearch('');
+      setMobileShowCommentPost(false);
       setActiveConvId(target?.id || targetConvId);
       setMobileShowThread(true);
       if (!target) {
@@ -2192,11 +2432,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
       {/* Two-Pane Full-Height Inbox (no third pane!) */}
       <div className="flex gap-4 h-[calc(100dvh-225px)] min-h-[480px] max-h-[800px]">
-        {/* LEFT PANE: Conversation List (~360px on desktop) */}
+        {/* LEFT PANE: Conversation List or Post-First Comment List (~360px on desktop) */}
         <section
-          aria-label="চ্যাট তালিকা"
+          aria-label={isCommentsView ? 'Facebook পোস্ট তালিকা' : 'চ্যাট তালিকা'}
           className={`${
-            mobileShowThread ? 'hidden lg:flex' : 'flex'
+            (isCommentsView ? mobileShowCommentPost : mobileShowThread) ? 'hidden lg:flex' : 'flex'
           } flex-col w-full lg:w-[360px] shrink-0 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden`}
         >
           {/* Inbox Header */}
@@ -2211,12 +2451,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
               <div className="min-w-0">
                 <h2 data-no-translate="true" className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight truncate">
-                  {activeChannel === 'comments' ? 'Facebook কমেন্ট' : 'ইনবক্স'}
+                  {isCommentsView ? 'Facebook কমেন্ট' : 'ইনবক্স'}
                 </h2>
                 <p data-no-translate="true" className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums truncate">
                   <span>
-                    {activeChannel === 'comments'
-                      ? `${toBanglaDigits(channelCounts.total.comments)}টি কমেন্ট`
+                    {isCommentsView
+                      ? `${toBanglaDigits(commentPostGroupsAll.length)}টি পোস্ট · ${toBanglaDigits(channelCounts.total.comments)}টি কমেন্ট`
                       : `${toBanglaDigits(channelCounts.total.all)}টি কথোপকথন`}
                   </span>
                 </p>
@@ -2272,15 +2512,22 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="কাস্টমার, ফোন বা মেসেজ খুঁজুন..."
+                placeholder={
+                  isCommentsView
+                    ? 'পোস্ট বা কমেন্ট খুঁজুন...'
+                    : 'কাস্টমার, ফোন বা মেসেজ খুঁজুন...'
+                }
                 className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#B23A55]/50 focus:ring-2 focus:ring-[#B23A55]/10 transition-colors"
               />
             </div>
           </div>
 
-          {/* Channel Filter Row — ALL 8 channels always visible, ICON ONLY, UNREAD-only badge */}
-          <div className="px-4 pt-2 pb-2 shrink-0">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* Channel Filter Row — EXACTLY 7 message channels, ICON ONLY, balanced grid, UNREAD-only badge */}
+          <div className="px-4 pt-1.5 pb-2 shrink-0 space-y-2.5">
+            <div
+              data-testid="chat-message-channel-row"
+              className="grid grid-cols-7 justify-items-center gap-1"
+            >
               {visibleChannelKeys.map((chKey) => {
                 const isChActive = activeChannel === chKey;
                 const chUnread = channelCounts.unread[chKey] || 0;
@@ -2295,10 +2542,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     aria-pressed={isChActive}
                     aria-label={labelText}
                     title={labelText}
-                    onClick={() => setActiveChannel(chKey)}
-                    className={`relative w-[35px] h-[35px] rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                    onClick={() => handleSelectChannel(chKey)}
+                    className={`relative w-[36px] h-[36px] rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                       isChActive
-                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
                         : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
                     }`}
                   >
@@ -2319,43 +2566,56 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 );
               })}
             </div>
-          </div>
 
-          {/* Filter Pills with live counts (combined with selected channel) */}
-          <div className="px-4 pb-3 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0 space-y-2">
-            <div className="overflow-x-auto scrollbar-none">
-              <div className="flex items-center gap-1.5 min-w-max">
-                {filterTabs.map((tab) => {
-                  const isActive = activeFilter === tab.key;
-                  const titleHint =
-                    tab.key === 'ai_active'
-                      ? `AI চালু (${filterCounts.ai_active}) + মানব (${filterCounts.human_takeover + filterCounts.human_needed}) = সব (${filterCounts.all})`
-                      : tab.key === 'unread'
-                        ? 'অপঠিত চ্যাট (AI/মানব উভয়ের মধ্যে)'
-                        : tab.key === 'human'
-                          ? `মানব সক্রিয় (${filterCounts.human_takeover}) + সহায়তা চাওয়া (${filterCounts.human_needed})`
-                          : 'মোট কথোপকথন';
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      title={titleHint}
-                      data-testid={`chat-filter-${tab.key}`}
-                      onClick={() => setActiveFilter(tab.key)}
-                      className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
-                        isActive
-                          ? 'bg-[#F1F5F9] dark:bg-slate-800 text-[#0F172A] dark:text-white font-semibold'
-                          : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60'
+            {/* Standalone Prominent কমেন্ট Button (directly below the 7-icon message row) */}
+            {(() => {
+              const commentUnread = channelCounts.unread.comments || 0;
+              const commentBtnLabel = `কমেন্ট${
+                commentUnread > 0 ? ` · ${toBanglaDigits(commentUnread)}টি অপঠিত` : ''
+              }`;
+              return (
+                <button
+                  type="button"
+                  data-testid="chat-channel-filter-comments"
+                  aria-pressed={isCommentsView}
+                  aria-label={commentBtnLabel}
+                  onClick={() => handleSelectChannel('comments')}
+                  className={`w-full h-11 px-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 ${
+                    isCommentsView
+                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600/80 text-[#0F172A] dark:text-white shadow-[0_1px_2px_rgba(217,119,6,0.12)]'
+                      : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#1E293B] dark:text-slate-100 hover:bg-amber-50/40 dark:hover:bg-amber-950/20 hover:border-amber-300/70'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
+                        isCommentsView
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
                       }`}
                     >
-                      {tab.label} ({toBanglaDigits(tab.count)})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      <MessageSquareText className="w-4 h-4" strokeWidth={1.9} />
+                    </span>
+                    <span className="text-[13.5px] font-bold tracking-tight truncate">
+                      কমেন্ট
+                    </span>
+                  </span>
+                  {commentUnread > 0 && (
+                    <span
+                      data-testid="chat-channel-unread-comments"
+                      className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[10.5px] font-bold inline-flex items-center justify-center leading-none tabular-nums shrink-0"
+                    >
+                      {toBanglaDigits(commentUnread)}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
+          </div>
 
-            {activeChannel === 'comments' && (
+          {/* Filter Pills (Messages) OR Subtle Hidden-Toggle Bar (Comments) */}
+          <div className="px-4 pb-3 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0">
+            {isCommentsView ? (
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <button
                   type="button"
@@ -2379,82 +2639,104 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   data-testid="comments-hidden-count"
                   className="text-[11.5px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums"
                 >
-                  লুকানো {toBanglaDigits(commentHiddenPartition.hiddenCount)}টি
+                  লুকানো {toBanglaDigits(totalHiddenCommentsCount)}টি
                 </span>
+              </div>
+            ) : (
+              <div className="overflow-x-auto scrollbar-none">
+                <div className="flex items-center gap-1.5 min-w-max">
+                  {filterTabs.map((tab) => {
+                    const isActive = activeFilter === tab.key;
+                    const titleHint =
+                      tab.key === 'ai_active'
+                        ? `AI চালু (${filterCounts.ai_active}) + মানব (${filterCounts.human_takeover + filterCounts.human_needed}) = সব (${filterCounts.all})`
+                        : tab.key === 'unread'
+                          ? 'অপঠিত চ্যাট (AI/মানব উভয়ের মধ্যে)'
+                          : tab.key === 'human'
+                            ? `মানব সক্রিয় (${filterCounts.human_takeover}) + সহায়তা চাওয়া (${filterCounts.human_needed})`
+                            : 'মোট কথোপকথন';
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        title={titleHint}
+                        data-testid={`chat-filter-${tab.key}`}
+                        onClick={() => setActiveFilter(tab.key)}
+                        className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+                          isActive
+                            ? 'bg-[#F1F5F9] dark:bg-slate-800 text-[#0F172A] dark:text-white font-semibold'
+                            : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        {tab.label} ({toBanglaDigits(tab.count)})
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
 
-          {/* Independently Scrollable Conversation Rows (Post-grouped when activeChannel === 'comments') */}
+          {/* Independently Scrollable List: Post-first list for কমেন্ট, Conversation rows for messages */}
           <div className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll p-2.5 space-y-2 bg-[#FAFBFD] dark:bg-slate-950/30">
-            {loading && visibleItems.length === 0 ? (
-              <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#64748B]">
-                <Loader2 className="w-5 h-5 animate-spin text-[#B23A55]" />
-                <span>
-                  {activeChannel === 'comments' ? 'কমেন্ট লোড হচ্ছে...' : 'কথোপকথন লোড হচ্ছে...'}
-                </span>
-              </div>
-            ) : visibleItems.length === 0 ? (
-              <div className="py-16 px-6 text-center space-y-2">
-                <MessageSquare className="w-8 h-8 mx-auto text-[#CBD5E1]" strokeWidth={1.5} />
-                <p className="text-[13px] font-semibold text-[#334155] dark:text-slate-300">
-                  {activeChannel === 'comments' ? 'কোনো কমেন্ট নেই' : 'কোনো কথোপকথন নেই'}
-                </p>
-                <p className="text-[12px] text-[#64748B] dark:text-slate-500">
-                  {activeChannel === 'comments'
-                    ? 'Facebook পোস্টে নতুন কমেন্ট এলে পোস্ট অনুযায়ী এখানে দেখা যাবে।'
-                    : 'স্টোরফ্রন্ট থেকে কাস্টমার মেসেজ পাঠালে এখানে লাইভ দেখা যাবে।'}
-                </p>
-              </div>
-            ) : activeChannel === 'comments' ? (
-              commentPostGroups.map((group) => {
-                const isCollapsed = Boolean(collapsedPostKeys[group.groupKey]);
-                return (
-                  <div
-                    key={group.groupKey}
-                    data-testid={`comment-post-group-${group.groupKey}`}
-                    className="rounded-xl border border-[#E5EAF1] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
-                  >
-                    {/* Collapsible Post Group Header (sibling button above comment rows) */}
+            {isCommentsView ? (
+              loading && commentPostGroupsAll.length === 0 ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#64748B]">
+                  <Loader2 className="w-5 h-5 animate-spin text-amber-600" />
+                  <span>পোস্ট ও কমেন্ট লোড হচ্ছে...</span>
+                </div>
+              ) : filteredCommentPostGroups.length === 0 ? (
+                <div className="py-16 px-6 text-center space-y-2">
+                  <MessageSquareText className="w-8 h-8 mx-auto text-[#CBD5E1]" strokeWidth={1.5} />
+                  <p className="text-[13px] font-semibold text-[#334155] dark:text-slate-300">
+                    {search.trim() ? 'খোঁজ অনুযায়ী কোনো পোস্ট মেলেনি' : 'এখনো কোনো কমেন্ট আসেনি'}
+                  </p>
+                  <p className="text-[12px] text-[#64748B] dark:text-slate-500">
+                    Facebook পোস্টে নতুন কমেন্ট এলে পোস্ট অনুযায়ী এখানে সাজানো দেখা যাবে।
+                  </p>
+                </div>
+              ) : (
+                filteredCommentPostGroups.map((group) => {
+                  const isSelected = selectedPostGroup?.groupKey === group.groupKey;
+                  const latestTimeLabel = group.latestActivityMs
+                    ? formatRelativeBanglaTime(new Date(group.latestActivityMs).toISOString())
+                    : '';
+                  const displayCount = showHiddenComments
+                    ? group.comments.length
+                    : group.visibleCommentCount;
+                  return (
                     <button
+                      key={group.groupKey}
                       type="button"
-                      aria-expanded={!isCollapsed}
-                      data-testid={`comment-post-header-${group.groupKey}`}
-                      onClick={() => toggleCommentPostCollapsed(group.groupKey)}
-                      className="w-full px-3 py-2.5 bg-[#FAFBFD] dark:bg-slate-950/60 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 flex items-start gap-2.5 text-left cursor-pointer transition-colors"
+                      data-testid={`comment-post-item-${group.groupKey}`}
+                      data-no-translate="true"
+                      onClick={() => {
+                        setSelectedCommentPostKey(group.groupKey);
+                        setHighlightCommentId(null);
+                        setMobileShowCommentPost(true);
+                      }}
+                      className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-start gap-3 border ${
+                        isSelected
+                          ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/70 border-l-[3px] border-l-amber-500 shadow-[0_2px_10px_rgba(217,119,6,0.08)]'
+                          : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-800 hover:border-amber-300/70 hover:bg-amber-50/20 dark:hover:bg-slate-800/70'
+                      }`}
                     >
-                      {group.postImageUrl ? (
-                        <img
-                          src={group.postImageUrl}
-                          alt={group.postTitle}
-                          className="w-10 h-10 rounded-lg object-cover border border-[#E5EAF1] dark:border-slate-700 shrink-0"
-                        />
-                      ) : (
-                        <div
-                          aria-hidden="true"
-                          className="w-10 h-10 rounded-lg bg-[#F1F5F9] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 flex items-center justify-center text-[#94A3B8] shrink-0"
-                        >
-                          <ImageIcon className="w-4 h-4" strokeWidth={1.6} />
-                        </div>
-                      )}
+                      <CommentPostThumbnail url={group.postImageUrl} title={group.postTitle} />
 
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="text-[12.5px] font-bold text-[#0F172A] dark:text-white line-clamp-1 break-words">
-                          {group.postTitle}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums">
-                          <span>এই পোস্টে {toBanglaDigits(group.comments.length)}টি কমেন্ট</span>
-                          {group.unreadCount > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-semibold text-rose-600 dark:text-rose-400">
-                                {toBanglaDigits(group.unreadCount)}টি অপঠিত
-                              </span>
-                            </>
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-[13px] font-bold text-[#0F172A] dark:text-white leading-snug line-clamp-2 break-words">
+                            {group.postTitle}
+                          </h3>
+                          {latestTimeLabel && (
+                            <span className="text-[10.5px] text-[#94A3B8] shrink-0 tabular-nums mt-0.5">
+                              {latestTimeLabel}
+                            </span>
                           )}
                         </div>
+
                         {group.postStats.hasAny && (
-                          <div className="flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-[#94A3B8] tabular-nums">
+                          <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums">
                             {group.postStats.likeCount !== undefined && (
                               <span>লাইক {toBanglaDigits(group.postStats.likeCount)}</span>
                             )}
@@ -2466,107 +2748,51 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             )}
                           </div>
                         )}
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-[11px] font-medium text-[#334155] dark:text-slate-300 tabular-nums">
+                            এই পোস্টে {toBanglaDigits(displayCount)}টি কমেন্ট
+                          </span>
+                          {group.unansweredCount > 0 && (
+                            <span
+                              data-testid={`comment-post-unanswered-${group.groupKey}`}
+                              className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-[11px] font-bold text-amber-800 dark:text-amber-300 tabular-nums"
+                            >
+                              উত্তর বাকি {toBanglaDigits(group.unansweredCount)}টি
+                            </span>
+                          )}
+                          {group.hiddenCount > 0 && displayCount === 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
+                              লুকানো {toBanglaDigits(group.hiddenCount)}টি
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      <ChevronDown
-                        className={`w-4 h-4 text-[#64748B] shrink-0 mt-1 transition-transform duration-150 ${
-                          isCollapsed ? '-rotate-90' : ''
+                      <ChevronRight
+                        className={`w-4 h-4 shrink-0 mt-1 transition-colors ${
+                          isSelected ? 'text-amber-600 dark:text-amber-400' : 'text-[#CBD5E1]'
                         }`}
                       />
                     </button>
-
-                    {!isCollapsed && (
-                      <div className="divide-y divide-[#EEF2F7] dark:divide-slate-800 border-t border-[#EEF2F7] dark:border-slate-800">
-                        {group.comments.map((conv) => {
-                          const isSelected = activeConv?.id === conv.id;
-                          const isUnread = (conv.unreadCount || 0) > 0;
-                          const preview = getPreviewLine(conv, staffList, currentStaff);
-                          const displayName = resolveCustomerDisplayName(conv);
-                          const stMarkers = getCommentStatusMarkers(conv);
-
-                          return (
-                            <button
-                              key={conv.id}
-                              type="button"
-                              data-testid={`chat-conv-row-${conv.id}`}
-                              data-no-translate="true"
-                              onClick={() => handleSelectConversation(conv)}
-                              className={`w-full text-left p-3 transition-colors cursor-pointer flex items-start gap-2.5 ${
-                                isSelected
-                                  ? 'bg-[#FFF9FB] dark:bg-slate-800/80 border-l-[3px] border-l-[#B23A55]'
-                                  : 'bg-white dark:bg-slate-900 hover:bg-[#FAFBFD] dark:hover:bg-slate-800/40'
-                              }`}
-                            >
-                              <CustomerAvatar
-                                conversation={conv}
-                                displayName={displayName}
-                                channel="comments"
-                                size="sm"
-                                showChannelBadge={false}
-                                unread={isUnread}
-                                loading="lazy"
-                                className="mt-0.5"
-                              />
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span
-                                    className={`text-[13px] truncate ${
-                                      isUnread
-                                        ? 'font-bold text-[#0F172A] dark:text-white'
-                                        : 'font-semibold text-[#1E293B] dark:text-slate-100'
-                                    }`}
-                                  >
-                                    {displayName}
-                                  </span>
-                                  <span className="text-[10.5px] text-[#94A3B8] shrink-0 tabular-nums">
-                                    {formatShortTime(conv.updatedAt)}
-                                  </span>
-                                </div>
-
-                                <p
-                                  className={`text-[12px] truncate mt-0.5 ${
-                                    stMarkers.isHidden
-                                      ? 'text-[#94A3B8]'
-                                      : 'text-[#475569] dark:text-slate-300'
-                                  }`}
-                                >
-                                  {preview.prefix ? `${preview.prefix}${preview.text}` : preview.text}
-                                </p>
-
-                                {(stMarkers.isHidden ||
-                                  stMarkers.hasPrivateReply ||
-                                  stMarkers.keywordMatched ||
-                                  stMarkers.orderNumber) && (
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-[10.5px] font-medium">
-                                    {stMarkers.isHidden && (
-                                      <span className="text-[#64748B]">লুকানো</span>
-                                    )}
-                                    {stMarkers.hasPrivateReply && (
-                                      <span className="text-[#0F766E] dark:text-teal-400">
-                                        প্রাইভেট রিপ্লাই
-                                      </span>
-                                    )}
-                                    {stMarkers.keywordMatched && (
-                                      <span className="text-[#B45309] dark:text-amber-400 truncate max-w-[120px]">
-                                        কীওয়ার্ড: {stMarkers.keywordMatched}
-                                      </span>
-                                    )}
-                                    {stMarkers.orderNumber && (
-                                      <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
-                                        অর্ডার #{stMarkers.orderNumber}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+                  );
+                })
+              )
+            ) : loading && visibleItems.length === 0 ? (
+              <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#64748B]">
+                <Loader2 className="w-5 h-5 animate-spin text-[#B23A55]" />
+                <span>কথোপকথন লোড হচ্ছে...</span>
+              </div>
+            ) : visibleItems.length === 0 ? (
+              <div className="py-16 px-6 text-center space-y-2">
+                <MessageSquare className="w-8 h-8 mx-auto text-[#CBD5E1]" strokeWidth={1.5} />
+                <p className="text-[13px] font-semibold text-[#334155] dark:text-slate-300">
+                  কোনো কথোপকথন নেই
+                </p>
+                <p className="text-[12px] text-[#64748B] dark:text-slate-500">
+                  স্টোরফ্রন্ট থেকে কাস্টমার মেসেজ পাঠালে এখানে লাইভ দেখা যাবে।
+                </p>
+              </div>
             ) : (
               visibleItems.map((conv) => {
                 const isSelected = activeConv?.id === conv.id;
@@ -2656,34 +2882,80 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           </div>
         </section>
 
-        {/* RIGHT PANE: Active Conversation Thread */}
+        {/* RIGHT PANE: Post-First Comment Workspace (when কমেন্ট active) OR Message Thread */}
         <section
-          aria-label="মেসেজ থ্রেড"
+          aria-label={isCommentsView ? 'পোস্টের কমেন্টসমূহ' : 'মেসেজ থ্রেড'}
           className={`${
-            mobileShowThread ? 'flex' : 'hidden lg:flex'
+            (isCommentsView ? mobileShowCommentPost : mobileShowThread) ? 'flex' : 'hidden lg:flex'
           } flex-col flex-1 min-w-0 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden`}
         >
-          {!activeConv ? (
+          {isCommentsView ? (
+            selectedPostGroup ? (
+              <CommentPostView
+                postGroup={selectedPostGroup}
+                orders={orders}
+                siteSettings={siteSettings}
+                staffList={staffList}
+                currentStaff={currentStaff}
+                quickReplies={effectiveQuickReplies}
+                canReply={canReplyToComments}
+                showHiddenInAll={showHiddenComments}
+                statusFilter={commentStatusFilter}
+                onChangeStatusFilter={setCommentStatusFilter}
+                sortKey={commentSortKey}
+                onChangeSortKey={setCommentSortKey}
+                postSearch={commentPostSearch}
+                onChangePostSearch={setCommentPostSearch}
+                highlightCommentId={highlightCommentId}
+                onClearHighlight={() => setHighlightCommentId(null)}
+                onBackToPostList={() => setMobileShowCommentPost(false)}
+                onOpenQuickReplySettings={onOpenQuickReplySettings}
+                onToggleCommentLike={handleToggleCommentLike}
+                onSendPublicReply={handleSendCommentPublicReply}
+                onSendPrivateReply={handleSendCommentPrivateReply}
+                onHideComment={handleHideComment}
+                onUnhideComment={handleUnhideComment}
+                onCreateOrderFromComment={handleCreateOrderFromComment}
+                creatingOrderId={creatingCommentOrderId}
+                onViewOrder={onViewOrder}
+                onRetryOrderLink={handleRetryCommentOrderLink}
+                onOpenInboxConversation={handleOpenPrivateInboxConversation}
+              />
+            ) : (
+              <div
+                data-testid="comment-empty-post-state"
+                className="flex-1 flex flex-col items-center justify-center p-8 text-center"
+              >
+                <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/40 flex items-center justify-center text-amber-500 mb-3">
+                  <MessageSquareText className="w-6 h-6" strokeWidth={1.6} />
+                </div>
+                <p className="text-[14px] font-semibold text-[#334155] dark:text-slate-200">
+                  {filteredCommentPostGroups.length === 0
+                    ? search.trim()
+                      ? 'খোঁজ অনুযায়ী কোনো পোস্ট মেলেনি'
+                      : 'এখনো কোনো কমেন্ট আসেনি'
+                    : 'একটি পোস্ট নির্বাচন করুন'}
+                </p>
+                <p className="text-[12.5px] text-[#64748B] dark:text-slate-400 mt-1">
+                  {filteredCommentPostGroups.length === 0
+                    ? 'Facebook পোস্টে নতুন কমেন্ট এলে এখানে পোস্ট অনুযায়ী সব কমেন্ট একসাথে দেখবেন।'
+                    : 'বাম পাশ থেকে যেকোনো পোস্ট বেছে নিয়ে তার সব কমেন্ট একসাথে দেখুন ও উত্তর দিন।'}
+                </p>
+              </div>
+            )
+          ) : !activeConv ? (
             <div data-testid="chat-empty-thread-state" className="flex-1 flex flex-col items-center justify-center p-8 text-center">
               <div className="w-12 h-12 rounded-2xl bg-[#F4F6FA] dark:bg-slate-800 flex items-center justify-center text-[#94A3B8] mb-3">
                 <MessageSquare className="w-6 h-6" strokeWidth={1.6} />
               </div>
               <p className="text-[14px] font-semibold text-[#334155] dark:text-slate-200">
-                {visibleItems.length === 0
-                  ? activeChannel === 'comments'
-                    ? 'কোনো কমেন্ট নেই'
-                    : 'কোনো কথোপকথন নেই'
-                  : activeChannel === 'comments'
-                    ? 'একটি কমেন্ট নির্বাচন করুন'
-                    : 'একটি কথোপকথন নির্বাচন করুন'}
+                {visibleItems.length === 0 ? 'কোনো কথোপকথন নেই' : 'একটি কথোপকথন নির্বাচন করুন'}
               </p>
               <p className="text-[12.5px] text-[#64748B] dark:text-slate-400 mt-1">
                 {visibleItems.length === 0
                   ? activeChannel === 'whatsapp'
                     ? 'WhatsApp চ্যানেলে এখনো কোনো কথোপকথন নেই।'
-                    : activeChannel === 'comments'
-                      ? 'এই ফিল্টারে কোনো Facebook কমেন্ট পাওয়া যায়নি।'
-                      : 'এই ফিল্টারে কোনো কথোপকথন পাওয়া যায়নি।'
+                    : 'এই ফিল্টারে কোনো কথোপকথন পাওয়া যায়নি।'
                   : 'বাম পাশের তালিকা থেকে যেকোনো আইটেম খুলে বিস্তারিত দেখুন।'}
               </p>
             </div>
@@ -2991,35 +3263,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 </div>
               </div>
 
-              {/* Handler Status Banner or Comment Card View */}
-              {resolveConversationChannel(activeConv) === 'comments' ? (
-                <CommentCardThread
-                  conv={activeConv}
-                  orders={orders}
-                  siteSettings={siteSettings}
-                  staffList={staffList}
-                  currentStaff={currentStaff}
-                  quickReplies={effectiveQuickReplies}
-                  canReply={canReplyToComments}
-                  onOpenQuickReplySettings={onOpenQuickReplySettings}
-                  staffReplyText={staffReplyText}
-                  onChangeStaffReplyText={handleComposerTextChange}
-                  attachedImage={attachedImage}
-                  onClearAttachedImage={() => setAttachedImage(null)}
-                  onPickImage={handleImagePick}
-                  sendingPublicReply={sendingReply}
-                  onSubmitPublicReply={handleSendReply}
-                  onSendPrivateReply={handleSendCommentPrivateReply}
-                  onHideComment={handleHideComment}
-                  onUnhideComment={handleUnhideComment}
-                  onCreateOrderFromComment={handleCreateOrderFromComment}
-                  creatingOrder={creatingCommentOrderId === activeConv.id}
-                  onViewOrder={onViewOrder}
-                  onRetryOrderLink={handleRetryCommentOrderLink}
-                  onOpenInboxConversation={handleOpenPrivateInboxConversation}
-                />
-              ) : (
-                <>
+              {/* Handler Status Banner (Human + Countdown OR AI Active) across ALL message channels */}
+              <>
               {/* Handler Status Banner (Human + Countdown OR AI Active) across ALL channels */}
               {(() => {
                 const handoverState = resolveAutoAiHandoverState(
@@ -3493,8 +3738,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   </button>
                 </form>
               </div>
-                </>
-              )}
+              </>
             </>
           )}
         </section>

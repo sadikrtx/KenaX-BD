@@ -1,5 +1,6 @@
 import type {
   ChatBotConversation,
+  ChatBotMessage,
   CommentKeywordMatchType,
   CommentKeywordRule,
   Product,
@@ -11,10 +12,34 @@ import {
   resolveCustomerDisplayName,
 } from './chatBotChannelHelpers.ts';
 import { formatRuleTemplate } from './chatBotRuleMatcher.ts';
+import { formatDhakaTime, toBanglaDigits } from '../utils/formatters.ts';
 
 export const UNKNOWN_COMMENT_POST_KEY = '__unknown_post__';
 export const UNKNOWN_COMMENT_POST_TITLE = 'পোস্ট জানা নেই';
 export const COMMENT_POST_COLLAPSE_STORAGE_KEY = 'kenax_comment_post_collapsed_v1';
+
+export type CommentStatusFilterKey =
+  | 'all'
+  | 'unanswered'
+  | 'answered'
+  | 'private_replied'
+  | 'hidden';
+
+export type CommentSortKey = 'newest' | 'oldest' | 'unanswered_first';
+
+export const COMMENT_STATUS_FILTER_LABELS: Record<CommentStatusFilterKey, string> = {
+  all: 'সব',
+  unanswered: 'উত্তর বাকি',
+  answered: 'উত্তর দেওয়া',
+  private_replied: 'প্রাইভেট রিপ্লাই দেওয়া',
+  hidden: 'লুকানো',
+};
+
+export const COMMENT_SORT_LABELS: Record<CommentSortKey, string> = {
+  newest: 'নতুন আগে',
+  oldest: 'পুরনো আগে',
+  unanswered_first: 'উত্তর বাকি আগে',
+};
 
 export const COMMENT_KEYWORD_MATCH_LABELS: Record<CommentKeywordMatchType, string> = {
   contains: 'ভেতরে থাকলেই',
@@ -48,6 +73,26 @@ export function getCommentPermalinkUrl(conv?: Partial<ChatBotConversation> | nul
   if (isSafeHttpUrl(conv.commentUrl)) return String(conv.commentUrl).trim();
   if (isSafeHttpUrl(conv.postUrl)) return String(conv.postUrl).trim();
   return null;
+}
+
+export function formatRelativeBanglaTime(iso?: string, nowMs: number = Date.now()): string {
+  if (!iso) return '';
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return '';
+  const diffSec = Math.floor((nowMs - parsed) / 1000);
+  if (diffSec < 0) return 'এইমাত্র';
+  if (diffSec < 60) return 'এইমাত্র';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${toBanglaDigits(diffMin)} মি.`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${toBanglaDigits(diffHr)} ঘণ্টা`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${toBanglaDigits(diffDay)} দিন`;
+  try {
+    return formatDhakaTime(iso);
+  } catch {
+    return '';
+  }
 }
 
 export interface CommentPostStats {
@@ -85,6 +130,147 @@ export function getCommentItemStats(conv?: Partial<ChatBotConversation> | null):
   };
 }
 
+export interface CommentLikeState {
+  liked?: boolean;
+  likeCount?: number;
+}
+
+export function resolveCommentLikeState(conv?: Partial<ChatBotConversation> | null): CommentLikeState {
+  if (!conv) return {};
+  const explicitLiked =
+    typeof conv.commentLikedByPage === 'boolean'
+      ? conv.commentLikedByPage
+      : typeof conv.likedByPage === 'boolean'
+        ? conv.likedByPage
+        : typeof conv.pageLiked === 'boolean'
+          ? conv.pageLiked
+          : undefined;
+  const likeCount = sanitizeOptionalCount(conv.commentLikeCount);
+  return {
+    ...(explicitLiked !== undefined ? { liked: explicitLiked } : {}),
+    ...(likeCount !== undefined ? { likeCount } : {}),
+  };
+}
+
+export function resolveMessageLikeState(msg?: Partial<ChatBotMessage> | null): CommentLikeState {
+  if (!msg) return {};
+  const explicitLiked =
+    typeof msg.commentLikedByPage === 'boolean'
+      ? msg.commentLikedByPage
+      : typeof msg.likedByPage === 'boolean'
+        ? msg.likedByPage
+        : typeof msg.pageLiked === 'boolean'
+          ? msg.pageLiked
+          : undefined;
+  const likeCount = sanitizeOptionalCount(msg.commentLikeCount ?? msg.likeCount);
+  return {
+    ...(explicitLiked !== undefined ? { liked: explicitLiked } : {}),
+    ...(likeCount !== undefined ? { likeCount } : {}),
+  };
+}
+
+export function isMessageStaffReply(msg: Partial<ChatBotMessage>): boolean {
+  const anyMsg = msg as Partial<ChatBotMessage> & { eventType?: string };
+  return Boolean(
+    msg.senderType === 'staff' ||
+      msg.sender === 'staff' ||
+      anyMsg.eventType === 'human_reply' ||
+      anyMsg.eventType === 'merchant_reply' ||
+      msg.sourceBot === 'xadik_human'
+  );
+}
+
+export interface DerivedCommentReplyState {
+  statusKnown: boolean;
+  hasPublicReply: boolean;
+  hasPrivateReply: boolean;
+  isHidden: boolean;
+  isUnanswered: boolean;
+  isAmbiguousUnknown: boolean;
+}
+
+/**
+ * Honestly derives comment reply/moderation state from existing synced fields ONLY.
+ * Never guesses "উত্তর বাকি" or "উত্তর দেওয়া" when status evidence is absent/ambiguous.
+ */
+export function deriveCommentReplyState(
+  conv?: Partial<ChatBotConversation> | null
+): DerivedCommentReplyState {
+  if (!conv) {
+    return {
+      statusKnown: false,
+      hasPublicReply: false,
+      hasPrivateReply: false,
+      isHidden: false,
+      isUnanswered: false,
+      isAmbiguousUnknown: true,
+    };
+  }
+
+  const isHidden = Boolean(conv.isHidden);
+  const msgs = Array.isArray(conv.messages) ? conv.messages : [];
+  const explicitReplyStatus = conv.replyStatus;
+
+  const hasPrivateReply = Boolean(
+    conv.privateReplySent ||
+      conv.privateReplySentAt ||
+      conv.privateReplyConversationId ||
+      explicitReplyStatus === 'private_replied' ||
+      msgs.some((m) => m && (m.isPrivateReply || m.replyVisibility === 'private'))
+  );
+
+  const hasPublicReplyMsg = msgs.some(
+    (m) =>
+      m &&
+      m.sender !== 'customer' &&
+      !m.isPrivateReply &&
+      m.replyVisibility !== 'private'
+  );
+  const explicitReplyCount = sanitizeOptionalCount(conv.commentReplyCount);
+  const hasPublicReply = Boolean(
+    hasPublicReplyMsg ||
+      (explicitReplyCount !== undefined && explicitReplyCount > 0) ||
+      explicitReplyStatus === 'answered'
+  );
+
+  // If the backend explicitly marked status as unknown, stay honestly unknown
+  if (explicitReplyStatus === 'unknown' && !hasPublicReply && !hasPrivateReply && !isHidden) {
+    return {
+      statusKnown: false,
+      hasPublicReply: false,
+      hasPrivateReply: false,
+      isHidden: false,
+      isUnanswered: false,
+      isAmbiguousUnknown: true,
+    };
+  }
+
+  const hasCustomerMessage = msgs.some((m) => m && m.sender === 'customer');
+  const hasExplicitEvidence = Boolean(
+    isHidden ||
+      hasPrivateReply ||
+      hasPublicReply ||
+      hasCustomerMessage ||
+      explicitReplyCount !== undefined ||
+      explicitReplyStatus === 'unanswered' ||
+      typeof conv.privateReplySent === 'boolean'
+  );
+
+  const isUnanswered = Boolean(
+    hasExplicitEvidence && !isHidden && !hasPublicReply && !hasPrivateReply
+  );
+  const isAmbiguousUnknown = !hasExplicitEvidence && !isHidden && !hasPublicReply && !hasPrivateReply;
+
+  return {
+    statusKnown: hasExplicitEvidence,
+    hasPublicReply,
+    hasPrivateReply,
+    isHidden,
+    isUnanswered,
+    isAmbiguousUnknown,
+  };
+}
+
 export interface CommentHiddenPartition {
   visible: ChatBotConversation[];
   hiddenCount: number;
@@ -107,6 +293,112 @@ export function partitionHiddenComments(
   return { visible, hiddenCount };
 }
 
+export interface PostCommentFilterCounts {
+  all: number;
+  unanswered: number;
+  answered: number;
+  private_replied: number;
+  hidden: number;
+}
+
+export function computePostCommentFilterCounts(
+  comments: ChatBotConversation[],
+  showHiddenInAll = false
+): PostCommentFilterCounts {
+  const counts: PostCommentFilterCounts = {
+    all: 0,
+    unanswered: 0,
+    answered: 0,
+    private_replied: 0,
+    hidden: 0,
+  };
+
+  for (const c of comments || []) {
+    const st = deriveCommentReplyState(c);
+    if (st.isHidden) {
+      counts.hidden += 1;
+      if (showHiddenInAll) counts.all += 1;
+      // Hidden comments stay OUT of unanswered/answered/private_replied unless explicitly unhidden?
+      // Prompt 112 E6: "লুকানো = hidden flag (111 hide; hidden comments appear ONLY in লুকানো filter and, dimmed, in সব only if the existing 111 hidden-toggle behaviour already showed them — otherwise keep them out of সব/উত্তর বাকি so staff are not re-prompted on spam)."
+      continue;
+    }
+    counts.all += 1;
+    if (st.hasPublicReply) counts.answered += 1;
+    if (st.hasPrivateReply) counts.private_replied += 1;
+    if (st.isUnanswered) counts.unanswered += 1;
+  }
+
+  return counts;
+}
+
+export function getCommentActivityMs(conv: Partial<ChatBotConversation>): number {
+  return Date.parse(conv.updatedAt || conv.createdAt || '') || 0;
+}
+
+export function filterAndSortPostComments(
+  comments: ChatBotConversation[],
+  options: {
+    filter: CommentStatusFilterKey;
+    sort: CommentSortKey;
+    search?: string;
+    showHiddenInAll?: boolean;
+  }
+): ChatBotConversation[] {
+  const { filter, sort, search = '', showHiddenInAll = false } = options;
+  const q = search.normalize('NFC').trim().toLowerCase();
+
+  const filtered = (comments || []).filter((conv) => {
+    const st = deriveCommentReplyState(conv);
+
+    if (filter === 'hidden') {
+      if (!st.isHidden) return false;
+    } else if (filter === 'all') {
+      if (st.isHidden && !showHiddenInAll) return false;
+    } else if (filter === 'unanswered') {
+      if (st.isHidden || !st.isUnanswered) return false;
+    } else if (filter === 'answered') {
+      if (st.isHidden || !st.hasPublicReply) return false;
+    } else if (filter === 'private_replied') {
+      if (st.isHidden || !st.hasPrivateReply) return false;
+    }
+
+    if (q) {
+      const hay = [
+        resolveCustomerDisplayName(conv),
+        conv.customerName,
+        conv.profileName,
+        conv.username,
+        conv.keywordMatched,
+        conv.linkedOrderNumber,
+        ...(conv.messages || []).map((m) => m?.text || ''),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .normalize('NFC')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+
+    return true;
+  });
+
+  return [...filtered].sort((a, b) => {
+    const aMs = getCommentActivityMs(a);
+    const bMs = getCommentActivityMs(b);
+    if (sort === 'oldest') {
+      if (aMs !== bMs) return aMs - bMs;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    }
+    if (sort === 'unanswered_first') {
+      const aUnans = deriveCommentReplyState(a).isUnanswered ? 1 : 0;
+      const bUnans = deriveCommentReplyState(b).isUnanswered ? 1 : 0;
+      if (bUnans !== aUnans) return bUnans - aUnans;
+    }
+    if (bMs !== aMs) return bMs - aMs;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+
 export interface CommentPostGroup {
   groupKey: string;
   postId?: string;
@@ -114,14 +406,16 @@ export interface CommentPostGroup {
   postTitle: string;
   postImageUrl?: string;
   postUrl?: string;
+  postAuthorName?: string;
   postStats: CommentPostStats;
   comments: ChatBotConversation[];
   latestActivityMs: number;
   unreadCount: number;
-}
-
-function getConversationActivityMs(conv: Partial<ChatBotConversation>): number {
-  return Date.parse(conv.updatedAt || conv.createdAt || '') || 0;
+  unansweredCount: number;
+  answeredCount: number;
+  privateRepliedCount: number;
+  hiddenCount: number;
+  visibleCommentCount: number;
 }
 
 export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPostGroup[] {
@@ -139,7 +433,7 @@ export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPos
   for (const [groupKey, list] of byKey.entries()) {
     const isUnknownPost = groupKey === UNKNOWN_COMMENT_POST_KEY;
     const sortedComments = [...list].sort((a, b) => {
-      const diff = getConversationActivityMs(b) - getConversationActivityMs(a);
+      const diff = getCommentActivityMs(b) - getCommentActivityMs(a);
       if (diff !== 0) return diff;
       return String(a.id || '').localeCompare(String(b.id || ''));
     });
@@ -147,16 +441,32 @@ export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPos
     let postTitle = isUnknownPost ? UNKNOWN_COMMENT_POST_TITLE : '';
     let postImageUrl: string | undefined;
     let postUrl: string | undefined;
+    let postAuthorName: string | undefined;
     let postLikeCount: number | undefined;
     let postCommentCount: number | undefined;
     let postShareCount: number | undefined;
     let unreadCount = 0;
+    let unansweredCount = 0;
+    let answeredCount = 0;
+    let privateRepliedCount = 0;
+    let hiddenCount = 0;
+    let visibleCommentCount = 0;
     let latestActivityMs = 0;
 
     for (const c of sortedComments) {
-      const ms = getConversationActivityMs(c);
+      const ms = getCommentActivityMs(c);
       if (ms > latestActivityMs) latestActivityMs = ms;
-      if ((c.unreadCount || 0) > 0) unreadCount += 1;
+      if ((c.unreadCount || 0) > 0 && !c.isHidden) unreadCount += 1;
+
+      const replyState = deriveCommentReplyState(c);
+      if (replyState.isHidden) {
+        hiddenCount += 1;
+      } else {
+        visibleCommentCount += 1;
+        if (replyState.isUnanswered) unansweredCount += 1;
+        if (replyState.hasPublicReply) answeredCount += 1;
+        if (replyState.hasPrivateReply) privateRepliedCount += 1;
+      }
 
       if (!isUnknownPost && !postTitle) {
         const candidateTitle = String(c.postTitle || c.videoTitle || '').trim();
@@ -167,6 +477,10 @@ export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPos
       }
       if (!postUrl && isSafeHttpUrl(c.postUrl)) {
         postUrl = String(c.postUrl).trim();
+      }
+      if (!postAuthorName) {
+        const authorCand = String(c.postAuthorName || c.pageName || '').trim();
+        if (authorCand) postAuthorName = authorCand;
       }
       const st = getCommentPostStats(c);
       if (postLikeCount === undefined && st.likeCount !== undefined) postLikeCount = st.likeCount;
@@ -187,6 +501,7 @@ export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPos
       postTitle,
       ...(postImageUrl ? { postImageUrl } : {}),
       ...(postUrl ? { postUrl } : {}),
+      ...(postAuthorName ? { postAuthorName } : {}),
       postStats: {
         ...(postLikeCount !== undefined ? { likeCount: postLikeCount } : {}),
         ...(postCommentCount !== undefined ? { commentCount: postCommentCount } : {}),
@@ -199,6 +514,11 @@ export function groupCommentsByPost(comments: ChatBotConversation[]): CommentPos
       comments: sortedComments,
       latestActivityMs,
       unreadCount,
+      unansweredCount,
+      answeredCount,
+      privateRepliedCount,
+      hiddenCount,
+      visibleCommentCount,
     });
   }
 

@@ -544,7 +544,7 @@ async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(me
   const isComment = (c: ChatBotConversation) =>
     c.channel === 'comment' || String(c.id || '').startsWith('comment-');
   const missing = (merged.items || []).some(
-    (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as Record<string, unknown>).postMessage)))
+    (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as ChatBotConversation & Record<string, unknown>).postMessage)))
   );
   if (!missing) return merged;
   let { pics, posts } = readCachedProfilePicMap();
@@ -2306,6 +2306,162 @@ export async function unhideCommentApi(payload: {
   return {
     ok: true,
     isHidden: data.isHidden === undefined ? false : Boolean(data.isHidden),
+    ...(data.conversation
+      ? { conversation: normalizeConversationProfilePicture(data.conversation) }
+      : {}),
+  };
+}
+
+/**
+ * Toggle Facebook Page Like on a comment/reply using Muse's Worker contract:
+ * - like:   POST /api/admin/chatbot/comments/like   { commentId, liked: true }
+ * - unlike: POST /api/admin/chatbot/comments/unlike { commentId }
+ * Strictly honest: throws a Bangla error on 404/not-connected/non-OK/network failure.
+ * Never calls Meta Graph API directly and never fabricates success or counts.
+ */
+export async function toggleCommentLikeApi(payload: {
+  commentId: string;
+  liked: boolean;
+}): Promise<{
+  ok: boolean;
+  liked: boolean;
+  likeCount?: number;
+}> {
+  const commentId = String(payload.commentId || '').trim();
+  if (!commentId) {
+    throw new Error('কমেন্ট আইডি পাওয়া যায়নি');
+  }
+  const headers = await buildStaffAuthHeaders();
+  const route = payload.liked
+    ? '/api/admin/chatbot/comments/like'
+    : '/api/admin/chatbot/comments/unlike';
+  const body = payload.liked
+    ? { commentId, liked: true }
+    : { commentId };
+
+  let res: Response;
+  try {
+    res = await backendFetch(
+      route,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      },
+      12_000
+    );
+  } catch {
+    throw new Error(
+      payload.liked
+        ? 'লাইক দেওয়া যায়নি, আবার চেষ্টা করুন'
+        : 'আনলাইক করা যায়নি, আবার চেষ্টা করুন'
+    );
+  }
+
+  if (res.status === 404 || res.status === 405 || res.status === 501) {
+    throw new Error('লাইক ফিচারটি এখনো সার্ভারে সংযুক্ত হয়নি');
+  }
+  if (!isJsonContentResponse(res)) {
+    throw new Error('লাইক ফিচারটি এখনো সার্ভারে সংযুক্ত হয়নি');
+  }
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(
+      data?.error ||
+        data?.message ||
+        (payload.liked
+          ? 'লাইক দেওয়া যায়নি, আবার চেষ্টা করুন'
+          : 'আনলাইক করা যায়নি, আবার চেষ্টা করুন')
+    );
+  }
+
+  const rawCount =
+    data.likeCount !== undefined ? data.likeCount : data.commentLikeCount;
+  const numCount = rawCount !== undefined && rawCount !== null && rawCount !== ''
+    ? Number(rawCount)
+    : NaN;
+
+  return {
+    ok: true,
+    liked: typeof data.liked === 'boolean' ? data.liked : payload.liked,
+    ...(Number.isFinite(numCount) && numCount >= 0
+      ? { likeCount: Math.floor(numCount) }
+      : {}),
+  };
+}
+
+/**
+ * Send a public comment reply using the EXISTING staff-reply route with target commentId.
+ * Strictly honest (never writes optimistically to unified cache before server confirms).
+ */
+export async function sendCommentPublicReplyApi(payload: {
+  conversationId: string;
+  commentId: string;
+  parentCommentId?: string;
+  text: string;
+  staffName?: string;
+  staffId?: string;
+  imageUrl?: string;
+}): Promise<{
+  ok: boolean;
+  messageId: string;
+  timestamp: string;
+  conversation?: ChatBotConversation;
+}> {
+  const convId = String(payload.conversationId || '').trim();
+  const commentId = String(payload.commentId || '').trim();
+  if (!convId || !commentId) {
+    throw new Error('কোনো কমেন্ট নির্বাচন করা হয়নি');
+  }
+  const msgId = `staff-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 5)}`;
+  const msgTs = getCalibratedNowIso();
+  const headers = await buildStaffAuthHeaders();
+
+  let res: Response;
+  try {
+    res = await backendFetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(convId)}/staff-reply`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          text: payload.text,
+          imageUrl: payload.imageUrl,
+          staffName: payload.staffName,
+          staffId: payload.staffId,
+          messageId: msgId,
+          timestamp: msgTs,
+          commentId,
+          ...(payload.parentCommentId ? { parentCommentId: payload.parentCommentId } : {}),
+          replyVisibility: 'public',
+        }),
+      },
+      15_000
+    );
+  } catch {
+    throw new Error('উত্তর পাঠানো যায়নি — আবার চেষ্টা করুন');
+  }
+
+  if (res.status === 404 || res.status === 405 || res.status === 501) {
+    throw new Error('পাবলিক কমেন্ট রিপ্লাই এখনো সার্ভারে সংযুক্ত হয়নি');
+  }
+  if (!isJsonContentResponse(res)) {
+    throw new Error('পাবলিক কমেন্ট রিপ্লাই এখনো সার্ভারে সংযুক্ত হয়নি');
+  }
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(
+      data?.error || data?.message || 'উত্তর পাঠানো যায়নি — আবার চেষ্টা করুন'
+    );
+  }
+
+  calibrateFromResponse(res, data);
+  return {
+    ok: true,
+    messageId: String(data.messageId || msgId),
+    timestamp: String(data.timestamp || msgTs),
     ...(data.conversation
       ? { conversation: normalizeConversationProfilePicture(data.conversation) }
       : {}),

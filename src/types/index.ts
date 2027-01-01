@@ -2748,6 +2748,14 @@ export interface ChatBotMessage {
   channel?: string;
   isPrivateReply?: boolean;
   replyVisibility?: 'public' | 'private';
+  commentId?: string;
+  parentCommentId?: string;
+  isCommentReply?: boolean;
+  likeCount?: number;
+  commentLikeCount?: number;
+  likedByPage?: boolean;
+  commentLikedByPage?: boolean;
+  pageLiked?: boolean;
   profilePictureUrl?: string;
   profilePicUrl?: string;
   avatarUrl?: string;
@@ -2893,6 +2901,12 @@ export interface ChatBotConversation {
   postShareCount?: number;
   commentLikeCount?: number;
   commentReplyCount?: number;
+  commentLikedByPage?: boolean;
+  likedByPage?: boolean;
+  pageLiked?: boolean;
+  replyStatus?: 'answered' | 'unanswered' | 'private_replied' | 'hidden' | 'unknown';
+  postAuthorName?: string;
+  pageName?: string;
   commentAttachmentUrl?: string;
   commentAttachmentType?: string;
   privateReplySent?: boolean;

@@ -12,6 +12,16 @@ export type InboxChannelKey =
 
 export type SpecificChannelKey = Exclude<InboxChannelKey, 'all'>;
 
+export const MESSAGE_CHANNEL_ORDER: InboxChannelKey[] = [
+  'all',
+  'website',
+  'messenger',
+  'whatsapp',
+  'instagram',
+  'tiktok',
+  'other',
+];
+
 export const CHANNEL_ORDER: InboxChannelKey[] = [
   'all',
   'website',
@@ -266,12 +276,12 @@ export function computeChannelCounts(
 }
 
 /**
- * Returns visible channel filter chips:
- * Always includes all 8 channels in CHANNEL_ORDER regardless of conversation count.
+ * Returns visible icon-only message channel filter chips (7 icons).
+ * Facebook comments are rendered separately as a prominent standalone "কমেন্ট" button below this row.
  */
 export function getVisibleChannelChips(
   _total?: Record<InboxChannelKey, number>,
   _connectedChannels?: Set<SpecificChannelKey>
 ): InboxChannelKey[] {
-  return [...CHANNEL_ORDER];
+  return [...MESSAGE_CHANNEL_ORDER];
 }
