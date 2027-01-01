@@ -8472,39 +8472,148 @@ export async function fetchStoreSyncEventsFromFirestore(params?: {
 // ==========================================
 
 export async function getCouponsFromDB(): Promise<Coupon[]> {
+  const byId = new Map<string, Coupon>();
+
+  try {
+    const res = await fetch('/api/coupons', {
+      headers: { Accept: 'application/json', ...getEnvApiHeaders() },
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      const srvRows = Array.isArray(data?.coupons) ? data.coupons : [];
+      for (const c of srvRows) {
+        if (c && c.id && c.code) byId.set(c.id, c as Coupon);
+      }
+    }
+  } catch {}
+
   try {
     const snap = await getDocs(query(collection(db, 'coupons'), limit(200)));
-    const rows = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Coupon, 'id'>) }) as Coupon)
-      .filter((c) => c && c.code);
-    rows.sort((a, b) => {
-      const aMs = Date.parse(a.createdAt || a.updatedAt || '') || 0;
-      const bMs = Date.parse(b.createdAt || b.updatedAt || '') || 0;
-      return bMs - aMs;
-    });
-    return rows;
+    for (const d of snap.docs) {
+      const c = { id: d.id, ...(d.data() as Omit<Coupon, 'id'>) } as Coupon;
+      if (!c?.code) continue;
+      const prev = byId.get(c.id);
+      if (!prev) {
+        byId.set(c.id, c);
+      } else {
+        const prevMs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+        const nextMs = Date.parse(c.updatedAt || c.createdAt || '') || 0;
+        if (nextMs >= prevMs) {
+          byId.set(c.id, c);
+        }
+      }
+    }
   } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'coupons');
-    return [];
+    if (byId.size === 0) {
+      console.warn('[KenaX BD] Firestore getCouponsFromDB warning:', err);
+    }
   }
+
+  const rows = Array.from(byId.values());
+  rows.sort((a, b) => {
+    const aMs = Date.parse(a.createdAt || a.updatedAt || '') || 0;
+    const bMs = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+    return bMs - aMs;
+  });
+  return rows;
 }
 
 export async function saveCouponToDB(coupon: Coupon): Promise<void> {
   if (!coupon?.id || !coupon?.code) return;
+
+  let serverSaved = false;
+  let firestoreSaved = false;
+  let firestoreErr: unknown = null;
+
   try {
-    await setDoc(doc(db, 'coupons', coupon.id), cleanFirestoreData(coupon), { merge: true });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `coupons/${coupon.id}`);
-    throw err;
+    const headers = await buildStaffAuthHeaders();
+    if (headers['Authorization']) {
+      const res = await fetch('/api/coupons', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(coupon),
+      });
+      if (res.ok) {
+        serverSaved = true;
+      }
+    }
+  } catch {}
+
+  if (auth?.currentUser) {
+    try {
+      await setDoc(doc(db, 'coupons', coupon.id), cleanFirestoreData(coupon), { merge: true });
+      firestoreSaved = true;
+    } catch (err) {
+      firestoreErr = err;
+    }
+  } else if (!serverSaved) {
+    try {
+      await setDoc(doc(db, 'coupons', coupon.id), cleanFirestoreData(coupon), { merge: true });
+      firestoreSaved = true;
+    } catch (err) {
+      firestoreErr = err;
+    }
+  }
+
+  if (!serverSaved && !firestoreSaved) {
+    if (firestoreErr) {
+      handleFirestoreError(firestoreErr, OperationType.WRITE, `coupons/${coupon.id}`);
+    }
+    throw new Error('Failed to persist coupon.');
+  }
+}
+
+export async function recordCouponUsageInDB(coupon: Coupon): Promise<void> {
+  if (!coupon?.id && !coupon?.code) return;
+  try {
+    await fetch('/api/coupons/consume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getEnvApiHeaders() },
+      body: JSON.stringify({
+        id: coupon.id,
+        code: coupon.code,
+        usedCount: coupon.usedCount ?? coupon.usageCount ?? 1,
+        usedOrderId: coupon.usedOrderId,
+        usedAt: coupon.usedAt,
+      }),
+    });
+  } catch {}
+
+  if (auth?.currentUser && coupon.id) {
+    await setDoc(doc(db, 'coupons', coupon.id), cleanFirestoreData(coupon), { merge: true }).catch(() => {});
   }
 }
 
 export async function deleteCouponFromDB(couponId: string): Promise<void> {
   if (!couponId) return;
+
+  let serverDeleted = false;
+  let firestoreDeleted = false;
+  let firestoreErr: unknown = null;
+
   try {
-    await deleteDoc(doc(db, 'coupons', couponId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `coupons/${couponId}`);
-    throw err;
+    const headers = await buildStaffAuthHeaders();
+    if (headers['Authorization']) {
+      const res = await fetch(`/api/coupons/${encodeURIComponent(couponId)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (res.ok) {
+        serverDeleted = true;
+      }
+    }
+  } catch {}
+
+  if (auth?.currentUser || !serverDeleted) {
+    try {
+      await deleteDoc(doc(db, 'coupons', couponId));
+      firestoreDeleted = true;
+    } catch (err) {
+      firestoreErr = err;
+    }
+  }
+
+  if (!serverDeleted && !firestoreDeleted && firestoreErr) {
+    handleFirestoreError(firestoreErr, OperationType.DELETE, `coupons/${couponId}`);
   }
 }

@@ -352,7 +352,7 @@ assert.ok(adminPortalSrc.includes('saveCouponToDB'));
 
 const appSrc = read('src/App.tsx');
 assert.ok(appSrc.includes('evaluateCheckoutCoupon'));
-assert.ok(appSrc.includes('saveCouponToDB'));
+assert.ok(appSrc.includes('saveCouponToDB') || appSrc.includes('recordCouponUsageInDB'));
 
 const adminCouponsSrc = read('src/components/admin/AdminCoupons.tsx');
 assert.ok(adminCouponsSrc.includes('নবায়ন'));

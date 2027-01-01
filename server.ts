@@ -1737,6 +1737,132 @@ async function startServer() {
   });
 
   // ==========================================
+  // Coupons Server Persistence API (/api/coupons)
+  // ==========================================
+  const getCouponsFilePath = (isEnvPreview: boolean): string =>
+    path.join(process.cwd(), "data", isEnvPreview ? "preview_coupons.json" : "coupons.json");
+
+  const readCouponsStore = (isEnvPreview: boolean): any[] => {
+    try {
+      const p = getCouponsFilePath(isEnvPreview);
+      if (!fs.existsSync(p)) return [];
+      const parsed = JSON.parse(fs.readFileSync(p, "utf-8"));
+      return Array.isArray(parsed) ? parsed.filter((c) => c && c.id && c.code) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeCouponsStore = (isEnvPreview: boolean, rows: any[]): void => {
+    const dataDir = path.join(process.cwd(), "data");
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    fs.writeFileSync(getCouponsFilePath(isEnvPreview), JSON.stringify(rows, null, 2), "utf-8");
+  };
+
+  app.get("/api/coupons", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const rows = readCouponsStore(isEnvPreview).sort((a, b) => {
+        const aMs = Date.parse(a?.createdAt || a?.updatedAt || "") || 0;
+        const bMs = Date.parse(b?.createdAt || b?.updatedAt || "") || 0;
+        return bMs - aMs;
+      });
+      res.json({ ok: true, coupons: rows });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || "Failed to load coupons" });
+    }
+  });
+
+  app.post("/api/coupons", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const body = req.body;
+      const cleanId = String(body?.id || "").trim();
+      const cleanCode = String(body?.code || "").trim();
+      if (!cleanId || !cleanCode || cleanId.length > 160) {
+        return res.status(400).json({ ok: false, error: "Valid coupon id and code are required." });
+      }
+      const nextCoupon = {
+        ...body,
+        id: cleanId,
+        code: cleanCode,
+        updatedAt: body?.updatedAt || new Date().toISOString(),
+      };
+      const existing = readCouponsStore(isEnvPreview).filter((c) => c.id !== cleanId);
+      existing.unshift(nextCoupon);
+      writeCouponsStore(isEnvPreview, existing);
+      res.json({ ok: true, coupon: nextCoupon });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || "Failed to save coupon" });
+    }
+  });
+
+  app.post("/api/coupons/consume", (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const cleanId = String(req.body?.id || "").trim();
+      const cleanCode = String(req.body?.code || "").trim().toUpperCase();
+      if (!cleanId && !cleanCode) {
+        return res.status(400).json({ ok: false, error: "Coupon id or code is required." });
+      }
+      const list = readCouponsStore(isEnvPreview);
+      const idx = list.findIndex(
+        (c) => (cleanId && c.id === cleanId) || (cleanCode && String(c.code || "").trim().toUpperCase() === cleanCode)
+      );
+      if (idx === -1) {
+        return res.json({ ok: true, updated: false });
+      }
+      const prev = list[idx];
+      const nextCount = Math.max(
+        Number(prev.usedCount ?? prev.usageCount ?? 0) + 1,
+        Number(req.body?.usedCount || 0)
+      );
+      const limitVal =
+        prev.singleUse === true
+          ? 1
+          : typeof prev.usageLimit === "number" && prev.usageLimit > 0
+            ? prev.usageLimit
+            : null;
+      const exhausted = limitVal !== null && nextCount >= limitVal;
+      const nowIso = new Date().toISOString();
+      list[idx] = {
+        ...prev,
+        usedCount: nextCount,
+        usageCount: nextCount,
+        ...(prev.singleUse || exhausted
+          ? {
+              usedOrderId: req.body?.usedOrderId || prev.usedOrderId,
+              usedAt: req.body?.usedAt || nowIso,
+              aiOfferEligible: false,
+            }
+          : {}),
+        updatedAt: nowIso,
+      };
+      writeCouponsStore(isEnvPreview, list);
+      res.json({ ok: true, updated: true, coupon: list[idx] });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || "Failed to record coupon usage" });
+    }
+  });
+
+  app.delete("/api/coupons/:id", requireAuthenticatedStaff, (req, res) => {
+    try {
+      const isEnvPreview = checkIsEnvPreview(req);
+      const cleanId = String(req.params.id || "").trim();
+      if (!cleanId) {
+        return res.status(400).json({ ok: false, error: "Coupon id is required." });
+      }
+      const next = readCouponsStore(isEnvPreview).filter((c) => c.id !== cleanId);
+      writeCouponsStore(isEnvPreview, next);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || "Failed to delete coupon" });
+    }
+  });
+
+  // ==========================================
   // Meta / Facebook Ads Tracking & CAPI API
   // ==========================================
   app.post("/api/meta/events", async (req, res) => {

@@ -256,7 +256,7 @@ import {
   subscribeToReviews,
   clearCustomerSessionToken,
   getCouponsFromDB,
-  saveCouponToDB,
+  recordCouponUsageInDB,
 } from './lib/firebase';
 import { onAuthStateChanged, type User as FirebaseAuthUser } from 'firebase/auth';
 import {
@@ -4015,7 +4015,7 @@ export default function App() {
           );
           localStorage.setItem('kenax_coupons', JSON.stringify(updatedList));
         } catch {}
-        void saveCouponToDB(updatedCoupon).catch(() => {});
+        void recordCouponUsageInDB(updatedCoupon).catch(() => {});
       }
     }
 

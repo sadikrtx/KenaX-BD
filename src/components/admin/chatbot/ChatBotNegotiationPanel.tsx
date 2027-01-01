@@ -418,13 +418,17 @@ export const ChatBotNegotiationPanel: React.FC<ChatBotNegotiationPanelProps> = (
     const nextActive = !c.isActive;
     const expired = isCouponExpired(c);
     const consumed = isCouponConsumed(c, orders);
-    await onUpdateCoupon({
-      ...c,
-      isActive: nextActive,
-      aiOfferEligible: nextActive && !expired && !consumed,
-      updatedAt: new Date().toISOString(),
-    });
-    showNotice('ok', nextActive ? `${c.code} চালু করা হয়েছে।` : `${c.code} নিষ্ক্রিয় করা হয়েছে।`);
+    try {
+      await onUpdateCoupon({
+        ...c,
+        isActive: nextActive,
+        aiOfferEligible: nextActive && !expired && !consumed,
+        updatedAt: new Date().toISOString(),
+      });
+      showNotice('ok', nextActive ? `${c.code} চালু করা হয়েছে।` : `${c.code} নিষ্ক্রিয় করা হয়েছে।`);
+    } catch {
+      showNotice('err', 'কুপন স্ট্যাটাস সংরক্ষণ করা যায়নি। পুনরায় লগইন করে চেষ্টা করুন।');
+    }
   };
 
   const handleRenewCoupon = async (c: Coupon) => {
@@ -435,18 +439,22 @@ export const ChatBotNegotiationPanel: React.FC<ChatBotNegotiationPanelProps> = (
       return;
     }
     const consumed = isCouponConsumed(c, orders);
-    await onUpdateCoupon({
-      ...c,
-      expiryDate: renewDateInput,
-      validUntil: renewDateInput,
-      expiresAt: endOfDay.toISOString(),
-      isActive: true,
-      aiOfferEligible: !consumed,
-      updatedAt: new Date().toISOString(),
-    });
-    setRenewTargetId(null);
-    setRenewDateInput('');
-    showNotice('ok', `${c.code}-এর মেয়াদ ${toBanglaDigits(renewDateInput)} পর্যন্ত নবায়ন হয়েছে।`);
+    try {
+      await onUpdateCoupon({
+        ...c,
+        expiryDate: renewDateInput,
+        validUntil: renewDateInput,
+        expiresAt: endOfDay.toISOString(),
+        isActive: true,
+        aiOfferEligible: !consumed,
+        updatedAt: new Date().toISOString(),
+      });
+      setRenewTargetId(null);
+      setRenewDateInput('');
+      showNotice('ok', `${c.code}-এর মেয়াদ ${toBanglaDigits(renewDateInput)} পর্যন্ত নবায়ন হয়েছে।`);
+    } catch {
+      showNotice('err', 'কুপনের মেয়াদ নবায়ন সংরক্ষণ করা যায়নি। পুনরায় লগইন করে চেষ্টা করুন।');
+    }
   };
 
   const sortedCoupons = useMemo(() => {
