@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v58-pending-delivery-sweep-send-timeout-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v59-page-restriction-cooldown-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -298,6 +298,10 @@ async function sendMessengerTextInner(env, kvPrefix, psid, text, fetchImpl = fet
       const data = await resp.json().catch(() => null);
       if (resp.ok) return { ok: true, messageId: String(data?.message_id || ''), attempts: attempt };
       last = { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0, attempts: attempt };
+      // v59: subcode 1893063 = Page temporarily restricted from
+      // sending (Meta Messaging Policies, live 13:26). Retrying every
+      // 90s only prolongs it — return at once, sweep cools down 6h.
+      if (Number(last.errorSubcode) === 1893063) return { ...last, restricted: true };
       const transient = resp.status === 429 || resp.status >= 500 || /permission|rate|temporar|try again/i.test(last.error);
       if (!transient) return last;
     } catch (e) { last = { ok: false, error: 'graph_unreachable', attempts: attempt }; }
@@ -1761,7 +1765,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             if (!Number.isFinite(_ageU) || _ageU > 24 * 3600 * 1000) continue;
             if (Number(_mU.messengerSendAttempts || 0) >= 18) continue;
             const _retryTs = Date.parse(_mU.messengerRetryAt || '');
-            if (Number.isFinite(_retryTs) && Date.now() - _retryTs < 90 * 1000) continue;
+            const _cooldownU = Number(_mU.messengerErrorSubcode) === 1893063 ? 6 * 3600 * 1000 : 90 * 1000;
+            if (Number.isFinite(_retryTs) && Date.now() - _retryTs < _cooldownU) continue;
             _triedU++;
             // Claim BEFORE send (save retryAt first) so concurrent polls
             // in other isolates do not double-send.
