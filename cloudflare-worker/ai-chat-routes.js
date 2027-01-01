@@ -1298,8 +1298,7 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
     let mime = String(audioRes.headers.get('content-type') || 'audio/mp4').split(';')[0].trim().toLowerCase() || 'audio/mp4';
     if (mime === 'audio/x-m4a' || mime === 'audio/m4a') mime = 'audio/mp4';
     if (!mime.startsWith('audio/')) mime = 'audio/mp4';
-    // Configured model may be a future/renamed id Gemini rejects (404) or
-    // quota-limited (429): try it first, then known audio-capable fallbacks.
+    // Owner rule: model shift ONLY on quota (429). Other errors stop here.
     const models = [...LATEST_GEMINI_MODELS]; // latest free only, no old 2.x
     const errors = [];
     for (const model of models) {
@@ -1312,10 +1311,10 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
         ] }], generationConfig: { temperature: 0, maxOutputTokens: 1000 } }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) { errors.push(model + ':gemini_' + res.status + ':' + String(data?.error?.message || '').slice(0, 120)); continue; }
+      if (!res.ok) { errors.push(model + ':gemini_' + res.status + ':' + String(data?.error?.message || '').slice(0, 120)); if (res.status === 429) continue; break; }
       const transcript = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
       if (transcript) return { ok: true, transcript, error: '', model };
-      errors.push(model + ':empty_transcript');
+      errors.push(model + ':empty_transcript'); break;
     }
     return { ok: false, transcript: '', error: errors.join(' | ').slice(0, 400) };
   } catch (e) { return { ok: false, transcript: '', error: String(e?.message || e).slice(0, 160) }; }
@@ -1343,9 +1342,10 @@ export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSec
         ] }], generationConfig: { temperature: 0, maxOutputTokens: 300 } }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) continue;
+      if (!res.ok) { if (res.status === 429) continue; break; } // quota-only model shift
       const description = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
       if (description) return { ok: true, description: description.slice(0, 800), model };
+      break;
     }
     return { ok: false, description: '', error: 'vision_failed' };
   } catch (e) { return { ok: false, description: '', error: String(e?.message || e).slice(0, 160) }; }
@@ -3203,10 +3203,15 @@ export async function handleAiAndChatRoutes({
       let reply = ''; let usedModel = model; let lastErr = null;
       const chain = (provider==='gemini'||provider==='kenax') ? LATEST_GEMINI_MODELS : [model];
       const cooldowns = await readCooldowns(env, bucket);
+      // Owner rule (2027-01-01): model shift ONLY when quota ends (429 /
+      // rate_limited, incl. an active quota cooldown). Any other failure
+      // (404 unavailable, 5xx, empty) does NOT shift to another model —
+      // shifting on every error also multiplied latency, Meta retried the
+      // webhook, and each retry sent a different reply.
       for (const m of chain) {
         if (Number(cooldowns[m]||0) > Date.now()) continue; // quota cooldown; auto-return after reset window
         try { reply = await callAiProvider(fetchImpl, provider, m, apiKey, baseUrl, body.systemPrompt || body.system, userPromptParts.join('\n\n'), body.temperature, body.maxTokens); usedModel = m; await writeCooldown(env,bucket,m,0); break; }
-        catch(e){ lastErr=e; if(e?.code==='rate_limited') await writeCooldown(env,bucket,m,Date.now()+QUOTA_COOLDOWN_MS); else if(e?.code==='model_unavailable') await writeCooldown(env,bucket,m,Date.now()+UNAVAILABLE_COOLDOWN_MS); else if(chain.length===1) throw e; }
+        catch(e){ lastErr=e; if(e?.code==='rate_limited') { await writeCooldown(env,bucket,m,Date.now()+QUOTA_COOLDOWN_MS); continue; } throw e; }
       }
       if (!reply && lastErr) throw lastErr;
       if (!reply) throw makeAiProviderError('rate_limited',429,'All latest Gemini models are in quota cooldown; auto-shift to built-in.');
@@ -4096,8 +4101,9 @@ export async function handleAiAndChatRoutes({
       }
     } else {
       let r = await runAi(provider, merged, question);
-      // Gemini quota exhausted -> built-in; built-in/Gemini fail -> honest built-in rules reply
-      if (!r.payload.ok && provider==='gemini') { const r2 = await runAi('kenax', {...merged, model: undefined}, question); if (r2.payload.ok) { provider='kenax'; spec=getEngineSpec(provider); r=r2; r.payload.autoShiftedFrom='gemini'; } }
+      // Gemini quota exhausted (429 only, owner rule) -> built-in.
+      // Other Gemini failures do NOT shift engine/model.
+      if (!r.payload.ok && provider==='gemini' && r.payload.error==='rate_limited') { const r2 = await runAi('kenax', {...merged, model: undefined}, question); if (r2.payload.ok) { provider='kenax'; spec=getEngineSpec(provider); r=r2; r.payload.autoShiftedFrom='gemini'; } }
       if (r.payload.ok && !r.payload.keyMissing) {
         answerSource = 'ai_grounded';
         responsePayload = {

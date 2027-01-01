@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v45-photo-context-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v46-one-reply-quota-shift-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -24,6 +24,43 @@ const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // unanswered parts combined. Earlier parts defer (stored + tagged, no AI).
 const DEBOUNCE_WAIT_MS = 4500;
 const _batchLatestMemory = new Map(); // convId -> { mid, at } same-isolate
+// v46 one-reply claim (TEST only): Meta retries the webhook while the first
+// attempt is still inside debounce+AI generation (seconds). KV mid claim is
+// eventually consistent and the store had no bot reply yet, so each retry
+// re-ran AI and sent a DIFFERENT reply (Sadik: তিনবার তিন রকম reply).
+// Durable in-flight claim in the conversations store BEFORE AI: first
+// handler owns the mid for 5 min; any retry of the same mid is skipped
+// whole. Owner token + re-read verify makes the loser of a simultaneous
+// claim race stand down, so exactly one reply is generated and sent.
+const _replyClaimMemory = new Map(); // claimKey -> at (same isolate, instant)
+export async function claimReplyOnce({ env, targetEnv, fetchImpl, convId, claimKey }) {
+  if (targetEnv === 'production' || !claimKey) return true;
+  const key = `${convId}:${claimKey}`;
+  const memAt = _replyClaimMemory.get(key) || 0;
+  if (Date.now() - memAt < 5 * 60 * 1000) return false;
+  _replyClaimMemory.set(key, Date.now());
+  if (_replyClaimMemory.size > 500) _replyClaimMemory.clear();
+  const owner = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  try {
+    const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+    const conv = store.items.find((x) => x.id === convId);
+    if (!conv) return true; // customer append creates it first in callers
+    const claims = (conv.aiReplyClaims && typeof conv.aiReplyClaims === 'object') ? conv.aiReplyClaims : {};
+    const existing = claims[claimKey];
+    if (existing && Date.now() - Number(existing.at || 0) < 5 * 60 * 1000) return false;
+    for (const k of Object.keys(claims)) if (Date.now() - Number(claims[k]?.at || 0) > 10 * 60 * 1000) delete claims[k];
+    claims[claimKey] = { at: Date.now(), owner };
+    conv.aiReplyClaims = claims;
+    await saveConversationsStore(env, targetEnv, store, fetchImpl);
+    // Simultaneous claim race: both loaded before either saved. Brief wait,
+    // then only the owner whose token survived in the store proceeds.
+    await new Promise((r) => setTimeout(r, 350));
+    const fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
+    const freshClaim = fresh.items.find((x) => x.id === convId)?.aiReplyClaims?.[claimKey];
+    if (freshClaim && freshClaim.owner !== owner && Date.now() - Number(freshClaim.at || 0) < 5 * 60 * 1000) return false;
+    return true;
+  } catch { return true; }
+}
 export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImpl, request, convId, customerName, customerText, mid, tsIso, effectiveText, hasNewerInPayload = false, waitMs = DEBOUNCE_WAIT_MS }) {
   const combinedFallback = String(effectiveText || customerText || '');
   if (targetEnv === 'production') return { deferred: false, combinedText: combinedFallback, parts: 1 };
@@ -1656,6 +1693,20 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (existingConv?.customerName && existingConv.customerName !== 'Messenger ক্রেতা') customerName = existingConv.customerName;
           customerProfilePic = String(existingConv?.customerProfilePic || '');
         } catch {}
+        // v46 one reply only: store the customer part first, then claim
+        // this mid in-flight BEFORE profile/debounce/AI. A Meta retry of
+        // the same mid while AI is still generating is skipped whole —
+        // no second/third different reply. TEST only.
+        if (targetEnv !== 'production') {
+          await appendChatExchange(env, targetEnv, {
+            conversationId: convId, customerName, customerText: text,
+            customerExternalMessageId: mid || undefined,
+            timestamp: ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined,
+            channel: 'messenger', channelLabel: 'Messenger', isTest: targetEnv === 'test',
+          }, request, fetchImpl).catch(() => {});
+          const _claimed = await claimReplyOnce({ env, targetEnv, fetchImpl, convId, claimKey: mid || `${psid}:${ev.timestamp || ''}:${_normTxt(text).slice(0, 60)}` });
+          if (!_claimed) continue;
+        }
         // Fetch when the name is unknown OR the picture is missing/stale:
         // previously a known name blocked the lookup forever, so the
         // profile picture never arrived for existing conversations.
@@ -1940,6 +1991,12 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           const convId = `whatsapp-${from}`;
           const customerName = contactName || 'WhatsApp ক্রেতা';
           const tsIso = msg.timestamp ? new Date(Number(msg.timestamp)*1000).toISOString() : undefined;
+          // v46 one reply only (TEST): same in-flight claim as Messenger.
+          if (targetEnv !== 'production') {
+            await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: mid || undefined, timestamp: tsIso, channel: 'whatsapp', channelLabel: 'WhatsApp', isTest: targetEnv === 'test' }, request, fetchImpl).catch(() => {});
+            const _claimed = await claimReplyOnce({ env, targetEnv, fetchImpl, convId, claimKey: mid || `${from}:${msg.timestamp || ''}` });
+            if (!_claimed) continue;
+          }
           let aiAllowed = typeof generateAiReply === 'function';
           try { const ex = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find(x=>x.id===convId);
             if (ex && (ex.humanTakeover || ex.humanRequested || ex.aiEnabled===false || ex.customerBlocked || ex.outcome==='agent_handoff')) aiAllowed=false; } catch {}
