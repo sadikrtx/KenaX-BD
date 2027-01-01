@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v18-commentpic-decoupled-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v19-commentpic-decoupled-timeout-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -638,10 +638,22 @@ async function runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathn
   lastInlinePicAt = Date.now();
   const triggerDebug = { at: new Date().toISOString(), pathname, inline: true, source, authOk: Boolean(auth?.ok), authReason: auth?.ok ? '' : String(auth?.reason || ''), stages: {} };
   {
-    const [profilePic, commentPic] = await Promise.allSettled([
-      withTimeout(backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), 3000, 'profile_pic'),
-      withTimeout(backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), 5000, 'comment_pic'),
-    ]);
+    // v19: conversations-store load alone exceeds 5s (v18 diagnostics:
+    // both stages timeout, attempted 0), so decoupled triggers get a
+    // longer budget and run comment first sequentially (parallel stages
+    // each reload the whole store and contend). Admin load keeps 3s/5s.
+    const commentBudget = source === 'diagnostics' ? 25000 : source === 'webhook' ? 9000 : 5000;
+    const profileBudget = source === 'diagnostics' ? 15000 : source === 'webhook' ? 6000 : 3000;
+    let profilePic; let commentPic;
+    if (decoupled) {
+      [commentPic] = await Promise.allSettled([withTimeout(backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), commentBudget, 'comment_pic')]);
+      [profilePic] = await Promise.allSettled([withTimeout(backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), profileBudget, 'profile_pic')]);
+    } else {
+      [profilePic, commentPic] = await Promise.allSettled([
+        withTimeout(backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), profileBudget, 'profile_pic'),
+        withTimeout(backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl }), commentBudget, 'comment_pic'),
+      ]);
+    }
     if (profilePic.status === 'fulfilled') triggerDebug.stages.profilePic = profilePic.value;
     else triggerDebug.stages.profilePicError = String(profilePic.reason?.message || profilePic.reason).slice(0, 220);
     if (commentPic.status === 'fulfilled') triggerDebug.stages.commentPic = commentPic.value;
