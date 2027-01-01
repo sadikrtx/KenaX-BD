@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v48-reply-image-size-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v49-reply-image-admin-fresh-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -1605,7 +1605,14 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (Object.keys(entry).length) for (const k of keys) posts[k] = entry;
         }
       }
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics, posts }, 200, request);
+      // v47: frontend freshness fallback expects recentThreads; without it
+      // adminAuthFailed + no threads field kept the delayed warning looping
+      // and today's Messenger messages never merged into admin inbox.
+      const recentThreads = [...(store.items || [])]
+        .sort((a, b) => String(b.updatedAt || b.lastMessageAt || '').localeCompare(String(a.updatedAt || a.lastMessageAt || '')))
+        .slice(0, 30)
+        .map((conv) => ({ ...conv, messages: Array.isArray(conv.messages) ? conv.messages.slice(-60) : [] }));
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics, posts, recentThreads }, 200, request);
     }
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       // v18 decoupled trigger (see runInlinePicBackfill): run pic stages
