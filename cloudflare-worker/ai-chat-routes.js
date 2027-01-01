@@ -1313,7 +1313,7 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
         headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [
           { text: 'Transcribe this customer voice message exactly as spoken, mirroring the spoken language and script — NEVER translate. If the speaker speaks Bangla, write the transcript in Bangla (Bengali script, e.g. "ডেলিভারি চার্জ কত?"). If the speaker speaks English, write it in English. If mixed Bangla-English (Banglish), keep each part in its own language/script as spoken. Output only the transcript text, nothing else — no label, no quotes, no explanation.' },
-          { inline_data: { mime_type: mime, data: btoa(bin) } },
+          { inline_data: { mime_type: mime, data: b64data } },
         ] }], generationConfig: { temperature: 0, maxOutputTokens: 1000 } }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1327,33 +1327,46 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
 }
 
 
-export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl = fetch) {
+export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl = fetch, inline = null) {
   try {
     let cfg = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl);
     if (!cfg?.apiKey) cfg = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl);
     if (!cfg?.apiKey) return { ok: false, description: '', error: 'gemini_not_configured' };
-    const imgRes = await fetchImpl(String(imageUrl || ''));
-    if (!imgRes.ok) return { ok: false, description: '', error: 'image_fetch_' + imgRes.status };
-    const buf = new Uint8Array(await imgRes.arrayBuffer());
-    if (!buf.length || buf.length > 8 * 1024 * 1024) return { ok: false, description: '', error: 'image_size' };
-    let bin = ''; for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
-    let mime = String(imgRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    // v51: caller may pass bytes it already downloaded (persist step).
+    // Fetching our own /api/chat-media URL from inside the Worker fails
+    // (self-fetch), which silently killed recognition -> AI asked
+    // "kon product?" for a photo the customer just sent.
+    let b64data = String(inline?.data || '');
+    let mime = String(inline?.mime || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!b64data) {
+      const imgRes = await fetchImpl(String(imageUrl || ''));
+      if (!imgRes.ok) return { ok: false, description: '', error: 'image_fetch_' + imgRes.status };
+      const buf = new Uint8Array(await imgRes.arrayBuffer());
+      if (!buf.length || buf.length > 8 * 1024 * 1024) return { ok: false, description: '', error: 'image_size' };
+      let bin = ''; for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
+      b64data = btoa(bin);
+      mime = String(imgRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    }
     if (!mime.startsWith('image/')) mime = 'image/jpeg';
+    const errors = [];
     for (const model of LATEST_GEMINI_MODELS) {
       const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [
           { text: 'Describe this product photo for matching against an e-commerce catalog: product type, color, pattern/design, material look, and any visible text/brand. One short paragraph, English keywords plus Bangla product words. No price guessing.' },
-          { inline_data: { mime_type: mime, data: btoa(bin) } },
+          { inline_data: { mime_type: mime, data: b64data } },
         ] }], generationConfig: { temperature: 0, maxOutputTokens: 300 } }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) { if (res.status === 429) continue; break; } // quota-only model shift
+      // Vision capability fallback: a model that cannot do vision
+      // (400/404) must not kill recognition; try the next model.
+      // (Chat model shift stays quota-only; this is capability only.)
+      if (!res.ok) { errors.push(model + ':' + res.status); continue; }
       const description = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
       if (description) return { ok: true, description: description.slice(0, 800), model };
-      break;
+      errors.push(model + ':empty');
     }
-    return { ok: false, description: '', error: 'vision_failed' };
+    return { ok: false, description: '', error: 'vision_failed:' + errors.join('|').slice(0, 200) };
   } catch (e) { return { ok: false, description: '', error: String(e?.message || e).slice(0, 160) }; }
 }
 
@@ -3826,14 +3839,17 @@ export async function handleAiAndChatRoutes({
         }
       }
       if (best) return best;
-      const qWords = qClean.split(/\s+/).filter((w) => w.length >= 3);
+      const qWords = [...new Set(qClean.split(/\s+/).filter((w) => w.length >= 3))];
+      // v51 photo match: score every product (name+colour+category)
+      // against the vision description; best score wins, not first hit.
+      let bestScore = 0; let bestP = null;
       for (const p of productsList) {
-        const nm = String(p?.name || '').toLowerCase();
-        const hits = qWords.filter((w) => nm.includes(w));
-        if (hits.length >= 2 || (hits.length === 1 && hits[0].length >= 5)) {
-          return p;
-        }
+        const hay = [p?.name, p?.category, p?.color, ...(Array.isArray(p?.colors) ? p.colors : [])].filter(Boolean).join(' ').toLowerCase();
+        const hits = qWords.filter((w) => hay.includes(w));
+        const score = hits.reduce((a, w) => a + (w.length >= 5 ? 2 : 1), 0);
+        if (score > bestScore) { bestScore = score; bestP = p; }
       }
+      if (bestP && bestScore >= 3) return bestP;
       return null;
     };
 

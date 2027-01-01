@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v50-conversation-memory-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v51-photo-recognition-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -107,7 +107,7 @@ export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImp
       .filter((m) => m.sender === 'customer' && Math.abs(myAt - (Date.parse(m.timestamp || '') || myAt)) <= 90_000)
       .map((m) => (mid && (m.externalMessageId === mid || m.id === mid))
         ? combinedFallback
-        : String(m.text || '').replace(/^\[ভয়েস বার্তা\]\n/, '').trim())
+        : (String(m.text || '').replace(/^\[ভয়েস বার্তা\]\n/, '').trim() + (m.photoDescription ? ` [ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${m.photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও।` : '')))
       .filter(Boolean);
     const combinedText = parts.length ? parts.join('\n') : combinedFallback;
     return { deferred: false, combinedText, parts: Math.max(1, parts.length) };
@@ -1658,6 +1658,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             let bin=''; for (let i=0;i<buf.length;i+=32768) bin += String.fromCharCode(...buf.subarray(i,i+32768));
             const mime = String(r.headers.get('content-type') || (a.type==='audio'?'audio/mp4':'image/jpeg')).split(';')[0];
             const midKey = String(mid || (psid + ev.timestamp)).replace(/[^A-Za-z0-9]/g,'').slice(-40);
+            if (a.type === 'image') { a.inlineData = btoa(bin); a.inlineMime = mime; } // v51 bytes for vision, no self-fetch
             const w = await writeTestChatMedia(env, `msg_${midKey}_${a.type}`, mime, btoa(bin), fetchImpl);
             if (w.ok) { a.originalUrl = a.url; a.url = `${url.origin}/api/chat-media/${w.id}`; a.persisted = true; }
           } catch {}
@@ -1751,7 +1752,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const imageAtt = atts.find(a=>a.type==='image');
         let photoDescription = '';
         if (imageAtt?.url && typeof recognizePhoto === 'function' && targetEnv !== 'production') {
-          try { const vr = await recognizePhoto(imageAtt.url); photoDescription = String(vr?.description || ''); } catch {}
+          try { const vr = await recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
+          // v51 store description on the message so debounce leader /
+          // memory keeps it when photo and text arrive separately.
+          if (photoDescription) { try { const _st = await loadConversationsStore(env, targetEnv, fetchImpl); const _c = _st.items.find((x) => x.id === convId); const _m = [...(_c?.messages || [])].reverse().find((m) => m.sender === 'customer' && (m.externalMessageId === mid || m.id === mid)); if (_m) { _m.photoDescription = photoDescription; await saveConversationsStore(env, targetEnv, _st, fetchImpl); } } catch {} }
         }
         const audioAtt = atts.find(a=>a.type==='audio');
         if (audioAtt && typeof transcribeVoice === 'function') {
@@ -1802,7 +1806,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           }
         }
         // v38 debounce: broken multi-part messages -> one combined reply.
-        let _effectiveText = webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text);
+        let _effectiveText = webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও। কোন product জিজ্ঞেস করবে না। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : (imageAtt ? `[ক্রেতা ছবি পাঠিয়েছেন কিন্তু ছবি চেনা যায়নি। কোন product জিজ্ঞেস করবে না। ছোট করে বলো ছবিটা পেয়েছি, মিলিয়ে দেখে team জানাবে।] ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text));
         if (_quotedProduct?.name) _effectiveText = `[Customer replied to the photo of this product: ${_quotedProduct.name}. eta/ei tar/ota means THIS product. Do not ask which product, do not repeat the product card.] Question: ${_effectiveText}`;
         else if (_quotedProduct?.description) _effectiveText = `[Customer replied to a product photo. Photo description: ${_quotedProduct.description}. eta/ei tar means the product in that photo; match it from catalog, do not ask which product.] Question: ${_effectiveText}`;
         if (aiAllowed && targetEnv !== 'production') {

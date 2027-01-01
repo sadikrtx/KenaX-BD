@@ -1077,7 +1077,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     // Messenger AI reply: reuse the exact website grounded/XADIK respond
     // handler (active engine, knowledge, rules, unanswered queue, XADIK sync).
     transcribeVoice: async (audioUrl) => transcribeVoiceWithGemini(env, targetEnv, decryptSecret, audioUrl, fetchImpl),
-    recognizePhoto: async (imageUrl) => recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl),
+    recognizePhoto: async (imageUrl, inline) => recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl, inline),
     generateAiReply: async (payload) => {
       let transcript = '';
       if (payload?.audioUrl) {
