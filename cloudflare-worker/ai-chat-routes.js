@@ -805,7 +805,7 @@ async function callAiProvider(fetchImpl, provider, model, apiKey, baseUrl, syste
   );
   const usr = String(userPrompt || '');
   const temp = Number.isFinite(Number(temperature)) ? Math.max(0, Math.min(1, Number(temperature))) : 0.4;
-  const maxT = Math.min(2000, Math.max(64, Number(maxTokens) || 600));
+  const maxT = Math.min(3000, Math.max(1200, Number(maxTokens) || 1500)); // thinking models spend tokens before text; 600 truncated replies
 
   if (provider === 'gemini' || provider === 'kenax') {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -852,8 +852,7 @@ async function callAiProvider(fetchImpl, provider, model, apiKey, baseUrl, syste
         upstreamMsg || `Gemini request failed (HTTP ${res.status}).`
       );
     }
-    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
-    return parts.map((x) => x.text || '').join('').trim();
+    const cand=(data.candidates||[])[0]||{}; const parts=(cand.content||{}).parts||[]; let out=parts.map((x)=>x.text||'').join('').trim(); if(cand.finishReason==='MAX_TOKENS'&&out){const cut=Math.max(out.lastIndexOf('।'),out.lastIndexOf('.'),out.lastIndexOf('!'),out.lastIndexOf('?')); if(cut>40) out=out.slice(0,cut+1);} return out;
   }
 
   if (provider === 'claude') {
@@ -3692,6 +3691,15 @@ export async function handleAiAndChatRoutes({
       { keys: ['সবুজ', 'green', 'sobuj'], label: 'Green / সবুজ' },
       { keys: ['হলুদ', 'yellow', 'holud'], label: 'Yellow / হলুদ' },
       { keys: ['গোলাপি', 'pink', 'golapi'], label: 'Pink / গোলাপি' },
+      { keys: ['মেরুন','maroon','merun'], label: 'Maroon / মেরুন' },
+      { keys: ['কমলা','orange','komola'], label: 'Orange / কমলা' },
+      { keys: ['বেগুনি','purple','violet','beguni'], label: 'Purple / বেগুনি' },
+      { keys: ['বাদামি','brown','badami','chocolate'], label: 'Brown / বাদামি' },
+      { keys: ['ছাই','ash','grey','gray','ধূসর'], label: 'Ash / ছাই' },
+      { keys: ['ক্রিম','cream','off white','অফ হোয়াইট'], label: 'Cream / ক্রিম' },
+      { keys: ['জলপাই','olive','মেহেদি','mehendi'], label: 'Olive / জলপাই' },
+      { keys: ['সোনালি','golden','gold'], label: 'Golden / সোনালি' },
+      { keys: ['রুপালি','silver'], label: 'Silver / রুপালি' },
     ];
     const lowerQ = question.toLowerCase();
     const detectedColor = COLOR_MAP.find((c) => c.keys.some((k) => lowerQ.includes(k))) || null;
@@ -3828,8 +3836,12 @@ export async function handleAiAndChatRoutes({
     const knowledgeMatch = isOtherCustomerProbe ? null : matchKnowledgeBaseItem(question, activeKnowledgeItems);
     const ruleHit = isOtherCustomerProbe ? { matched: false } : evaluateRulesOnWorker(question, mergedRules, productsList);
 
+    const isRomanBangla = !/[\u0980-\u09FF]/.test(question) && /\b(ache|ase|koto|dam|ki|na|hobe|lagbe|chai|den|din|bhai|apu|vai|chobi|rong|colour|color)\b/i.test(question);
+    const historyText = (Array.isArray(body.history)?body.history:Array.isArray(body.recentMessages)?body.recentMessages:[]).slice(-8).map(m=>`${m.role||m.sender||'customer'}: ${String(m.text||m.content||'').slice(0,300)}`).join('\n');
     const politeInstruction =
-      'POLITE BUILD (ভদ্র নম্র): Address the customer as আপনি by default. Talk normally, politely and humbly, short and clear. Mirror the customer language (Bangla -> Bangla, English -> English, Banglish as spoken), never translate. Never be rude, never argue, never give a wrong or insulting reply even if the customer is rude. Complaint -> sorry first, then help, offer inbox/human. Spam or abuse -> one polite line only. Price question -> price from facts plus a gentle order/inbox invite. Understand each message/comment type (price, order, delivery, complaint, praise, spam) and reply accordingly.' +
+      'POLITE BUILD (ভদ্র নম্র): Address the customer as আপনি/apni by default. STYLE MIRROR (strict): reply in the SAME script and length as the customer — Roman Bangla (ache ki, dam koto) -> short Roman Bangla reply, Bangla script -> Bangla script, English -> English. Short casual message -> 1-2 short sentences, no formal essay, no repeated greeting, no repeating the same sentence/price twice. Use conversation context: pronouns (eta/ota/ওটা/এটা) and follow-ups (colour? dam? chobi?) refer to the last product discussed — never ask again which product if context names it, never restart with a generic welcome mid-conversation. COLOUR: answer colour availability ONLY from catalog colors/variants of that product; if colour data is absent say colour confirm korte team janabe, never invent and never answer a different product just because it has that colour. PHOTO: never contradict yourself — if product cards/photos are being sent, say chobi pathalam/dekhun; only say photo unavailable when truly no image exists, and then do not claim you sent it. Complete every sentence; never stop mid-sentence. Never be rude or argue. Complaint -> sorry first, then help. Price -> price from facts plus gentle order invite.' +
+      (isRomanBangla ? ' Customer wrote Roman Bangla: your whole reply MUST be Roman Bangla.' : '') +
+      (historyText ? `\nRecent conversation (context, oldest first):\n${historyText}` : '') +
       (body.channel === 'comment' ? ' This is a public comment: keep the reply shorter, and move personal/order details to inbox.' : '');
     const groundingInstruction =
       politeInstruction + ' STRICT GROUNDING RULES: Answer ONLY using the live catalog, configured store facts, active-engine knowledge base, and verified returning customer memory provided below. NEVER invent prices, stock counts, discounts, free-delivery thresholds, courier names, payment phone numbers, delivery times, or order statuses. Reply concisely in the customer\'s language (Bangla if Bangla). If the answer is not in the provided facts, state honestly that you are not sure and offer human agent help.';
@@ -3888,6 +3900,12 @@ export async function handleAiAndChatRoutes({
         message: privacyMsg,
         privacyBlocked: true,
       };
+    } else if (resolvedProduct && /(রঙ|রং|কালার|colour|color|rong)/i.test(question) && !/(দাম|price|koto)/i.test(question)) {
+      answerSource='catalog';
+      const cols=[resolvedProduct.color,...(Array.isArray(resolvedProduct.colors)?resolvedProduct.colors:[]),...(Array.isArray(resolvedProduct.variants)?resolvedProduct.variants.map(v=>v?.color||v?.name):[])].filter(Boolean);
+      const uniq=[...new Set(cols.map(String))];
+      const colReply=uniq.length?(isRomanBangla?`${resolvedProduct.name} er colour: ${uniq.join(', ')}. Konta lagbe bolun.`:`${resolvedProduct.name}-এর রঙ: ${uniq.join(', ')}। কোনটা লাগবে বলুন।`):(isRomanBangla?`${resolvedProduct.name} er colour list ekhane confirm kora nei, team confirm kore janabe.`:`${resolvedProduct.name}-এর রঙের তালিকা এখানে নিশ্চিত করা নেই, টিম নিশ্চিত করে জানাবে।`);
+      responsePayload={ok:true,provider,sourceBot:provider,sourceBotLabel:spec.shortLabel,model:merged.model,engineLabel:`${spec.shortLabel} (Colour)`,reply:colReply,message:colReply};
     } else if (isPriceOrStockQuery && resolvedProduct) {
       answerSource = 'catalog';
       const livePrice = Number(resolvedProduct.discountPrice || resolvedProduct.price || 0);
@@ -4121,8 +4139,10 @@ export async function handleAiAndChatRoutes({
     }
 
     const answerSourceLabel = ANSWER_SOURCE_LABELS[answerSource] || answerSource;
-    const replyText = responsePayload.ok ? responsePayload.reply : '';
+    let replyText = responsePayload.ok ? String(responsePayload.reply||'') : '';
+    { const seen=new Set(); replyText=replyText.split(/(?<=[।.!?])\s+/).filter(seg=>{const k=seg.trim().toLowerCase().replace(/\s+/g,' '); if(!k||seen.has(k))return false; seen.add(k); return true;}).join(' '); if(responsePayload.ok){responsePayload.reply=replyText; responsePayload.message=replyText;} }
     const productCards = responsePayload.ok ? buildChatProductCards(productsList, question, replyText, resolvedProduct, bucket) : [];
+    if (productCards.length && /(ছবি.*(নেই|পাঠানো যাচ্ছে না|available নেই)|no photo|photo.*not available)/i.test(replyText)) { replyText=isRomanBangla?'Ji, chobi shoho product card pathalam, dekhun.':'জি, ছবিসহ প্রোডাক্ট কার্ড পাঠালাম, দেখুন।'; responsePayload.reply=replyText; responsePayload.message=replyText; }
     if (productCards.length) { responsePayload.productCards = productCards; responsePayload.suggestedProducts = productCards; }
     const phoneToStore =
       !isOtherCustomerProbe
