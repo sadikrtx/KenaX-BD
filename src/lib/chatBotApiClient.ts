@@ -472,7 +472,7 @@ export async function recordBotOrderLink(payload: {
 // pic map (id/commentId/commenterId/PSID -> CDN URL) into any item that
 // has no picture yet. Throttled + localStorage-cached; never overwrites
 // an existing picture, never touches unread/timestamps.
-const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v1';
+const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v2';
 let profilePicMapCache: { at: number; pics: Record<string, string> } | null = null;
 async function fetchProfilePicMap(): Promise<Record<string, string>> {
   const now = Date.now();
@@ -488,14 +488,19 @@ async function fetchProfilePicMap(): Promise<Record<string, string>> {
     }
   } catch {}
   try {
+    // v22: explicit 25s budget -- the default 10s aborted while the Worker
+    // ran its inline backfill before answering, so the map never arrived.
     const res = await backendFetch('/api/messenger/webhook?profile_pics=1', {
       headers: { Accept: 'application/json', ...getEnvApiHeaders() },
-    });
+    }, 25_000);
     if (res.ok && isJsonContentResponse(res)) {
       const data = await res.json().catch(() => null);
       const pics = data?.pics && typeof data.pics === 'object' ? data.pics : {};
-      profilePicMapCache = { at: now, pics };
-      try { window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache)); } catch {}
+      // Never cache an empty map: it would suppress retries for 60s.
+      if (Object.keys(pics).length) {
+        profilePicMapCache = { at: now, pics };
+        try { window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache)); } catch {}
+      }
       return pics;
     }
   } catch {}
@@ -515,12 +520,17 @@ async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(me
       const pic = pics[String(k || '').trim()];
       if (pic) return { ...c, profilePictureUrl: pic };
     }
-    // Cached comment id may carry the other Page-id prefix form.
-    const cid = String(anyC.commentId || String(c.id || '').replace(/^comment-/, '') || '');
-    const suffix = cid.includes('_') ? cid.slice(cid.indexOf('_') + 1) : '';
-    if (suffix) {
+    // Cached comment id may carry the other Page-id prefix form, or only
+    // the suffix after the underscore (comment-<suffix> / bare suffix).
+    const candidates = [anyC.commentId, c.id, ...(Array.isArray(c.mergedIds) ? c.mergedIds : [])];
+    for (const cand of candidates) {
+      const cid = String(cand || '').trim().replace(/^comment-/, '');
+      const suffix = cid.includes('_') ? cid.slice(cid.indexOf('_') + 1) : cid;
+      if (!suffix) continue;
+      const direct = pics[suffix] || pics[`comment-${suffix}`];
+      if (direct) return { ...c, profilePictureUrl: direct };
       for (const [k, pic] of Object.entries(pics)) {
-        if (k.endsWith(`_${suffix}`) || k === `comment-${suffix}`) return { ...c, profilePictureUrl: pic };
+        if (k.endsWith(`_${suffix}`)) return { ...c, profilePictureUrl: pic };
       }
     }
     return c;

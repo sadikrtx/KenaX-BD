@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v21-commentpic-picmap-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v22-commentpic-picmap-fast-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -977,7 +977,16 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       // (v20 diagnostics picFresh:4). TEST-only pic map (conversation id /
       // comment id / commenter id / PSID -> public CDN picture URL only, no
       // names/messages) lets the frontend merge fresh pics into that fallback.
-      try { await runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'profile_pics', auth: { ok: false, reason: 'profile_pics_trigger' }, source: 'diagnostics' }); } catch {}
+      // v22: do NOT await the decoupled backfill here. source:'diagnostics'
+      // gives it a 25s+15s sequential budget (store load alone >5s), while
+      // the frontend pic-map fetch times out at 10s -- every browser fetch
+      // aborted and comment rows kept the S initial although this endpoint
+      // returned the map fine to a patient client. Pics already in the
+      // store are what the map serves; refresh them in the background.
+      try {
+        const bg = runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'profile_pics', auth: { ok: false, reason: 'profile_pics_trigger' }, source: 'diagnostics' }).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(bg);
+      } catch {}
       const store = await loadConversationsStore(env, targetEnv, fetchImpl);
       const pics = {};
       for (const conv of store.items || []) {
@@ -987,6 +996,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           const k = String(key || '').trim();
           if (k) pics[k] = pic;
         }
+        // Cached frontend rows may carry only the comment suffix id form.
+        const cid = String(conv.commentId || String(conv.id || '').replace(/^comment-/, '') || '');
+        const suffix = cid.includes('_') ? cid.slice(cid.indexOf('_') + 1) : '';
+        if (suffix) { pics[suffix] = pic; pics[`comment-${suffix}`] = pic; }
       }
       return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics }, 200, request);
     }
