@@ -3999,7 +3999,15 @@ export async function handleAiAndChatRoutes({
       const _cols=[resolvedProduct.color,...(Array.isArray(resolvedProduct.colors)?resolvedProduct.colors:[]),...(Array.isArray(resolvedProduct.variants)?resolvedProduct.variants.map(v=>v?.color||v?.name):[])].filter(Boolean);
       const _uniqCols=[...new Set(_cols.map((c)=>String(c).trim()).filter(Boolean))];
       const _colHay=_uniqCols.join(' ').toLowerCase();
-      const _seenCol=detectedColor;
+      // Whole-word colour from the vision description only, earliest
+      // mention wins (substring matched 'red' inside 'embroidered').
+      const _desc=(question.split('ছবির বর্ণনা:')[1]||'').split('। এই ছবির')[0].toLowerCase();
+      let _seenCol=null; let _seenPos=Infinity;
+      for (const _c of COLOR_MAP) for (const _k of _c.keys) {
+        const _pos=/^[a-z ]+$/.test(_k) ? _desc.search(new RegExp('\\b'+_k.replace(/ /g,'\\s+')+'\\b')) : _desc.indexOf(_k);
+        if (_pos>=0 && _pos<_seenPos) { _seenPos=_pos; _seenCol=_c; }
+      }
+      if (!_seenCol) _seenCol=detectedColor;
       const _colOk=_seenCol ? _seenCol.keys.some((k)=>_colHay.includes(k)) : null;
       const _stockN=Number.isFinite(Number(resolvedProduct.stock))?Number(resolvedProduct.stock):null;
       const _inStock=!resolvedProduct.manualOutOfStock && (_stockN===null || _stockN>0);
