@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v62-restriction-cooldown-vision-keys-takeover-resume-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v63-comment-keyword-auto-reply-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -773,6 +773,127 @@ async function backfillCommentReactions({ env, kvPrefix, targetEnv, fetchImpl = 
   return debug;
 }
 
+
+// v63 comment keyword auto-reply (TEST matching; production untouched).
+// Rules CRUD contract from frontend chatBotApiClient:
+// GET/POST /api/admin/comments/keyword-rules, PUT/DELETE .../:id
+// {keyword, matchType:contains|exact|startsWith, replyText, enabled,
+//  priority, hideOnMatch}. Persisted in KV per bucket.
+function normalizeKeywordText(v) {
+  return String(v || '').normalize('NFC').toLowerCase()
+    .replace(/[।.,!?;:'"()\[\]{}<>|\\/@#\$%\^&\*\+=~`_-]+/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+function sanitizeKeywordRule(raw, existing) {
+  const now = new Date().toISOString();
+  const matchType = ['contains','exact','startsWith'].includes(raw?.matchType) ? raw.matchType : (existing?.matchType || 'contains');
+  const priority = Math.min(999, Math.max(1, Math.floor(Number(raw?.priority ?? existing?.priority ?? 1)) || 1));
+  return {
+    id: String(existing?.id || raw?.id || `kw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`),
+    keyword: String(raw?.keyword ?? existing?.keyword ?? '').trim().slice(0, 120),
+    matchType,
+    replyText: String(raw?.replyText ?? existing?.replyText ?? '').trim().slice(0, 2000),
+    enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : (existing ? existing.enabled !== false : true),
+    priority,
+    hideOnMatch: raw?.hideOnMatch !== undefined ? Boolean(raw.hideOnMatch) : Boolean(existing?.hideOnMatch),
+    ...(raw?.createdBy || existing?.createdBy ? { createdBy: String(raw?.createdBy || existing.createdBy).slice(0,80) } : {}),
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+    ...(existing?.lastMatchedAt ? { lastMatchedAt: existing.lastMatchedAt } : {}),
+    matchCount: Number(existing?.matchCount || 0) || 0,
+  };
+}
+async function loadKeywordRules(env, kvPrefix) {
+  if (!env?.INTEGRATIONS_KV) return null;
+  try {
+    const raw = await env.INTEGRATIONS_KV.get(kvPrefix + 'comment_keyword_rules', { type: 'json' });
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.rules) ? raw.rules : []);
+    return list.map(r => sanitizeKeywordRule(r, r)).filter(r => r.id && r.keyword && r.replyText)
+      .sort((a,b) => (a.priority-b.priority) || String(a.createdAt).localeCompare(String(b.createdAt)));
+  } catch { return []; }
+}
+async function saveKeywordRules(env, kvPrefix, rules) {
+  await env.INTEGRATIONS_KV.put(kvPrefix + 'comment_keyword_rules', JSON.stringify(rules.slice(0, 200)));
+}
+function matchKeywordRule(rules, text) {
+  const hay = normalizeKeywordText(text);
+  if (!hay) return null;
+  for (const rule of rules || []) {
+    if (rule.enabled === false) continue;
+    const needle = normalizeKeywordText(rule.keyword);
+    if (!needle) continue;
+    const hit = rule.matchType === 'exact' ? hay === needle
+      : rule.matchType === 'startsWith' ? (hay === needle || hay.startsWith(needle + ' '))
+      : hay.includes(needle);
+    if (hit) return rule;
+  }
+  return null;
+}
+async function resolveKeywordRule({ env, kvPrefix, targetEnv, text }) {
+  if (targetEnv === 'production') return null; // v63 TEST only
+  const rules = await loadKeywordRules(env, kvPrefix);
+  return rules ? matchKeywordRule(rules, text) : null;
+}
+async function hideCommentOnMatch(env, kvPrefix, commentId, fetchImpl = fetch) {
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken) return { ok: false, error: 'messenger_not_configured' };
+  const ids = [String(commentId), altCommentId(cfg, commentId)].filter((v,i,a)=>v&&a.indexOf(v)===i);
+  let error = '';
+  for (const id of ids) {
+    try {
+      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(id)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.pageAccessToken}` },
+        body: JSON.stringify({ is_hidden: true }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.success !== false) return { ok: true, usedCommentId: id };
+      error = String(data?.error?.message || ('Graph HTTP ' + resp.status)).slice(0,220);
+    } catch (e) { error = String(e?.message || e).slice(0,220); }
+  }
+  return { ok: false, error };
+}
+// Send once per comment (KV claim; released on failure so poll retry can
+// deliver), then hideOnMatch + rule stats. Returns send result + hide info.
+async function sendKeywordCommentReply({ env, kvPrefix, commentId, rule, fetchImpl = fetch }) {
+  const claimKey = `${kvPrefix}comment_keyword_reply:${commentId}`;
+  if (env?.INTEGRATIONS_KV) {
+    const claimed = await env.INTEGRATIONS_KV.get(claimKey).catch(() => null);
+    if (claimed) return { ok: false, duplicate: true, error: 'keyword_reply_already_claimed' };
+    await env.INTEGRATIONS_KV.put(claimKey, String(Date.now()), { expirationTtl: 604800 }).catch(() => {});
+  }
+  const r = await sendCommentReply(env, kvPrefix, commentId, rule.replyText, fetchImpl);
+  if (!r.ok && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.delete(claimKey).catch(() => {});
+  let hide = null;
+  if (r.ok && rule.hideOnMatch) hide = await hideCommentOnMatch(env, kvPrefix, r.usedCommentId || commentId, fetchImpl);
+  try {
+    const rules = await loadKeywordRules(env, kvPrefix);
+    if (rules) {
+      const hit = rules.find(x => x.id === rule.id);
+      if (hit) { hit.matchCount = (Number(hit.matchCount)||0) + 1; hit.lastMatchedAt = new Date().toISOString(); await saveKeywordRules(env, kvPrefix, rules); }
+    }
+  } catch {}
+  return { ...r, ...(hide ? { hideOk: hide.ok, ...(hide.error ? { hideError: hide.error } : {}) } : {}) };
+}
+function tagKeywordBotMessage(conv, rule, sendResult) {
+  if (!conv || !rule) return;
+  conv.keywordMatched = rule.keyword;
+  conv.keywordRuleId = rule.id;
+  const b = [...(conv.messages || [])].reverse().find(x => x.sender === 'bot' && x.text === String(rule.replyText).normalize('NFC'))
+    || [...(conv.messages || [])].reverse().find(x => x.sender === 'bot');
+  if (b) {
+    b.channel = 'comment';
+    b.keywordRuleId = rule.id;
+    b.keywordMatched = rule.keyword;
+    b.answerSource = 'comment_keyword';
+    b.deliveryStatus = sendResult?.ok ? 'sent' : 'failed';
+    b.commentDelivered = Boolean(sendResult?.ok);
+    if (sendResult?.messageId) b.commentReplyId = sendResult.messageId;
+    if (sendResult && !sendResult.ok) b.commentError = String(sendResult.error || '').slice(0,300); else delete b.commentError;
+    if (sendResult?.hideOk !== undefined) b.commentHidden = Boolean(sendResult.hideOk);
+    if (sendResult?.hideError) b.commentHideError = String(sendResult.hideError).slice(0,220);
+  }
+}
+
 // Polling fallback: if Meta app-level feed webhook is not subscribed / not
 // delivering (page subscribed_apps alone does not create app webhook), pull
 // recent Page post comments via Graph and ingest them exactly like webhook
@@ -867,16 +988,26 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
         if (!cust) continue;
         replyActions++; debug.undelivered++;
         let aiResult = null;
+        // v63 keyword rule wins over general AI (TEST only).
+        const kwRuleRegen = await resolveKeywordRule({ env, kvPrefix, targetEnv, text: cust.text }).catch(() => null);
+        if (kwRuleRegen) {
+          await appendChatExchange(env, targetEnv, { conversationId: conv.id, customerName: conv.customerName || 'Facebook ক্রেতা', customerText: '', botReplyText: kwRuleRegen.replyText, forceBotMessage: true, channel: 'comment', channelLabel: 'কমেন্ট', isTest: targetEnv === 'test' }, request, fetchImpl).catch(() => {});
+          aiResult = { ok: true, reply: kwRuleRegen.replyText, appended: true, keywordRule: kwRuleRegen };
+        } else {
         try { aiResult = await generateAiReply({ conversationId: conv.id, message: cust.text, customerName: conv.customerName || 'Facebook ক্রেতা', customerExternalMessageId: conv.commentId, timestamp: cust.timestamp, channel: 'comment', isTest: targetEnv === 'test' }); }
         catch (e) { debug.retryResults.push({ commentId: conv.commentId, ok: false, stage: 'regenerate', error: String(e?.message || e).slice(0, 200) }); continue; }
+        }
         const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
         if (!replyText) { debug.retryResults.push({ commentId: conv.commentId, ok: false, stage: 'regenerate', error: 'ai_reply_empty' }); debug.error = debug.error || 'reply-regenerate: ai_reply_empty'; continue; }
         const existing = await findExistingCommentReply(cfg, conv.commentId, replyText, fetchImpl, conv.customerName);
-        const r = existing ? { ok: true, messageId: existing } : await sendCommentReply(env, kvPrefix, conv.commentId, replyText, fetchImpl);
+        const r = existing ? { ok: true, messageId: existing } : (aiResult?.keywordRule
+          ? await sendKeywordCommentReply({ env, kvPrefix, commentId: conv.commentId, rule: aiResult.keywordRule, fetchImpl })
+          : await sendCommentReply(env, kvPrefix, conv.commentId, replyText, fetchImpl));
         debug.regenerated++;
         try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const c2 = store.items.find(x => x.id === conv.id);
           if (c2) { const b = [...(c2.messages || [])].reverse().find(x => x.sender === 'bot' && x.text === replyText.normalize('NFC')) || [...(c2.messages || [])].reverse().find(x => x.sender === 'bot');
             if (b) { b.channel = 'comment'; b.commentDelivered = Boolean(r.ok); if (r.messageId) b.commentReplyId = r.messageId; if (!r.ok) b.commentError = String(r.error || '').slice(0, 200); else delete b.commentError; }
+            if (aiResult?.keywordRule) tagKeywordBotMessage(c2, aiResult.keywordRule, r);
             if (r.usedCommentId) c2.commentId = r.usedCommentId;
             await saveConversationsStore(env, targetEnv, store, fetchImpl); } } catch {}
         debug.retryResults.push({ commentId: conv.commentId, ok: Boolean(r.ok), stage: 'regenerate', error: r.ok ? '' : String(r.error || '').slice(0, 220) });
@@ -996,12 +1127,17 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
     if (existingIds.has(convId)) { debug.skippedSeen++; continue; }
     const customerName = String(c.from?.name || '').trim() || 'Facebook ক্রেতা';
     const tsIso = Number.isFinite(ts) ? new Date(ts).toISOString() : undefined;
+    // v63 keyword rule before general AI (TEST only).
+    const kwRule = await resolveKeywordRule({ env, kvPrefix, targetEnv, text }).catch(() => null);
     let aiResult = null;
-    if (typeof generateAiReply === 'function') { try { aiResult = await generateAiReply({ conversationId: convId, message: text, customerName, customerExternalMessageId: commentId, timestamp: tsIso, channel: 'comment', isTest: targetEnv === 'test' }); } catch {} }
+    if (kwRule) {
+      await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: commentId, botReplyText: kwRule.replyText, forceBotMessage: true, channel: 'comment', channelLabel: 'কমেন্ট', timestamp: tsIso, isTest: targetEnv === 'test' }, request, fetchImpl).catch(() => {});
+      aiResult = { ok: true, reply: kwRule.replyText, appended: true, keywordRule: kwRule };
+    } else if (typeof generateAiReply === 'function') { try { aiResult = await generateAiReply({ conversationId: convId, message: text, customerName, customerExternalMessageId: commentId, timestamp: tsIso, channel: 'comment', isTest: targetEnv === 'test' }); } catch {} }
     const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
     if (!aiResult?.appended) await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: commentId, timestamp: tsIso, isTest: targetEnv === 'test' }, request, fetchImpl);
     let sendResult = null;
-    if (replyText) { sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl); if (sendResult.ok) debug.aiReplied++; else debug.error = debug.error || ('reply: ' + String(sendResult.error || '').slice(0, 180)); }
+    if (replyText) { sendResult = aiResult?.keywordRule ? await sendKeywordCommentReply({ env, kvPrefix, commentId, rule: aiResult.keywordRule, fetchImpl }) : await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl); if (sendResult.ok) debug.aiReplied++; else debug.error = debug.error || ('reply: ' + String(sendResult.error || '').slice(0, 180)); }
     try { const store = await loadConversationsStore(env, targetEnv, fetchImpl); const conv = store.items.find(x => x.id === convId);
       if (conv) { conv.channel = 'comment'; conv.channelLabel = 'কমেন্ট'; conv.commentId = commentId; conv.postId = String(post.id || ''); conv.pageId = cfg.pageId; conv.customerName = customerName;
         if (fromId) conv.commenterId = fromId;
@@ -1012,6 +1148,7 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
         for (const m of conv.messages || []) if (m.externalMessageId === commentId) { m.channel = 'comment'; if (photo) { m.imageUrl = photo; m.attachments = [{ type: 'image', url: photo }]; } }
         if (replyText) { const b = [...(conv.messages || [])].reverse().find(x => x.sender === 'bot' && x.text === replyText.normalize('NFC')) || [...(conv.messages || [])].reverse().find(x => x.sender === 'bot');
           if (b) { b.channel = 'comment'; b.commentDelivered = Boolean(sendResult?.ok); if (sendResult?.messageId) b.commentReplyId = sendResult.messageId; if (sendResult && !sendResult.ok) b.commentError = String(sendResult.error || '').slice(0, 300); } }
+        if (aiResult?.keywordRule) tagKeywordBotMessage(conv, aiResult.keywordRule, sendResult);
         await saveConversationsStore(env, targetEnv, store, fetchImpl); existingIds.add(convId); } } catch {}
     // Dedupe only AFTER ingest, shared with webhook so no double reply.
     if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(`${kvPrefix}comment_id:${commentId}`, '1', { expirationTtl: 604800 }).catch(() => {});
@@ -1407,6 +1544,54 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     return jsonResponse({ ...result, version: COMMENT_RETRY_VERSION }, result.ok ? 200 : 502, request);
   }
 
+
+
+  // v63 comment keyword rules CRUD (frontend contract). Auth: admin
+  // bearer; TEST bucket + TEST-site Origin/Referer staff-session fallback
+  // (v61 precedent). Production: bearer required, unchanged.
+  if (pathname === '/api/admin/comments/keyword-rules' || pathname.startsWith('/api/admin/comments/keyword-rules/')) {
+    const auth = await authorizeAdminRequest(request, env, fetchImpl).catch(() => ({ ok: false, reason: 'auth_error' }));
+    if (!auth?.ok) {
+      const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
+      const testOrigin = ['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost);
+      if (targetEnv === 'production' || !testOrigin)
+        return jsonResponse({ ok: false, error: 'unauthorized', reason: String(auth?.reason || 'unauthorized') }, 401, request);
+    }
+    if (!env?.INTEGRATIONS_KV) return jsonResponse({ ok: false, error: 'kv_unavailable' }, 503, request);
+    const rules = await loadKeywordRules(env, kvPrefix);
+    const idPart = pathname.slice('/api/admin/comments/keyword-rules/'.length);
+    const ruleId = idPart ? decodeURIComponent(idPart) : '';
+    if (!ruleId && request.method === 'GET')
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, rules }, 200, request);
+    if (!ruleId && request.method === 'POST') {
+      const body = (await safeReadJson(request).catch(() => ({ ok: false })))?.data || {};
+      const rule = sanitizeKeywordRule(body, null);
+      if (!rule.keyword || !rule.replyText)
+        return jsonResponse({ ok: false, error: 'কীওয়ার্ড ও উত্তর দুটোই লাগবে' }, 400, request);
+      rules.push(rule);
+      await saveKeywordRules(env, kvPrefix, rules);
+      return jsonResponse({ ok: true, rule }, 200, request);
+    }
+    if (ruleId && (request.method === 'PUT' || request.method === 'PATCH')) {
+      const idx = rules.findIndex(r => r.id === ruleId);
+      if (idx < 0) return jsonResponse({ ok: false, error: 'রুল পাওয়া যায়নি' }, 404, request);
+      const body = (await safeReadJson(request).catch(() => ({ ok: false })))?.data || {};
+      const rule = sanitizeKeywordRule(body, rules[idx]);
+      if (!rule.keyword || !rule.replyText)
+        return jsonResponse({ ok: false, error: 'কীওয়ার্ড ও উত্তর দুটোই লাগবে' }, 400, request);
+      rules[idx] = rule;
+      await saveKeywordRules(env, kvPrefix, rules);
+      return jsonResponse({ ok: true, rule }, 200, request);
+    }
+    if (ruleId && request.method === 'DELETE') {
+      const idx = rules.findIndex(r => r.id === ruleId);
+      if (idx < 0) return jsonResponse({ ok: false, error: 'রুল পাওয়া যায়নি' }, 404, request);
+      rules.splice(idx, 1);
+      await saveKeywordRules(env, kvPrefix, rules);
+      return jsonResponse({ ok: true }, 200, request);
+    }
+    return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, request);
+  }
 
   // v28: comment Like/unlike (112 contract). Route never existed, so the
   // generic admin auth answered "unauthorized" (missing_bearer staff
@@ -2419,7 +2604,18 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           } catch {}
         }
         let aiResult = null;
-        if (aiAllowed) {
+        // v63 keyword rule before general AI; aiAllowed gate keeps
+        // takeover/AI-off/blocked silent exactly like AI replies.
+        const kwRule = aiAllowed ? await resolveKeywordRule({ env, kvPrefix, targetEnv, text }).catch(() => null) : null;
+        if (kwRule) {
+          await appendChatExchange(env, targetEnv, {
+            conversationId: convId, customerName, customerText: text,
+            customerExternalMessageId: commentId, botReplyText: kwRule.replyText,
+            forceBotMessage: true, channel: 'comment', channelLabel: 'কমেন্ট',
+            timestamp: tsIso, isTest: targetEnv === 'test',
+          }, request, fetchImpl).catch(() => {});
+          aiResult = { ok: true, reply: kwRule.replyText, appended: true, keywordRule: kwRule };
+        } else if (aiAllowed) {
           try {
             aiResult = await generateAiReply({
               conversationId: convId, message: text, customerName,
@@ -2438,8 +2634,11 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         }
         let sendResult = null;
         if (replyText) {
-          sendResult = await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl);
+          sendResult = aiResult?.keywordRule
+            ? await sendKeywordCommentReply({ env, kvPrefix, commentId, rule: aiResult.keywordRule, fetchImpl })
+            : await sendCommentReply(env, kvPrefix, commentId, replyText, fetchImpl);
           if (sendResult.ok) aiReplied++;
+          else debug.skipped.push('comment_reply_failed:' + String(sendResult.error || '').slice(0, 120));
         }
         try {
           const store = await loadConversationsStore(env, targetEnv, fetchImpl);
@@ -2464,6 +2663,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 if (sendResult && !sendResult.ok) botMsg.commentError = String(sendResult.error || '').slice(0, 300);
               }
             }
+            if (aiResult?.keywordRule) tagKeywordBotMessage(c, aiResult.keywordRule, sendResult);
             await saveConversationsStore(env, targetEnv, store, fetchImpl);
           }
         } catch {}
