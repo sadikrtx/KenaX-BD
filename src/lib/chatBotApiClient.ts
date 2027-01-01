@@ -24,6 +24,7 @@ import {
   mergeDuplicateCustomerMemories,
   pickPreferredStaffName,
   purgeUnifiedBotTestConversations,
+  readCachedInboxSnapshot,
   reconcileUnifiedConversationFromServer,
   setUnifiedCustomerBlocked,
   setUnifiedHumanTakeover,
@@ -502,6 +503,8 @@ let profilePicMapCache: ({ at: number } & ProfilePicMapData) | null = null;
 let profilePicMapInFlight: Promise<boolean> | null = null;
 let freshMapSeq = 0;
 let freshMapAppliedSeq = 0;
+export const INBOX_FRESHNESS_UPDATED_EVENT = 'kenax-inbox-freshness-updated';
+
 let inboxFreshnessMeta: InboxFreshnessMeta = {
   adminAuthFailed: false,
   freshPayloadOk: false,
@@ -510,7 +513,24 @@ let inboxFreshnessMeta: InboxFreshnessMeta = {
   consecutiveFailures: 0,
   lastSuccessAt: 0,
   lastAttemptAt: 0,
+  checkInFlight: false,
+  checkStartedAt: 0,
+  lastSettledAt: 0,
 };
+
+function updateInboxFreshnessMeta(patch: Partial<InboxFreshnessMeta>): void {
+  inboxFreshnessMeta = {
+    ...inboxFreshnessMeta,
+    ...patch,
+  };
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(INBOX_FRESHNESS_UPDATED_EVENT, {
+        detail: { ...inboxFreshnessMeta },
+      })
+    );
+  }
+}
 
 export function getInboxFreshnessMeta(): InboxFreshnessMeta {
   return { ...inboxFreshnessMeta };
@@ -552,7 +572,11 @@ function refreshProfilePicMapInBackground(opts?: { force?: boolean }): Promise<b
     return Promise.resolve(false);
   }
   const seq = ++freshMapSeq;
-  inboxFreshnessMeta = { ...inboxFreshnessMeta, lastAttemptAt: now };
+  updateInboxFreshnessMeta({
+    lastAttemptAt: now,
+    checkInFlight: true,
+    checkStartedAt: now,
+  });
   profilePicMapInFlight = (async () => {
     let debug: Record<string, unknown> = { at: new Date().toISOString() };
     let didUpdate = false;
@@ -573,14 +597,19 @@ function refreshProfilePicMapInBackground(opts?: { force?: boolean }): Promise<b
         debug.threads = extracted.threads.length;
         debug.hasRecentThreadsField = extracted.hasRecentThreadsField;
         debug.matchedKey = extracted.matchedKey;
-        inboxFreshnessMeta = {
-          ...inboxFreshnessMeta,
+        const settledAt = Date.now();
+        updateInboxFreshnessMeta({
           freshPayloadOk: true,
           freshHasThreadsField: extracted.hasRecentThreadsField,
           freshMatchedKey: extracted.matchedKey,
-          consecutiveFailures: 0,
-          lastSuccessAt: Date.now(),
-        };
+          consecutiveFailures: extracted.hasRecentThreadsField || !inboxFreshnessMeta.adminAuthFailed
+            ? 0
+            : inboxFreshnessMeta.consecutiveFailures,
+          lastSuccessAt: settledAt,
+          checkInFlight: false,
+          checkStartedAt: 0,
+          lastSettledAt: settledAt,
+        });
         // Never cache an empty map: it would suppress retries.
         const hasAnyData =
           Object.keys(pics).length > 0 ||
@@ -620,22 +649,33 @@ function refreshProfilePicMapInBackground(opts?: { force?: boolean }): Promise<b
           }
         }
       } else {
-        inboxFreshnessMeta = {
-          ...inboxFreshnessMeta,
+        updateInboxFreshnessMeta({
           freshPayloadOk: false,
           consecutiveFailures: inboxFreshnessMeta.consecutiveFailures + 1,
-        };
+          checkInFlight: false,
+          checkStartedAt: 0,
+          lastSettledAt: Date.now(),
+        });
       }
     } catch (e) {
       debug.error = String((e as Error)?.message || e).slice(0, 160);
-      inboxFreshnessMeta = {
-        ...inboxFreshnessMeta,
+      updateInboxFreshnessMeta({
         freshPayloadOk: false,
         consecutiveFailures: inboxFreshnessMeta.consecutiveFailures + 1,
-      };
+        checkInFlight: false,
+        checkStartedAt: 0,
+        lastSettledAt: Date.now(),
+      });
     } finally {
       try { window.localStorage.setItem('kenax_pic_map_debug_v1', JSON.stringify(debug)); } catch {}
       profilePicMapInFlight = null;
+      if (inboxFreshnessMeta.checkInFlight) {
+        updateInboxFreshnessMeta({
+          checkInFlight: false,
+          checkStartedAt: 0,
+          lastSettledAt: Date.now(),
+        });
+      }
     }
     return didUpdate;
   })();
@@ -733,8 +773,15 @@ function applyCachedPicsPostsAndThreads<T extends { items: ChatBotConversation[]
 
 async function applyProfilePicMap<T extends { items: ChatBotConversation[]; total?: number }>(
   merged: T,
-  opts?: { allowPersistCache?: boolean; forceRefresh?: boolean }
+  opts?: { allowPersistCache?: boolean; forceRefresh?: boolean; awaitRefresh?: boolean }
 ): Promise<T> {
+  // On manual refresh or 401 fallback, await the fresh feed directly so callers
+  // receive the newest threads & settled freshness metadata in a single pass.
+  if (opts?.awaitRefresh) {
+    await refreshProfilePicMapInBackground({ force: opts.forceRefresh });
+    const { result } = applyCachedPicsPostsAndThreads(merged, Boolean(opts?.allowPersistCache));
+    return result;
+  }
   // Fast non-blocking first paint: apply cached pics/posts/threads synchronously,
   // and kick off the fresh fetch in the background (deduped, 10s throttle).
   const { result } = applyCachedPicsPostsAndThreads(merged, Boolean(opts?.allowPersistCache));
@@ -783,9 +830,13 @@ export async function fetchChatBotConversations(params: {
   if (params.includeTest) qs.set('includeTest', 'true');
   if (params.onlyTest) qs.set('onlyTest', 'true');
 
-  if (!headers['Authorization']) {
-    inboxFreshnessMeta = { ...inboxFreshnessMeta, adminAuthFailed: true };
-  }
+  const attemptStartedAt = Date.now();
+  updateInboxFreshnessMeta({
+    lastAttemptAt: attemptStartedAt,
+    checkInFlight: true,
+    checkStartedAt: attemptStartedAt,
+    ...(!headers['Authorization'] ? { adminAuthFailed: true } : {}),
+  });
 
   try {
     let res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
@@ -798,18 +849,22 @@ export async function fetchChatBotConversations(params: {
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
       calibrateFromResponse(res, serverData);
-      inboxFreshnessMeta = {
-        ...inboxFreshnessMeta,
+      const settledAt = Date.now();
+      updateInboxFreshnessMeta({
         adminAuthFailed: false,
         consecutiveFailures: 0,
-        lastSuccessAt: Date.now(),
-      };
+        lastSuccessAt: settledAt,
+        checkInFlight: false,
+        checkStartedAt: 0,
+        lastSettledAt: settledAt,
+      });
       const serverItems = Array.isArray(serverData.items)
         ? serverData.items.map((item: ChatBotConversation) => normalizeConversationProfilePicture(item))
         : [];
       const merged = await applyProfilePicMap(mergeConversationsWithUnified(serverItems, params), {
         allowPersistCache: isUnfilteredPageOne,
         forceRefresh: params.forceFresh,
+        awaitRefresh: Boolean(params.forceFresh),
       });
       if (isUnfilteredPageOne) {
         cacheInboxSnapshot(merged.items);
@@ -817,18 +872,37 @@ export async function fetchChatBotConversations(params: {
       return merged;
     }
     if (res.status === 401 || res.status === 403) {
-      inboxFreshnessMeta = { ...inboxFreshnessMeta, adminAuthFailed: true };
+      updateInboxFreshnessMeta({
+        adminAuthFailed: true,
+        checkInFlight: false,
+        checkStartedAt: 0,
+        lastSettledAt: Date.now(),
+      });
+    } else {
+      updateInboxFreshnessMeta({
+        consecutiveFailures: inboxFreshnessMeta.consecutiveFailures + 1,
+        checkInFlight: false,
+        checkStartedAt: 0,
+        lastSettledAt: Date.now(),
+      });
     }
   } catch {
-    inboxFreshnessMeta = {
-      ...inboxFreshnessMeta,
+    updateInboxFreshnessMeta({
       consecutiveFailures: inboxFreshnessMeta.consecutiveFailures + 1,
-    };
+      checkInFlight: false,
+      checkStartedAt: 0,
+      lastSettledAt: Date.now(),
+    });
   }
-  return await applyProfilePicMap(mergeConversationsWithUnified(null, params), {
-    allowPersistCache: isUnfilteredPageOne,
-    forceRefresh: params.forceFresh,
-  });
+  const cachedFallback = readCachedInboxSnapshot();
+  return await applyProfilePicMap(
+    mergeConversationsWithUnified(cachedFallback.length > 0 ? cachedFallback : null, params),
+    {
+      allowPersistCache: isUnfilteredPageOne,
+      forceRefresh: params.forceFresh,
+      awaitRefresh: Boolean(params.forceFresh || inboxFreshnessMeta.adminAuthFailed),
+    }
+  );
 }
 
 export async function fetchSingleChatBotConversation(

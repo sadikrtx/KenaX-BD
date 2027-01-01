@@ -47,6 +47,7 @@ import {
   getUnifiedConversationById,
   getUnifiedConversationByPhone,
   isJsonContentResponse,
+  markUnifiedCustomerReceipt,
   reconcileUnifiedConversationFromServer,
   recordStorefrontChatExchange,
   setUnifiedHumanTakeover,
@@ -105,6 +106,7 @@ import {
 import { ChatProductCardRow } from './chat/ChatProductCardRow';
 import {
   ComposerReplyStrip,
+  MessageStatusRow,
   ReplyQuoteBlock,
   SwipeReplyMessageWrapper,
 } from './chat/MessageInteractionPrimitives';
@@ -112,8 +114,11 @@ import {
   buildMessageQuoteSnapshot,
   decideAiAutoReaction,
   mergeMessageReactions,
+  mergeMessageReceiptFields,
   normalizeMessageReactions,
+  normalizeStorefrontQuoteSender,
   resolveMessageQuote,
+  resolveOutgoingMessageStatus,
   toggleMessageReactionList,
 } from '../lib/chatMessageInteractions';
 import type {
@@ -194,6 +199,11 @@ interface ChatMessage {
   rawTimestamp?: string;
   seq?: number;
   status?: 'sent' | 'delivered' | 'read';
+  deliveryStatus?: 'sending' | 'sent' | 'delivered' | 'seen' | 'failed';
+  deliveredAt?: string;
+  readAt?: string;
+  seenAt?: string;
+  readStatus?: 'sent' | 'delivered' | 'read';
   sourceBot?: string;
   sourceBotLabel?: string;
   staffName?: string;
@@ -767,8 +777,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const rawTs = String(m.rawTimestamp || m.timestamp || getCalibratedNowIso());
       const cleanStaffName = isStaff ? 'সাপোর্ট টিম' : undefined;
       const msgCards = normalizeMessageProductCards(m);
-      const mappedQuote = resolveMessageQuote(m);
+      const rawQuote = resolveMessageQuote(m);
+      const mappedQuote = rawQuote ? normalizeStorefrontQuoteSender(rawQuote) : undefined;
       const mappedReactions = normalizeMessageReactions(m);
+      const receiptPatch = mergeMessageReceiptFields(undefined, m);
       return {
         id: m.id,
         sender,
@@ -779,7 +791,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         rawTimestamp: rawTs,
         seq: typeof m.seq === 'number' ? m.seq : undefined,
         timestamp: formatDhakaTime(rawTs),
-        status: 'read',
+        ...receiptPatch,
         ...(msgCards.length > 0
           ? { suggestedProducts: msgCards, productCards: msgCards }
           : {}),
@@ -864,11 +876,21 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               mergedCards.length > 0 && existingCards.length === 0;
             const nextSectionTitle =
               incoming.productSectionTitle || existing.productSectionTitle;
-            const nextReplyTo = incoming.replyTo || existing.replyTo;
+            const rawMergedQuote = incoming.replyTo || existing.replyTo;
+            const nextReplyTo = rawMergedQuote
+              ? normalizeStorefrontQuoteSender(rawMergedQuote)
+              : undefined;
             const nextReactions = mergeMessageReactions(
               existing.messageReactions,
               incoming.messageReactions
             );
+            const mergedReceipts = mergeMessageReceiptFields(existing, incoming);
+            const receiptChanged =
+              mergedReceipts.deliveryStatus !== existing.deliveryStatus ||
+              mergedReceipts.deliveredAt !== existing.deliveredAt ||
+              mergedReceipts.seenAt !== existing.seenAt ||
+              mergedReceipts.readAt !== existing.readAt ||
+              mergedReceipts.readStatus !== existing.readStatus;
             const reactionsChanged =
               JSON.stringify(nextReactions) !== JSON.stringify(existing.messageReactions || []);
             const quoteChanged = Boolean(incoming.replyTo && !existing.replyTo);
@@ -881,10 +903,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               cardsNewlyAdded ||
               quoteChanged ||
               reactionsChanged ||
+              receiptChanged ||
               nextSectionTitle !== existing.productSectionTitle
             ) {
               next[matchIdx] = {
                 ...existing,
+                ...mergedReceipts,
                 id: nextId,
                 rawTimestamp: nextRawTs,
                 timestamp: nextFormattedTs,
@@ -932,7 +956,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       if (conv) {
         const nextTakeover = Boolean(conv.humanTakeover);
         setIsHumanTakeoverActive((prev) => (prev === nextTakeover ? prev : nextTakeover));
-        if (conv.messages?.length) mergeThreadMessages(conv.messages, true);
+        if (conv.messages?.length) {
+          mergeThreadMessages(conv.messages, true);
+          const hasIncomingSupport = conv.messages.some((m) => m.sender !== 'customer');
+          if (hasIncomingSupport) {
+            markUnifiedCustomerReceipt(
+              conv.id,
+              activeChatModal === 'ai_bot' ? 'seen' : 'delivered'
+            );
+          }
+        }
       }
     };
 
@@ -1047,6 +1080,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       void pollServer();
     };
     if (activeChatModal === 'ai_bot') {
+      if (resolvedId) {
+        markUnifiedCustomerReceipt(resolvedId, 'seen');
+      }
       void pollServer();
       pollTimer = window.setInterval(pollServer, 4000);
       window.addEventListener('focus', onFocusPoll);
@@ -4194,7 +4230,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 ref={aiScrollRef}
                 data-no-translate="true"
                 data-chat-content="true"
-                className="flex-1 p-3 overflow-y-auto space-y-3 bg-[#F8FAFC] dark:bg-slate-950 flex flex-col"
+                className="flex-1 p-3 overflow-y-auto overflow-x-hidden space-y-3 bg-[#F8FAFC] dark:bg-slate-950 flex flex-col"
               >
                 {/* Animated Brand Logo Header */}
                 <div className="flex flex-col items-center justify-center pt-2 pb-1">
@@ -4206,7 +4242,18 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   </div>
                 </div>
 
-                {aiMessages.map((msg, mIdx) => {
+                {(() => {
+                  const receiptPhoneCanon = canonicalizeBdPhone(
+                    widgetCustomerPhone || currentCustomer?.mobile || currentCustomer?.phone || ''
+                  );
+                  const activeUnifiedConvForReceipts =
+                    (serverConversationId ? getUnifiedConversationById(serverConversationId) : null) ||
+                    (receiptPhoneCanon ? getUnifiedConversationByPhone(receiptPhoneCanon) : null);
+                  const latestCustomerOutgoingId = [...aiMessages]
+                    .reverse()
+                    .find((m) => m.sender === 'customer' && m.id !== 'ai-welcome-lang')?.id;
+
+                  return aiMessages.map((msg, mIdx) => {
                   if (msg.id === 'ai-welcome-lang') {
                     return null;
                   }
@@ -4215,7 +4262,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   const msgReactions = normalizeMessageReactions(msg);
                   const activeActorEmoji =
                     msgReactions.find((r) => r.actorId === storefrontCustomerActorId)?.emoji || null;
-                  const msgQuote = resolveMessageQuote(msg);
+                  const rawMsgQuote = resolveMessageQuote(msg);
+                  const msgQuote = rawMsgQuote
+                    ? normalizeStorefrontQuoteSender(rawMsgQuote)
+                    : undefined;
                   const bubbleAlign: 'left' | 'right' = msg.sender === 'customer' ? 'right' : 'left';
 
                   return (
@@ -4648,7 +4698,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       );
                       if (msgCards.length === 0) return null;
                       return (
-                        <div className="w-full max-w-full">
+                        <div data-no-swipe-reply="true" className="w-full max-w-full">
                           <ChatProductCardRow
                             cards={msgCards}
                             mode="storefront"
@@ -4665,10 +4715,23 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     })()}
                     <div className={`flex items-center gap-1.5 mt-0.5 px-1 ${msg.sender === 'customer' ? 'justify-end' : 'justify-start'}`}>
                       <span className="text-[9px] text-slate-400">{msg.timestamp}</span>
+                      {msg.sender === 'customer' && msg.id === latestCustomerOutgoingId && (
+                        <>
+                          <span aria-hidden="true" className="text-[9px] text-slate-300">·</span>
+                          <MessageStatusRow
+                            receipt={resolveOutgoingMessageStatus(msg, {
+                              channel: 'website',
+                              perspective: 'storefront',
+                              conv: activeUnifiedConvForReceipts,
+                            })}
+                          />
+                        </>
+                      )}
                     </div>
                   </div>
                   );
-                })}
+                });
+                })()}
 
                 {/* 5. INLINE MOBILE-FIRST ORDER FORM (TEAL #0F766E + MARIGOLD ACCENTS) */}
                 {(activeOrderProduct || orderCartItems.length > 0) && !isOrderBoxMinimized && (() => {

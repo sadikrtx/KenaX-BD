@@ -7,7 +7,9 @@ import {
   Phone,
   Copy,
   Check,
-  CheckCheck,
+  Hand,
+  Sparkles,
+  UserRound,
   MoreVertical,
   Paperclip,
   Smile,
@@ -58,6 +60,7 @@ import {
   fetchXadikServerOutboxStatus,
   getInboxFreshnessMeta,
   hideCommentApi,
+  INBOX_FRESHNESS_UPDATED_EVENT,
   linkOrderToCommentApi,
   markConversationRead,
   releaseConversationToBot,
@@ -79,6 +82,7 @@ import {
   dedupeConversationMessages,
   filterAndSearchConversations,
   markUnifiedConversationRead,
+  markUnifiedStaffDelivered,
   mergeConversationsWithUnified,
   mergeDuplicateCustomerThreads,
   patchUnifiedCommentConversationState,
@@ -91,6 +95,7 @@ import {
 } from '../../../lib/chatBotUnifiedSync';
 import {
   getInboxFreshnessNotice,
+  INBOX_CHECKING_NOTICE_DELAY_MS,
   mergeFreshMessagesNewestWins,
   type InboxFreshnessNotice,
 } from '../../../lib/inboxFreshMerge';
@@ -120,6 +125,7 @@ import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { ChatProductCardRow } from '../../chat/ChatProductCardRow';
 import {
   ComposerReplyStrip,
+  MessageStatusRow,
   ReplyQuoteBlock,
   SwipeReplyMessageWrapper,
 } from '../../chat/MessageInteractionPrimitives';
@@ -128,6 +134,7 @@ import {
   mergeMessageReactions,
   normalizeMessageReactions,
   resolveMessageQuote,
+  resolveOutgoingMessageStatus,
   toggleMessageReactionList,
 } from '../../../lib/chatMessageInteractions';
 import type {
@@ -767,6 +774,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   // poll started; apply any result newer than the last APPLIED one.
   const lastAppliedSeqRef = useRef(0);
   const loadInFlightRef = useRef(false);
+  const pendingFreshReloadRef = useRef(false);
   const syncInFlightRef = useRef(false);
   const didInitialAutoSelectRef = useRef(false);
   const mountTimeMsRef = useRef<number>(Date.now());
@@ -1140,6 +1148,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       if (seq >= lastAppliedSeqRef.current && !opts?.silent) {
         setLoading(false);
       }
+      if (pendingFreshReloadRef.current) {
+        pendingFreshReloadRef.current = false;
+        window.setTimeout(() => {
+          void loadList({ silent: true });
+        }, 0);
+      }
     }
   }, [initialOpenConversationId, activeChannel]);
 
@@ -1208,7 +1222,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   useEffect(() => {
     const onUpdated = () => {
-      if (loadInFlightRef.current) return;
+      if (loadInFlightRef.current) {
+        pendingFreshReloadRef.current = true;
+        return;
+      }
       // Allow sound immediately on live unified updates even before initial server poll finished
       hasHydratedServerOnceRef.current = true;
       void loadList({ silent: true });
@@ -1225,6 +1242,36 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       window.removeEventListener(XADIK_SYNC_STATUS_EVENT, onSyncStatus);
     };
   }, [loadList, xadikSnap?.widgetId]);
+
+  // Honest, self-clearing connection indicator: only show "সংযোগ যাচাই হচ্ছে…" after >=2s in flight
+  useEffect(() => {
+    let delayTimer: number | null = null;
+    const clearDelayTimer = () => {
+      if (delayTimer !== null) {
+        window.clearTimeout(delayTimer);
+        delayTimer = null;
+      }
+    };
+    const syncFreshnessNotice = () => {
+      const meta = getInboxFreshnessMeta();
+      setFreshnessNotice(getInboxFreshnessNotice(meta));
+      clearDelayTimer();
+      if (meta.checkInFlight && meta.checkStartedAt && meta.checkStartedAt > 0) {
+        const remaining = INBOX_CHECKING_NOTICE_DELAY_MS - (Date.now() - meta.checkStartedAt);
+        if (remaining > 0) {
+          delayTimer = window.setTimeout(() => {
+            setFreshnessNotice(getInboxFreshnessNotice(getInboxFreshnessMeta()));
+          }, remaining + 30);
+        }
+      }
+    };
+    syncFreshnessNotice();
+    window.addEventListener(INBOX_FRESHNESS_UPDATED_EVENT, syncFreshnessNotice);
+    return () => {
+      clearDelayTimer();
+      window.removeEventListener(INBOX_FRESHNESS_UPDATED_EVENT, syncFreshnessNotice);
+    };
+  }, []);
 
   // Fresh inbox poll (12s while visible; paused when hidden, resumes immediately on return)
   useEffect(() => {
@@ -1752,6 +1799,25 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     document.addEventListener('visibilitychange', checkAndMarkVisibleSeen);
     return () => document.removeEventListener('visibilitychange', checkAndMarkVisibleSeen);
   }, [isCommentsView, activeConv, mobileShowThread, markConvSeenNow]);
+
+  // Prompt 123: Stamp honest app-side delivery receipt when admin loads/receives a website customer message
+  useEffect(() => {
+    if (isCommentsView || !activeConv || isCommentConversation(activeConv)) return;
+    const ch = resolveConversationChannel(activeConv);
+    if (ch !== 'website') return;
+    const hasUndeliveredCustomer = (activeConv.messages || []).some(
+      (m) =>
+        m.sender === 'customer' &&
+        !m.deliveredAt &&
+        !m.seenAt &&
+        !m.readAt &&
+        m.readStatus !== 'delivered' &&
+        m.readStatus !== 'read'
+    );
+    if (hasUndeliveredCustomer) {
+      markUnifiedStaffDelivered(activeConv.id);
+    }
+  }, [isCommentsView, activeConv?.id, activeConv?.messages?.length]);
 
   const handleSelectConversation = async (conv: ChatBotConversation) => {
     selectedConvMetaRef.current = {
@@ -2660,17 +2726,33 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   </span>
                 </p>
                 {freshnessNotice.show && !isCommentsView && (
-                  <p
+                  <div
                     data-testid="inbox-freshness-notice"
                     data-no-translate="true"
-                    className={`text-[11px] leading-tight mt-0.5 truncate ${
+                    className={`flex items-center gap-1.5 text-[11px] leading-tight mt-0.5 ${
                       freshnessNotice.tone === 'warning'
                         ? 'text-amber-700 dark:text-amber-300'
                         : 'text-[#64748B] dark:text-slate-400'
                     }`}
                   >
-                    {freshnessNotice.text}
-                  </p>
+                    {freshnessNotice.tone === 'muted' && (
+                      <span
+                        aria-hidden="true"
+                        className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-pulse shrink-0"
+                      />
+                    )}
+                    <span className="truncate">{freshnessNotice.text}</span>
+                    {freshnessNotice.tone === 'warning' && (
+                      <button
+                        type="button"
+                        data-testid="inbox-freshness-retry"
+                        onClick={() => void loadList({ forceFresh: true })}
+                        className="shrink-0 underline underline-offset-2 font-semibold text-amber-800 dark:text-amber-200 hover:text-amber-950 dark:hover:text-white cursor-pointer"
+                      >
+                        আবার চেষ্টা
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -3479,7 +3561,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 </div>
               </div>
 
-              {/* Compact Floating AI Active / Human Takeover Strip (KenaX Orange Brand Tint) */}
+              {/* Compact Content-Fitted Floating Pill Banner (Prompt 123 Section D) */}
               <>
               {(() => {
                 const handoverState = resolveAutoAiHandoverState(
@@ -3499,43 +3581,51 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     currentStaff
                   );
                   return (
-                    <div className="px-3 sm:px-5 pt-2.5 pb-1 bg-[#F8FAFC] dark:bg-slate-950/60 shrink-0">
+                    <div className="min-h-[48px] px-3 sm:px-5 pt-2 pb-1 bg-[#F8FAFC] dark:bg-slate-950/60 flex items-center justify-center shrink-0">
                       <div
                         data-testid="inbox-handler-banner"
-                        className="w-full min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-white via-[#FAFBFD] to-[#FFF7ED]/75 dark:from-slate-900/95 dark:via-slate-800/90 dark:to-orange-950/25 border border-[#E2E8F0] dark:border-slate-700/80 shadow-[0_2px_10px_rgba(15,23,42,0.05)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.28)] flex items-center justify-between gap-2 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] transition-all duration-300"
+                        className="w-fit max-w-full min-h-[36px] pl-1.5 pr-1.5 py-1 rounded-full bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/80 shadow-[0_4px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_14px_rgba(0,0,0,0.34)] flex items-center gap-2 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] transition-all duration-300"
                       >
-                        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          className="inline-flex items-center gap-1.5 min-w-0 pl-0.5"
+                        >
                           <span
                             aria-hidden="true"
-                            className="w-2 h-2 rounded-full bg-[#0F766E] dark:bg-teal-400 shrink-0"
-                          />
-                          <span className="text-[12.5px] font-semibold text-[#0F172A] dark:text-slate-100 truncate">
+                            className="w-6 h-6 rounded-full bg-teal-50 dark:bg-teal-950/70 border border-teal-200/80 dark:border-teal-700/50 text-[#0F766E] dark:text-teal-300 flex items-center justify-center shrink-0"
+                          >
+                            <UserRound className="w-3.5 h-3.5" strokeWidth={2.2} />
+                          </span>
+                          <span className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-100 truncate max-w-[112px] sm:max-w-[160px]">
                             {bannerStaffName}
                           </span>
                           {handoverState.isTimerActive ? (
                             <span
                               data-testid="inbox-handover-countdown"
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-[#FED7AA] dark:border-orange-500/30 text-[11px] font-semibold text-[#C2410C] dark:text-orange-300 tabular-nums shrink-0"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-[#FED7AA] dark:border-orange-500/30 text-[10.5px] font-semibold text-[#C2410C] dark:text-orange-300 tabular-nums shrink-0"
                             >
-                              <Clock className="w-3 h-3 shrink-0" />
+                              <Clock className="w-2.5 h-2.5 shrink-0" />
                               <span>{formatHandoverCountdownBn(handoverState.remainingMs)}</span>
                             </span>
                           ) : handoverState.waitingForCustomer ? (
-                            <span className="hidden sm:inline-flex items-center text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate">
+                            <span className="hidden sm:inline-flex items-center text-[11px] font-medium text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
                               · উত্তরের অপেক্ষায়
                             </span>
                           ) : (
-                            <span className="hidden sm:inline-flex items-center text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate">
+                            <span className="hidden sm:inline-flex items-center text-[11px] font-medium text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
                               · AI বিরত
                             </span>
                           )}
-                        </div>
+                        </span>
+                        <span aria-hidden="true" className="w-px h-4 bg-slate-200 dark:bg-slate-700 shrink-0" />
                         <button
                           type="button"
                           onClick={handleReleaseToBot}
-                          className="min-h-[40px] sm:min-h-[32px] px-3.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#FB923C] hover:to-[#DC4A0F] text-white text-[12px] font-semibold shadow-[0_2px_8px_rgba(234,88,12,0.22)] transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
+                          className="min-h-[36px] sm:min-h-[30px] px-2.5 sm:px-3 rounded-full bg-[#EA580C] hover:bg-[#DC4A0F] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 shadow-[0_2px_6px_rgba(234,88,12,0.22)] transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
                         >
-                          AI চালু করুন
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                          <span>AI চালু করুন</span>
                         </button>
                       </div>
                     </div>
@@ -3549,31 +3639,43 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     xadikDisplayBotName
                   );
                 return (
-                  <div className="px-3 sm:px-5 pt-2.5 pb-1 bg-[#F8FAFC] dark:bg-slate-950/60 shrink-0">
+                  <div className="min-h-[48px] px-3 sm:px-5 pt-2 pb-1 bg-[#F8FAFC] dark:bg-slate-950/60 flex items-center justify-center shrink-0">
                     <div
                       data-testid="inbox-handler-banner"
-                      className="w-full min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#FFF7ED]/95 via-[#FFFAF5]/95 to-[#FFEDD5]/70 dark:from-orange-950/35 dark:via-slate-900/95 dark:to-orange-950/20 border border-[#FED7AA]/90 dark:border-orange-500/30 shadow-[0_2px_10px_rgba(234,88,12,0.07)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.28)] flex items-center justify-between gap-2 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] transition-all duration-300"
+                      className="w-fit max-w-full min-h-[36px] pl-1.5 pr-1.5 py-1 rounded-full bg-white/92 dark:bg-slate-900/92 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/80 shadow-[0_4px_14px_rgba(15,23,42,0.08)] dark:shadow-[0_4px_14px_rgba(0,0,0,0.34)] flex items-center gap-2 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] transition-all duration-300"
                     >
-                      <span className="inline-flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-                        <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                          <span className="animate-pulse absolute inline-flex h-full w-full rounded-full bg-[#F97316] opacity-70" />
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-[#EA580C]" />
+                      <span
+                        role="status"
+                        aria-live="polite"
+                        className="inline-flex items-center gap-1.5 min-w-0 pl-0.5"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="relative w-6 h-6 rounded-full bg-[#FFF7ED] dark:bg-orange-950/60 border border-[#FED7AA]/90 dark:border-orange-500/35 text-[#EA580C] dark:text-orange-400 flex items-center justify-center shrink-0"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" strokeWidth={2.2} />
+                          <span className="absolute -bottom-0.5 -right-0.5 flex h-2 w-2">
+                            <span className="animate-pulse absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500 ring-1 ring-white dark:ring-slate-900" />
+                          </span>
                         </span>
-                        <span className="text-[12.5px] font-semibold text-[#9A3412] dark:text-orange-200 whitespace-nowrap shrink-0">
+                        <span className="text-[12px] font-semibold text-[#0F172A] dark:text-slate-100 whitespace-nowrap shrink-0">
                           AI সক্রিয়
                         </span>
                         {aiBannerLabel && (
-                          <span className="text-[11.5px] font-medium text-[#C2410C]/75 dark:text-orange-300/75 truncate">
+                          <span className="hidden sm:inline text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate max-w-[130px]">
                             · {aiBannerLabel}
                           </span>
                         )}
                       </span>
+                      <span aria-hidden="true" className="w-px h-4 bg-slate-200 dark:bg-slate-700 shrink-0" />
                       <button
                         type="button"
                         onClick={() => void handleTakeOver()}
-                        className="min-h-[40px] sm:min-h-[32px] px-3.5 rounded-xl bg-white/95 dark:bg-slate-900/90 border border-[#FDBA74] dark:border-orange-500/40 text-[#C2410C] dark:text-orange-200 hover:bg-[#EA580C] hover:text-white hover:border-[#EA580C] dark:hover:bg-[#EA580C] dark:hover:text-white text-[12px] font-semibold shadow-[0_1px_3px_rgba(234,88,12,0.1)] transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
+                        className="min-h-[36px] sm:min-h-[30px] px-2.5 sm:px-3 rounded-full bg-[#FFF7ED] dark:bg-orange-950/40 border border-[#FED7AA] dark:border-orange-500/35 text-[#C2410C] dark:text-orange-200 hover:bg-[#EA580C] hover:text-white hover:border-[#EA580C] dark:hover:bg-[#EA580C] dark:hover:text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
                       >
-                        নিজে হ্যান্ডেল করুন
+                        <Hand className="w-3.5 h-3.5 shrink-0" strokeWidth={2.1} />
+                        <span>নিজে হ্যান্ডেল করুন</span>
                       </button>
                     </div>
                   </div>
@@ -3587,10 +3689,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   onScroll={handleMessagesContainerScroll}
                   data-no-translate="true"
                   data-chat-content="true"
-                  className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll px-3.5 sm:px-6 py-4 bg-[#F8FAFC] dark:bg-slate-950/60"
+                  className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden admin-sidebar-scroll px-3.5 sm:px-6 py-4 bg-[#F8FAFC] dark:bg-slate-950/60"
                 >
                   <div ref={messagesContentRef} className="space-y-4">
-                    {dedupeConversationMessages(activeConv.messages || []).map((msg) => {
+                    {(() => {
+                      const dedupedThreadMsgs = dedupeConversationMessages(activeConv.messages || []);
+                      const latestOutgoingMsgId = [...dedupedThreadMsgs]
+                        .reverse()
+                        .find((m) => m.sender !== 'customer')?.id;
+                      return dedupedThreadMsgs.map((msg) => {
                       const isCustomer = msg.sender === 'customer';
                       const anyMsg = msg as ChatBotMessage & { eventType?: string };
                       const isXadikMerchantHuman =
@@ -3765,7 +3872,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             );
                             if (msgCards.length === 0) return null;
                             return (
-                              <div className={`w-full flex justify-end ${msgCards.length > 1 ? 'max-w-full sm:max-w-[88%]' : 'max-w-[92%] sm:max-w-[78%]'}`}>
+                              <div
+                                data-no-swipe-reply="true"
+                                className={`w-full flex justify-end ${msgCards.length > 1 ? 'max-w-full sm:max-w-[88%]' : 'max-w-[92%] sm:max-w-[78%]'}`}
+                              >
                                 <ChatProductCardRow
                                   cards={msgCards}
                                   mode="admin"
@@ -3776,10 +3886,19 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           })()}
                           </SwipeReplyMessageWrapper>
 
-                          <div className="flex items-center gap-1 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
+                          <div className="flex items-center gap-1.5 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
                             <span>{formatShortTime(msg.timestamp)}</span>
-                            {!isCustomer && (
-                              <CheckCheck className="w-3.5 h-3.5 text-sky-500" />
+                            {!isCustomer && msg.id === latestOutgoingMsgId && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <MessageStatusRow
+                                  receipt={resolveOutgoingMessageStatus(msg, {
+                                    channel: activeChForThread,
+                                    perspective: 'admin',
+                                    conv: activeConv,
+                                  })}
+                                />
+                              </>
                             )}
                           </div>
                         </>
@@ -3809,7 +3928,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           {bubbleContent}
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                     <div ref={messagesEndRef} />
                   </div>
                 </div>
@@ -3841,8 +3961,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               {/* Pending Image Preview Strip */}
               {attachedImage && (
                 <div className="px-4 py-2 border-t border-[#EEF2F7] bg-[#FAFBFD] dark:bg-slate-900 flex items-center gap-2.5">
-                  <div className="relative w-12 h-12 rounded-lg overflow-hidden border border-[#E5EAF1] shrink-0">
-                    <img src={attachedImage} alt="preview" className="w-full h-full object-cover" />
+                  <div className="relative h-14 min-w-[48px] max-w-[120px] rounded-lg overflow-hidden border border-[#E5EAF1] dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                    <img src={attachedImage} alt="preview" className="h-full w-auto max-w-full object-contain" />
                   </div>
                   <div className="text-xs text-[#475569] flex items-center gap-1.5 flex-1 min-w-0">
                     <ImageIcon className="w-3.5 h-3.5 shrink-0" />

@@ -1262,16 +1262,45 @@ export function markUnifiedConversationRead(
         : c,
       { staffName }
     );
+    const ch = String(c.channel || '').toLowerCase();
+    const isWebsiteConv =
+      ch !== 'messenger' &&
+      ch !== 'whatsapp' &&
+      ch !== 'comment' &&
+      !String(c.id || '').startsWith('messenger-') &&
+      !String(c.id || '').startsWith('wa-') &&
+      !String(c.id || '').startsWith('comment-');
+    const seenIso = seenEntry?.lastSeenIso || getCalibratedNowIso();
+    let messagesUpdated = false;
+    const nextMessages =
+      isWebsiteConv && Array.isArray(c.messages)
+        ? c.messages.map((m) => {
+            if (m.sender !== 'customer') return m;
+            if (m.seenAt || m.readAt || m.readStatus === 'read') return m;
+            messagesUpdated = true;
+            return {
+              ...m,
+              deliveredAt: m.deliveredAt || seenIso,
+              seenAt: seenIso,
+              readAt: seenIso,
+              readStatus: 'read' as const,
+              deliveryStatus: 'seen' as const,
+            };
+          })
+        : c.messages;
     const nextConv: ChatBotConversation = {
       ...c,
       unreadCount: 0,
+      ...(isWebsiteConv && !c.staffLastDeliveredAt ? { staffLastDeliveredAt: seenIso } : {}),
       ...(seenEntry?.lastSeenMessageId ? { lastSeenMessageId: seenEntry.lastSeenMessageId } : {}),
       ...(seenEntry?.lastSeenIso ? { lastSeenAt: seenEntry.lastSeenIso } : {}),
+      ...(messagesUpdated ? { messages: nextMessages } : {}),
     };
     if (
       (c.unreadCount || 0) !== 0 ||
       c.lastSeenAt !== nextConv.lastSeenAt ||
-      c.lastSeenMessageId !== nextConv.lastSeenMessageId
+      c.lastSeenMessageId !== nextConv.lastSeenMessageId ||
+      messagesUpdated
     ) {
       changed = true;
     }
@@ -1280,6 +1309,120 @@ export function markUnifiedConversationRead(
   });
   if (changed) saveUnifiedBotConversations(nextList);
   return updatedPrimary;
+}
+
+function isWebsiteOnlyConv(c: ChatBotConversation): boolean {
+  const ch = String(c.channel || '').toLowerCase();
+  return (
+    ch !== 'messenger' &&
+    ch !== 'whatsapp' &&
+    ch !== 'comment' &&
+    !String(c.id || '').startsWith('messenger-') &&
+    !String(c.id || '').startsWith('wa-') &&
+    !String(c.id || '').startsWith('comment-')
+  );
+}
+
+/**
+ * Stamps honest app-side delivery receipt when admin inbox receives/loads
+ * website customer messages. Never touches Messenger/WhatsApp threads.
+ */
+export function markUnifiedStaffDelivered(convId: string, receiptIso?: string): boolean {
+  if (!convId) return false;
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, convId);
+  const nowIso = receiptIso || getCalibratedNowIso();
+  let changed = false;
+  const nextList = list.map((c) => {
+    if (!isThreadMatchedBySelector(c, selector) || !isWebsiteOnlyConv(c)) return c;
+    let msgChanged = false;
+    const nextMsgs = (c.messages || []).map((m) => {
+      if (m.sender !== 'customer') return m;
+      if (m.deliveredAt || m.seenAt || m.readAt || m.readStatus === 'delivered' || m.readStatus === 'read') {
+        return m;
+      }
+      msgChanged = true;
+      return {
+        ...m,
+        deliveredAt: nowIso,
+        readStatus: 'delivered' as const,
+        deliveryStatus: 'delivered' as const,
+      };
+    });
+    const prevWm = Date.parse(c.staffLastDeliveredAt || '') || 0;
+    const nextWm = Date.parse(nowIso) || 0;
+    const wmChanged = nextWm > prevWm;
+    if (!msgChanged && !wmChanged) return c;
+    changed = true;
+    return {
+      ...c,
+      staffLastDeliveredAt: wmChanged ? nowIso : c.staffLastDeliveredAt,
+      messages: nextMsgs,
+    };
+  });
+  if (changed) saveUnifiedBotConversations(nextList);
+  return changed;
+}
+
+/**
+ * Stamps honest app-side receipt when the customer's storefront widget receives
+ * (delivered) or actively opens/views (seen) staff/AI messages in a website thread.
+ * Never touches Messenger/WhatsApp threads.
+ */
+export function markUnifiedCustomerReceipt(
+  convId: string,
+  mode: 'delivered' | 'seen',
+  receiptIso?: string
+): boolean {
+  if (!convId) return false;
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, convId);
+  const nowIso = receiptIso || getCalibratedNowIso();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  let changed = false;
+  const nextList = list.map((c) => {
+    if (!isThreadMatchedBySelector(c, selector) || !isWebsiteOnlyConv(c)) return c;
+    let msgChanged = false;
+    const nextMsgs = (c.messages || []).map((m) => {
+      if (m.sender === 'customer') return m;
+      if (mode === 'seen') {
+        if (m.seenAt || m.readAt || m.readStatus === 'read') return m;
+        msgChanged = true;
+        return {
+          ...m,
+          deliveredAt: m.deliveredAt || nowIso,
+          seenAt: nowIso,
+          readAt: nowIso,
+          readStatus: 'read' as const,
+          deliveryStatus: 'seen' as const,
+        };
+      }
+      if (m.deliveredAt || m.seenAt || m.readAt || m.readStatus === 'delivered' || m.readStatus === 'read') {
+        return m;
+      }
+      msgChanged = true;
+      return {
+        ...m,
+        deliveredAt: nowIso,
+        readStatus: 'delivered' as const,
+        deliveryStatus: 'delivered' as const,
+      };
+    });
+    const prevDelMs = Date.parse(c.customerLastDeliveredAt || '') || 0;
+    const prevSeenMs = Date.parse(c.customerLastSeenAt || '') || 0;
+    const delWmChanged = nowMs > prevDelMs;
+    const seenWmChanged = mode === 'seen' && nowMs > prevSeenMs;
+    if (!msgChanged && !delWmChanged && !seenWmChanged) return c;
+    changed = true;
+    return {
+      ...c,
+      ...(delWmChanged ? { customerLastDeliveredAt: nowIso } : {}),
+      ...(seenWmChanged ? { customerLastSeenAt: nowIso } : {}),
+      messages: nextMsgs,
+    };
+  });
+  if (changed) saveUnifiedBotConversations(nextList);
+  return changed;
 }
 
 export function flagUnifiedHumanRequest(convId: string): ChatBotConversation | null {

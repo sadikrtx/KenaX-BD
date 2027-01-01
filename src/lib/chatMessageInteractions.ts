@@ -413,3 +413,221 @@ export function toggleLocalCommentStaffReaction(
   }
   return next;
 }
+
+export type OutgoingReceiptState = 'sending' | 'failed' | 'sent' | 'delivered' | 'seen';
+
+export interface ResolvedOutgoingReceipt {
+  state: OutgoingReceiptState;
+  deliveredAt?: string;
+  seenAt?: string;
+}
+
+const RECEIPT_RANK: Record<OutgoingReceiptState, number> = {
+  failed: -1,
+  sending: 0,
+  sent: 1,
+  delivered: 2,
+  seen: 3,
+};
+
+function parseReceiptMs(raw?: string | number | null): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 1e12 ? raw : raw > 1e9 ? raw * 1000 : 0;
+  }
+  if (!raw) return 0;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function pickEarliestIso(a?: string, b?: string): string | undefined {
+  const aMs = parseReceiptMs(a);
+  const bMs = parseReceiptMs(b);
+  if (aMs > 0 && bMs > 0) return aMs <= bMs ? a : b;
+  if (aMs > 0) return a;
+  if (bMs > 0) return b;
+  return undefined;
+}
+
+type ReceiptMessageLike = Pick<
+  Partial<ChatBotMessage>,
+  'deliveryStatus' | 'deliveredAt' | 'readAt' | 'seenAt' | 'readStatus' | 'syncStatus' | 'timestamp'
+> & {
+  status?: string;
+  rawTimestamp?: string;
+};
+
+/**
+ * Monotonically merges message delivery/read receipt fields so status
+ * NEVER regresses backwards across polls, optimistic upgrades, or reloads.
+ */
+export function mergeMessageReceiptFields(
+  existing?: ReceiptMessageLike | null,
+  incoming?: ReceiptMessageLike | null
+): Pick<ChatBotMessage, 'deliveryStatus' | 'deliveredAt' | 'readAt' | 'seenAt' | 'readStatus'> {
+  const deliveredAt = pickEarliestIso(existing?.deliveredAt, incoming?.deliveredAt);
+  const seenAt = pickEarliestIso(
+    existing?.seenAt || existing?.readAt,
+    incoming?.seenAt || incoming?.readAt
+  );
+  const readAt = pickEarliestIso(existing?.readAt, incoming?.readAt) || seenAt;
+
+  const inferStatus = (m?: ReceiptMessageLike | null): OutgoingReceiptState | undefined => {
+    if (!m) return undefined;
+    if (m.deliveryStatus === 'failed' || m.syncStatus === 'failed') return 'failed';
+    if (m.seenAt || m.readAt || m.readStatus === 'read' || m.deliveryStatus === 'seen') return 'seen';
+    if (m.deliveredAt || m.readStatus === 'delivered' || m.deliveryStatus === 'delivered') return 'delivered';
+    if (m.deliveryStatus === 'sending' || m.syncStatus === 'sending') return 'sending';
+    if (m.deliveryStatus === 'sent' || m.readStatus === 'sent') return 'sent';
+    return undefined;
+  };
+
+  const aStatus = inferStatus(existing);
+  const bStatus = inferStatus(incoming);
+  let bestStatus: OutgoingReceiptState | undefined = aStatus;
+  if (bStatus) {
+    if (!bestStatus) {
+      bestStatus = bStatus;
+    } else if (RECEIPT_RANK[bStatus] > RECEIPT_RANK[bestStatus]) {
+      bestStatus = bStatus;
+    } else if (bestStatus === 'failed' && bStatus === 'sent') {
+      bestStatus = 'sent';
+    }
+  }
+  if (seenAt) bestStatus = 'seen';
+  else if (deliveredAt && (!bestStatus || RECEIPT_RANK[bestStatus] < RECEIPT_RANK.delivered)) {
+    bestStatus = 'delivered';
+  }
+
+  const readStatus: ChatBotMessage['readStatus'] | undefined =
+    bestStatus === 'seen'
+      ? 'read'
+      : bestStatus === 'delivered'
+        ? 'delivered'
+        : bestStatus === 'sent'
+          ? 'sent'
+          : undefined;
+
+  return {
+    ...(bestStatus ? { deliveryStatus: bestStatus } : {}),
+    ...(deliveredAt ? { deliveredAt } : {}),
+    ...(readAt ? { readAt } : {}),
+    ...(seenAt ? { seenAt } : {}),
+    ...(readStatus ? { readStatus } : {}),
+  };
+}
+
+/**
+ * Strictly honest outgoing message status resolver (Prompt 123 Section E).
+ *
+ * - Failed send NEVER shows Sent.
+ * - Sending/in-flight optimistic message shows Sending.
+ * - Messenger/WhatsApp: Delivered/Seen ONLY when real stored receipt fields exist
+ *   (from Muse's Worker). NEVER inferred from replies, polls, or timers.
+ * - Website/storefront: reads real app-side timestamps written when the opposite
+ *   side polls/loads (deliveredAt) or opens the thread (seenAt/readAt).
+ */
+export function resolveOutgoingMessageStatus(
+  msg: ReceiptMessageLike,
+  opts: {
+    channel: string;
+    perspective: 'admin' | 'storefront';
+    conv?: {
+      lastDeliveredAt?: string;
+      lastReadAt?: string;
+      lastSeenAt?: string;
+      customerLastDeliveredAt?: string;
+      customerLastSeenAt?: string;
+      staffLastDeliveredAt?: string;
+    } | null;
+  }
+): ResolvedOutgoingReceipt {
+  if (msg.deliveryStatus === 'failed' || msg.syncStatus === 'failed') {
+    return { state: 'failed' };
+  }
+  if (msg.deliveryStatus === 'sending' || msg.syncStatus === 'sending') {
+    return { state: 'sending' };
+  }
+
+  const ch = String(opts.channel || 'website').toLowerCase();
+  const isExternalChannel = ch === 'messenger' || ch === 'whatsapp';
+  const msgMs = parseReceiptMs(msg.rawTimestamp || msg.timestamp);
+  const conv = opts.conv;
+
+  const directSeenIso = msg.seenAt || msg.readAt;
+  const directDeliveredIso = msg.deliveredAt;
+
+  // Check explicit per-message receipt fields first (all channels)
+  if (directSeenIso || msg.readStatus === 'read' || msg.deliveryStatus === 'seen' || msg.status === 'read') {
+    return {
+      state: 'seen',
+      deliveredAt: directDeliveredIso || undefined,
+      seenAt: directSeenIso || undefined,
+    };
+  }
+  if (directDeliveredIso || msg.readStatus === 'delivered' || msg.deliveryStatus === 'delivered' || msg.status === 'delivered') {
+    // Allow conversation-level real read watermark to promote delivered -> seen
+    const readWatermark = isExternalChannel
+      ? conv?.lastReadAt
+      : opts.perspective === 'admin'
+        ? conv?.customerLastSeenAt
+        : conv?.lastSeenAt || conv?.lastReadAt;
+    const readWmMs = parseReceiptMs(readWatermark);
+    if (readWmMs > 0 && msgMs > 0 && readWmMs >= msgMs) {
+      return {
+        state: 'seen',
+        deliveredAt: directDeliveredIso || undefined,
+        seenAt: readWatermark,
+      };
+    }
+    return {
+      state: 'delivered',
+      deliveredAt: directDeliveredIso || undefined,
+    };
+  }
+
+  // Conversation-level real watermarks
+  const readWatermark = isExternalChannel
+    ? conv?.lastReadAt
+    : opts.perspective === 'admin'
+      ? conv?.customerLastSeenAt
+      : conv?.lastSeenAt || conv?.lastReadAt;
+  const readWmMs = parseReceiptMs(readWatermark);
+  if (readWmMs > 0 && msgMs > 0 && readWmMs >= msgMs) {
+    return {
+      state: 'seen',
+      seenAt: readWatermark,
+    };
+  }
+
+  const deliveredWatermark = isExternalChannel
+    ? conv?.lastDeliveredAt
+    : opts.perspective === 'admin'
+      ? conv?.customerLastDeliveredAt
+      : conv?.staffLastDeliveredAt;
+  const delWmMs = parseReceiptMs(deliveredWatermark);
+  if (delWmMs > 0 && msgMs > 0 && delWmMs >= msgMs) {
+    return {
+      state: 'delivered',
+      deliveredAt: deliveredWatermark,
+    };
+  }
+
+  return { state: 'sent' };
+}
+
+/**
+ * Keeps storefront quote identity rules honest: staff quotes display "সাপোর্ট টিম",
+ * AI/bot quotes display "সাপোর্ট" (never leaks internal engine names like XADIK AI).
+ */
+export function normalizeStorefrontQuoteSender(
+  quote: MessageQuoteSnapshot
+): MessageQuoteSnapshot {
+  if (quote.sender === 'staff' || quote.sender === 'support') {
+    return { ...quote, senderName: 'সাপোর্ট টিম' };
+  }
+  if (quote.sender === 'bot') {
+    return { ...quote, senderName: 'সাপোর্ট' };
+  }
+  return quote;
+}
+

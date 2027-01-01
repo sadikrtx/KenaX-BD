@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -408,9 +409,10 @@ const ChatPhotoThumbnailItem: React.FC<{
   photo: ResolvedPhotoItem;
   isCustomer: boolean;
   timestampLabel?: string;
+  compactGrid?: boolean;
   onOpen: () => void;
   onImageLoaded?: () => void;
-}> = ({ photo, isCustomer, timestampLabel, onOpen, onImageLoaded }) => {
+}> = ({ photo, isCustomer, timestampLabel, compactGrid = false, onOpen, onImageLoaded }) => {
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(photo.candidates.length === 0);
@@ -441,7 +443,13 @@ const ChatPhotoThumbnailItem: React.FC<{
       onClick={onOpen}
       data-testid="chat-photo-thumbnail"
       aria-label="ছবি বড় করে দেখুন"
-      className="group relative block w-full max-w-[280px] aspect-[4/3] max-h-[320px] rounded-2xl overflow-hidden border border-[#E5EAF1] dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:shadow-[0_6px_16px_rgba(15,23,42,0.12)] transition-shadow cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
+      className={`group relative flex items-center justify-center rounded-2xl overflow-hidden border border-[#E5EAF1] dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 shadow-[0_2px_8px_rgba(15,23,42,0.06)] hover:shadow-[0_6px_16px_rgba(15,23,42,0.12)] transition-shadow cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50 ${
+        compactGrid
+          ? 'w-full aspect-square max-h-[168px]'
+          : `w-auto max-w-[min(280px,72vw)] sm:max-w-[320px] max-h-[360px] ${
+              loaded ? 'min-w-[84px] min-h-[72px]' : 'w-[220px] sm:w-[248px] h-[176px]'
+            }`
+      }`}
     >
       {!loaded && (
         <div
@@ -468,9 +476,11 @@ const ChatPhotoThumbnailItem: React.FC<{
             setFailed(true);
           }
         }}
-        className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-[1.02] ${
-          loaded ? 'opacity-100' : 'opacity-0'
-        }`}
+        className={`${
+          compactGrid
+            ? 'w-full h-full object-contain'
+            : 'block w-auto h-auto max-w-full max-h-[360px] object-contain'
+        } transition-all duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`}
       />
     </button>
   );
@@ -503,13 +513,14 @@ export const ChatPhotoAttachmentGrid: React.FC<{
     );
   }
   return (
-    <div className="grid grid-cols-2 gap-1.5 max-w-[300px]">
+    <div className="grid grid-cols-2 gap-1.5 w-full max-w-[min(320px,78vw)]">
       {photos.map((photo, idx) => (
         <ChatPhotoThumbnailItem
           key={photo.id}
           photo={photo}
           isCustomer={isCustomer}
           timestampLabel={timestampLabel}
+          compactGrid
           onOpen={() => onOpenLightbox(idx)}
           onImageLoaded={onImageLoaded}
         />
@@ -556,14 +567,14 @@ export const ChatPhotoLightboxModal: React.FC<{
 
   const downloadableUrl = photo.originalUrl || currentSrc || '';
 
-  return (
+  const modalNode = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="ছবি প্রিভিউ"
       data-testid="chat-photo-lightbox"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/88 backdrop-blur-sm flex flex-col justify-between p-3 sm:p-5 select-none"
+      className="fixed inset-0 z-[9999] bg-black/88 backdrop-blur-sm flex flex-col justify-between p-3 sm:p-5 select-none"
     >
       {/* Top Bar */}
       <div
@@ -626,7 +637,7 @@ export const ChatPhotoLightboxModal: React.FC<{
       </div>
 
       {/* Center Image */}
-      <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-auto py-3">
+      <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-auto py-3 px-2 sm:px-6">
         {hasMultiple && (
           <button
             type="button"
@@ -664,7 +675,7 @@ export const ChatPhotoLightboxModal: React.FC<{
                 }
               }}
               style={{ transform: `scale(${zoom})` }}
-              className="max-h-[80vh] max-w-[92vw] object-contain rounded-xl transition-transform duration-200 shadow-2xl"
+              className="max-h-[calc(100dvh-140px)] max-w-[calc(100vw-32px)] sm:max-w-[calc(100vw-88px)] object-contain rounded-xl transition-transform duration-200 shadow-2xl"
             />
           )}
         </div>
@@ -693,4 +704,9 @@ export const ChatPhotoLightboxModal: React.FC<{
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };

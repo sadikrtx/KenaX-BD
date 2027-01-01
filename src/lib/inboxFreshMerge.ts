@@ -11,6 +11,7 @@ import {
   normalizeConversationProfilePicture,
   resolveConversationProfilePicture,
 } from './chatProfilePicture.ts';
+import { mergeMessageReceiptFields } from './chatMessageInteractions.ts';
 
 export const FRESH_THREAD_PAYLOAD_KEYS = [
   'recentThreads',
@@ -28,6 +29,9 @@ export interface InboxFreshnessMeta {
   consecutiveFailures: number;
   lastSuccessAt: number;
   lastAttemptAt: number;
+  checkInFlight?: boolean;
+  checkStartedAt?: number;
+  lastSettledAt?: number;
 }
 
 export interface InboxFreshnessNotice {
@@ -511,6 +515,7 @@ function mergeMessagePair(existing: ChatBotMessage, incoming: ChatBotMessage): C
     ...(asTrimmedString(next.profilePictureUrl || prev.profilePictureUrl)
       ? { profilePictureUrl: asTrimmedString(next.profilePictureUrl || prev.profilePictureUrl) }
       : {}),
+    ...mergeMessageReceiptFields(prev, next),
   };
 
   return merged;
@@ -753,6 +758,32 @@ function mergeConversationPair(
     ...(existing.postShareCount !== undefined && incoming.postShareCount === undefined
       ? { postShareCount: existing.postShareCount }
       : {}),
+    ...(() => {
+      const pickMaxIso = (a?: string, b?: string) => {
+        const am = parseTsMs(a);
+        const bm = parseTsMs(b);
+        if (am > 0 && bm > 0) return am >= bm ? a : b;
+        return am > 0 ? a : bm > 0 ? b : undefined;
+      };
+      const lastDeliveredAt = pickMaxIso(existing.lastDeliveredAt, incoming.lastDeliveredAt);
+      const lastReadAt = pickMaxIso(existing.lastReadAt, incoming.lastReadAt);
+      const customerLastDeliveredAt = pickMaxIso(
+        existing.customerLastDeliveredAt,
+        incoming.customerLastDeliveredAt
+      );
+      const customerLastSeenAt = pickMaxIso(existing.customerLastSeenAt, incoming.customerLastSeenAt);
+      const staffLastDeliveredAt = pickMaxIso(
+        existing.staffLastDeliveredAt,
+        incoming.staffLastDeliveredAt
+      );
+      return {
+        ...(lastDeliveredAt ? { lastDeliveredAt } : {}),
+        ...(lastReadAt ? { lastReadAt } : {}),
+        ...(customerLastDeliveredAt ? { customerLastDeliveredAt } : {}),
+        ...(customerLastSeenAt ? { customerLastSeenAt } : {}),
+        ...(staffLastDeliveredAt ? { staffLastDeliveredAt } : {}),
+      };
+    })(),
     mergedIds,
     messages,
   });
@@ -856,11 +887,25 @@ export function mergeFreshThreadsIntoInbox(
   };
 }
 
+export const INBOX_CHECKING_NOTICE_DELAY_MS = 2_000;
+
 /**
- * Quiet, honest Bangla degraded notice. Never emits raw English errors
- * (`missing_bearer`, `unauthorized`, HTTP status codes, etc.).
+ * Quiet, honest Bangla connection/freshness notice. Never emits raw English
+ * errors (`missing_bearer`, `unauthorized`, HTTP status codes, etc.).
+ *
+ * Rules:
+ * - Connected / fresh: hidden (no persistent banner).
+ * - Checking (`সংযোগ যাচাই হচ্ছে…`): ONLY while a real request is in flight
+ *   AND has been running for >= 2s (avoids flicker on normal polls, clears
+ *   immediately when settled).
+ * - Delayed / degraded (`নতুন মেসেজ আনতে দেরি হচ্ছে`): after >= 2 consecutive
+ *   failures, OR after a settled check where admin auth failed AND the
+ *   fallback feed genuinely lacks a threads payload.
  */
-export function getInboxFreshnessNotice(meta: InboxFreshnessMeta): InboxFreshnessNotice {
+export function getInboxFreshnessNotice(
+  meta: InboxFreshnessMeta,
+  nowMs: number = Date.now()
+): InboxFreshnessNotice {
   if (meta.consecutiveFailures >= 2) {
     return {
       show: true,
@@ -868,11 +913,23 @@ export function getInboxFreshnessNotice(meta: InboxFreshnessMeta): InboxFreshnes
       text: 'নতুন মেসেজ আনতে দেরি হচ্ছে',
     };
   }
-  if (meta.adminAuthFailed && !meta.freshHasThreadsField) {
+  if (
+    meta.checkInFlight &&
+    typeof meta.checkStartedAt === 'number' &&
+    meta.checkStartedAt > 0 &&
+    nowMs - meta.checkStartedAt >= INBOX_CHECKING_NOTICE_DELAY_MS
+  ) {
     return {
       show: true,
       tone: 'muted',
       text: 'সংযোগ যাচাই হচ্ছে…',
+    };
+  }
+  if (!meta.checkInFlight && meta.adminAuthFailed && !meta.freshHasThreadsField && meta.lastAttemptAt > 0) {
+    return {
+      show: true,
+      tone: 'warning',
+      text: 'নতুন মেসেজ আনতে দেরি হচ্ছে',
     };
   }
   return { show: false, tone: 'muted', text: '' };

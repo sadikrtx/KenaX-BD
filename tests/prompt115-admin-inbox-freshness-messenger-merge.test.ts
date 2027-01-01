@@ -282,6 +282,25 @@ function run() {
   });
   assert.equal(healthy.show, false);
 
+  const checkingSlow = getInboxFreshnessNotice(
+    {
+      adminAuthFailed: true,
+      freshPayloadOk: false,
+      freshHasThreadsField: false,
+      freshMatchedKey: null,
+      consecutiveFailures: 0,
+      lastSuccessAt: 0,
+      lastAttemptAt: 1000,
+      checkInFlight: true,
+      checkStartedAt: 1000,
+    },
+    3200
+  );
+  assert.equal(checkingSlow.show, true);
+  assert.equal(checkingSlow.tone, 'muted');
+  assert.equal(checkingSlow.text, 'সংযোগ যাচাই হচ্ছে…');
+  assert.doesNotMatch(checkingSlow.text, /missing_bearer|unauthorized|401|403/i);
+
   const authFallbackNoThreads = getInboxFreshnessNotice({
     adminAuthFailed: true,
     freshPayloadOk: true,
@@ -290,9 +309,11 @@ function run() {
     consecutiveFailures: 0,
     lastSuccessAt: Date.now(),
     lastAttemptAt: Date.now(),
+    checkInFlight: false,
   });
   assert.equal(authFallbackNoThreads.show, true);
-  assert.equal(authFallbackNoThreads.text, 'সংযোগ যাচাই হচ্ছে…');
+  assert.equal(authFallbackNoThreads.tone, 'warning');
+  assert.equal(authFallbackNoThreads.text, 'নতুন মেসেজ আনতে দেরি হচ্ছে');
   assert.doesNotMatch(authFallbackNoThreads.text, /missing_bearer|unauthorized|401|403/i);
 
   const delayed = getInboxFreshnessNotice({

@@ -1,20 +1,134 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { CornerUpLeft, Mic, Package, SmilePlus, X } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertCircle, Check, CheckCheck, Clock, CornerUpLeft, Mic, Package, SmilePlus, X } from 'lucide-react';
 import type {
   MessageQuoteSnapshot,
   MessageReactionEmoji,
   MessageReactionEntry,
 } from '../../types';
-import { toBanglaDigits } from '../../utils/formatters';
+import { formatDhakaTime, toBanglaDigits } from '../../utils/formatters';
 import {
   MESSAGE_REACTION_EMOJIS,
   summarizeMessageReactions,
+  type ResolvedOutgoingReceipt,
 } from '../../lib/chatMessageInteractions';
 
 const FONT_BN = "font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif]";
 const SWIPE_THRESHOLD_PX = 48;
 const SWIPE_MAX_PULL_PX = 76;
 const LONG_PRESS_MS = 420;
+const VIEWPORT_MARGIN_PX = 8;
+
+function computeFloatingPosition(
+  anchorRect: DOMRect,
+  floatingWidth: number,
+  floatingHeight: number,
+  align: 'left' | 'right',
+  gap = 8
+): { top: number; left: number; placedBelow: boolean } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 360;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 640;
+
+  let left = align === 'right' ? anchorRect.right - floatingWidth : anchorRect.left;
+  left = Math.max(VIEWPORT_MARGIN_PX, Math.min(left, vw - floatingWidth - VIEWPORT_MARGIN_PX));
+
+  const topAbove = anchorRect.top - floatingHeight - gap;
+  const topBelow = anchorRect.bottom + gap;
+  let top = topAbove;
+  let placedBelow = false;
+
+  if (topAbove < VIEWPORT_MARGIN_PX && topBelow + floatingHeight <= vh - VIEWPORT_MARGIN_PX) {
+    top = topBelow;
+    placedBelow = true;
+  } else if (topAbove < VIEWPORT_MARGIN_PX) {
+    top = Math.max(VIEWPORT_MARGIN_PX, Math.min(topBelow, vh - floatingHeight - VIEWPORT_MARGIN_PX));
+    placedBelow = top >= anchorRect.bottom;
+  }
+  top = Math.max(VIEWPORT_MARGIN_PX, Math.min(top, vh - floatingHeight - VIEWPORT_MARGIN_PX));
+
+  return { top, left, placedBelow };
+}
+
+export const MessageStatusRow: React.FC<{
+  receipt: ResolvedOutgoingReceipt;
+  className?: string;
+}> = ({ receipt, className = '' }) => {
+  const seenTimeLabel = (() => {
+    if (receipt.state !== 'seen' || !receipt.seenAt) return '';
+    const parsedMs = Date.parse(receipt.seenAt);
+    if (!Number.isFinite(parsedMs) || parsedMs <= 0) return '';
+    const formatted = formatDhakaTime(receipt.seenAt);
+    return formatted && formatted !== 'Invalid Date' ? formatted : '';
+  })();
+
+  if (receipt.state === 'sending') {
+    return (
+      <span
+        data-testid="message-status-row"
+        data-status-state="sending"
+        className={`${FONT_BN} inline-flex items-center gap-1 min-h-[16px] text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap ${className}`}
+      >
+        <Clock className="w-3 h-3 shrink-0" strokeWidth={2} />
+        <span>পাঠানো হচ্ছে…</span>
+      </span>
+    );
+  }
+
+  if (receipt.state === 'failed') {
+    return (
+      <span
+        data-testid="message-status-row"
+        data-status-state="failed"
+        className={`${FONT_BN} inline-flex items-center gap-1 min-h-[16px] text-[11px] font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap ${className}`}
+      >
+        <AlertCircle className="w-3 h-3 shrink-0" strokeWidth={2.2} />
+        <span>পাঠানো যায়নি</span>
+      </span>
+    );
+  }
+
+  if (receipt.state === 'seen') {
+    return (
+      <span
+        data-testid="message-status-row"
+        data-status-state="seen"
+        className={`${FONT_BN} inline-flex items-center gap-1 min-h-[16px] text-[11px] font-semibold text-[#EA580C] dark:text-orange-400 whitespace-nowrap tabular-nums ${className}`}
+      >
+        <CheckCheck className="w-3.5 h-3.5 shrink-0 text-[#EA580C] dark:text-orange-400" strokeWidth={2.2} />
+        <span>Seen</span>
+        {seenTimeLabel && (
+          <span className="font-normal text-slate-500 dark:text-slate-400">
+            · {seenTimeLabel}
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  if (receipt.state === 'delivered') {
+    return (
+      <span
+        data-testid="message-status-row"
+        data-status-state="delivered"
+        className={`${FONT_BN} inline-flex items-center gap-1 min-h-[16px] text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap ${className}`}
+      >
+        <CheckCheck className="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" strokeWidth={2.1} />
+        <span>Delivered</span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      data-testid="message-status-row"
+      data-status-state="sent"
+      className={`${FONT_BN} inline-flex items-center gap-1 min-h-[16px] text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap ${className}`}
+    >
+      <Check className="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" strokeWidth={2.2} />
+      <span>Sent</span>
+    </span>
+  );
+};
 
 export function scrollToQuotedMessage(messageId: string): boolean {
   if (typeof document === 'undefined' || !messageId) return false;
@@ -132,17 +246,39 @@ export const ComposerReplyStrip: React.FC<{
 
 export const ReactionPillPicker: React.FC<{
   align: 'left' | 'right';
+  anchorRef?: React.RefObject<HTMLElement | null>;
   activeEmoji?: string | null;
   onSelect: (emoji: MessageReactionEmoji) => void;
   onClose: () => void;
-}> = ({ align, activeEmoji, onSelect, onClose }) => {
+}> = ({ align, anchorRef, activeEmoji, onSelect, onClose }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+
+  const updatePosition = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const anchorEl = anchorRef?.current;
+    const floatingEl = ref.current;
+    if (!anchorEl) {
+      setCoords({ top: VIEWPORT_MARGIN_PX, left: VIEWPORT_MARGIN_PX });
+      return;
+    }
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const width = floatingEl?.offsetWidth || 268;
+    const height = floatingEl?.offsetHeight || 52;
+    const pos = computeFloatingPosition(anchorRect, width, height, align, 8);
+    setCoords({ top: pos.top, left: pos.left });
+  }, [anchorRef, align]);
+
+  useLayoutEffect(() => {
+    updatePosition();
+  }, [updatePosition]);
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent | TouchEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        onClose();
-      }
+      const target = e.target as Node;
+      if (ref.current?.contains(target)) return;
+      if (anchorRef?.current?.contains(target)) return;
+      onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -150,26 +286,37 @@ export const ReactionPillPicker: React.FC<{
         onClose();
       }
     };
+    const onScrollOrResize = () => {
+      onClose();
+    };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('touchstart', onPointerDown, { passive: true });
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('touchstart', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
     };
-  }, [onClose]);
+  }, [onClose, anchorRef]);
 
-  return (
+  const pickerNode = (
     <div
       ref={ref}
       role="dialog"
       aria-label="রিঅ্যাকশন বাছুন"
       data-testid="message-reaction-picker"
       onClick={(e) => e.stopPropagation()}
-      className={`absolute bottom-full mb-1.5 z-40 max-w-[calc(100vw-24px)] flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-[0_8px_24px_rgba(15,23,42,0.16)] ${
-        align === 'right' ? 'right-0' : 'left-0'
-      }`}
+      style={{
+        position: 'fixed',
+        top: coords ? `${coords.top}px` : '-9999px',
+        left: coords ? `${coords.left}px` : '-9999px',
+        visibility: coords ? 'visible' : 'hidden',
+      }}
+      className="z-[9999] max-w-[calc(100vw-16px)] flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-[0_10px_28px_rgba(15,23,42,0.22)] select-none"
     >
       {MESSAGE_REACTION_EMOJIS.map((emoji) => {
         const isActive = activeEmoji === emoji;
@@ -185,7 +332,7 @@ export const ReactionPillPicker: React.FC<{
               onSelect(emoji);
               onClose();
             }}
-            className={`w-8 h-8 rounded-full text-[18px] leading-none flex items-center justify-center transition-transform hover:scale-125 active:scale-95 cursor-pointer ${
+            className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-full text-[20px] leading-none flex items-center justify-center transition-transform hover:scale-115 active:scale-95 cursor-pointer touch-manipulation ${
               isActive
                 ? 'bg-[#FFF7ED] dark:bg-orange-950/60 ring-2 ring-[#EA580C]/60'
                 : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -197,6 +344,11 @@ export const ReactionPillPicker: React.FC<{
       })}
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(pickerNode, document.body);
+  }
+  return pickerNode;
 };
 
 export const MessageReactionBadge: React.FC<{
@@ -215,25 +367,49 @@ export const MessageReactionBadge: React.FC<{
   currentActorId,
 }) => {
   const [open, setOpen] = useState(false);
+  const badgeBtnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const [popCoords, setPopCoords] = useState<{ top: number; left: number } | null>(null);
+
+  const updatePopoverPosition = useCallback(() => {
+    if (typeof window === 'undefined' || !badgeBtnRef.current) return;
+    const anchorRect = badgeBtnRef.current.getBoundingClientRect();
+    const width = popRef.current?.offsetWidth || 208;
+    const height = popRef.current?.offsetHeight || 120;
+    const pos = computeFloatingPosition(anchorRect, width, height, align, 6);
+    setPopCoords({ top: pos.top, left: pos.left });
+  }, [align]);
+
+  useLayoutEffect(() => {
+    if (open) updatePopoverPosition();
+    else setPopCoords(null);
+  }, [open, updatePopoverPosition]);
 
   useEffect(() => {
     if (!open) return;
     const onOutside = (e: MouseEvent | TouchEvent) => {
-      if (popRef.current && !popRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const target = e.target as Node;
+      if (popRef.current?.contains(target)) return;
+      if (badgeBtnRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
+    const onScrollOrResize = () => {
+      setOpen(false);
+    };
     document.addEventListener('mousedown', onOutside);
     document.addEventListener('touchstart', onOutside, { passive: true });
     document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
     return () => {
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('touchstart', onOutside);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
     };
   }, [open]);
 
@@ -255,9 +431,68 @@ export const MessageReactionBadge: React.FC<{
     isMessengerChannel &&
     reactions.some((r) => r.deliveryStatus === 'pending_worker');
 
+  const popoverNode = open ? (
+    <div
+      ref={popRef}
+      role="dialog"
+      aria-label="কে কে রিঅ্যাক্ট করেছেন"
+      data-testid="message-reaction-popover"
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        position: 'fixed',
+        top: popCoords ? `${popCoords.top}px` : '-9999px',
+        left: popCoords ? `${popCoords.left}px` : '-9999px',
+        visibility: popCoords ? 'visible' : 'hidden',
+      }}
+      className={`${FONT_BN} z-[9999] w-52 max-w-[calc(100vw-16px)] rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-[0_12px_32px_rgba(15,23,42,0.22)] p-2.5`}
+    >
+      <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5 px-1">
+        রিঅ্যাকশন ({toBanglaDigits(summary.total)})
+      </p>
+      <ul className="space-y-1 max-h-40 overflow-y-auto">
+        {reactions.map((entry) => {
+          const isSelf = currentActorId && entry.actorId === currentActorId;
+          return (
+            <li
+              key={`${entry.actorId}-${entry.emoji}`}
+              className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/70"
+            >
+              <span className="text-[12px] font-medium text-slate-800 dark:text-slate-100 truncate">
+                {formatActorLabel(entry)}
+                {isSelf ? ' (আপনি)' : ''}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-[14px] leading-none">{entry.emoji}</span>
+                {isSelf && onToggleEmoji && (
+                  <button
+                    type="button"
+                    aria-label="রিঅ্যাকশন সরান"
+                    onClick={() => {
+                      onToggleEmoji(entry.emoji as MessageReactionEmoji);
+                      setOpen(false);
+                    }}
+                    className="text-[10.5px] text-rose-500 hover:underline cursor-pointer"
+                  >
+                    সরান
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {hasPendingWorker && (
+        <p className="mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[10.5px] leading-snug text-amber-700 dark:text-amber-400 px-1">
+          মেসেঞ্জার ডেলিভারি সিঙ্ক বাকি (Worker অপেক্ষমাণ)
+        </p>
+      )}
+    </div>
+  ) : null;
+
   return (
-    <div ref={popRef} className={`relative inline-flex ${align === 'right' ? 'justify-end' : 'justify-start'}`}>
+    <div className={`relative inline-flex ${align === 'right' ? 'justify-end' : 'justify-start'}`}>
       <button
+        ref={badgeBtnRef}
         type="button"
         data-testid="message-reaction-badge"
         aria-label={`রিঅ্যাকশন ${toBanglaDigits(summary.total)}`}
@@ -281,58 +516,10 @@ export const MessageReactionBadge: React.FC<{
         )}
       </button>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label="কে কে রিঅ্যাক্ট করেছেন"
-          data-testid="message-reaction-popover"
-          onClick={(e) => e.stopPropagation()}
-          className={`${FONT_BN} absolute bottom-full mb-1.5 z-50 w-52 max-w-[calc(100vw-24px)] rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-[0_10px_28px_rgba(15,23,42,0.18)] p-2.5 ${
-            align === 'right' ? 'right-0' : 'left-0'
-          }`}
-        >
-          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5 px-1">
-            রিঅ্যাকশন ({toBanglaDigits(summary.total)})
-          </p>
-          <ul className="space-y-1 max-h-40 overflow-y-auto">
-            {reactions.map((entry) => {
-              const isSelf = currentActorId && entry.actorId === currentActorId;
-              return (
-                <li
-                  key={`${entry.actorId}-${entry.emoji}`}
-                  className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/70"
-                >
-                  <span className="text-[12px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                    {formatActorLabel(entry)}
-                    {isSelf ? ' (আপনি)' : ''}
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <span className="text-[14px] leading-none">{entry.emoji}</span>
-                    {isSelf && onToggleEmoji && (
-                      <button
-                        type="button"
-                        aria-label="রিঅ্যাকশন সরান"
-                        onClick={() => {
-                          onToggleEmoji(entry.emoji as MessageReactionEmoji);
-                          setOpen(false);
-                        }}
-                        className="text-[10.5px] text-rose-500 hover:underline cursor-pointer"
-                      >
-                        সরান
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          {hasPendingWorker && (
-            <p className="mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[10.5px] leading-snug text-amber-700 dark:text-amber-400 px-1">
-              মেসেঞ্জার ডেলিভারি সিঙ্ক বাকি (Worker অপেক্ষমাণ)
-            </p>
-          )}
-        </div>
-      )}
+      {popoverNode &&
+        (typeof document !== 'undefined' && document.body
+          ? createPortal(popoverNode, document.body)
+          : popoverNode)}
     </div>
   );
 };
@@ -362,6 +549,8 @@ export const SwipeReplyMessageWrapper: React.FC<{
 }) => {
   const [dragX, setDragX] = useState(0);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [longPressActive, setLongPressActive] = useState(false);
+  const bubbleRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number; active: boolean; cancelled: boolean } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
 
@@ -377,12 +566,23 @@ export const SwipeReplyMessageWrapper: React.FC<{
   }, []);
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-no-swipe-reply="true"]')) {
+      touchStartRef.current = null;
+      return;
+    }
     const t = e.touches[0];
     if (!t) return;
     touchStartRef.current = { x: t.clientX, y: t.clientY, active: false, cancelled: false };
     clearLongPress();
     longPressTimerRef.current = window.setTimeout(() => {
       if (touchStartRef.current && !touchStartRef.current.active && !touchStartRef.current.cancelled) {
+        setLongPressActive(true);
+        if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+          try {
+            window.getSelection()?.removeAllRanges();
+          } catch {}
+        }
         setPickerOpen(true);
       }
     }, LONG_PRESS_MS);
@@ -409,6 +609,7 @@ export const SwipeReplyMessageWrapper: React.FC<{
     // Swipe right pulls toward reply for left bubbles; swipe left (or right) works smoothly for right bubbles
     const isIntentionalHorizontal = Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25;
     if (isIntentionalHorizontal) {
+      // Natural Messenger swipe: incoming/left drags right (dx > 0); own/right drags left (dx < 0)
       const pull =
         align === 'left'
           ? Math.max(0, Math.min(SWIPE_MAX_PULL_PX, dx))
@@ -428,6 +629,7 @@ export const SwipeReplyMessageWrapper: React.FC<{
       onReply();
     }
     setDragX(0);
+    window.setTimeout(() => setLongPressActive(false), 60);
   };
 
   const pullRatio = Math.min(1, Math.abs(dragX) / SWIPE_THRESHOLD_PX);
@@ -435,13 +637,16 @@ export const SwipeReplyMessageWrapper: React.FC<{
   return (
     <div
       data-chat-msg-id={msgId}
-      className={`group/msg relative flex flex-col w-full transition-shadow duration-300 rounded-2xl data-[quote-highlight=true]:ring-2 data-[quote-highlight=true]:ring-[#EA580C]/70 data-[quote-highlight=true]:bg-[#FFF7ED]/70 dark:data-[quote-highlight=true]:bg-orange-950/25 ${
-        align === 'right' ? 'items-end' : 'items-start'
-      }`}
+      className={`group/msg relative flex flex-col w-full touch-pan-y transition-shadow duration-300 rounded-2xl data-[quote-highlight=true]:ring-2 data-[quote-highlight=true]:ring-[#EA580C]/70 data-[quote-highlight=true]:bg-[#FFF7ED]/70 dark:data-[quote-highlight=true]:bg-orange-950/25 [-webkit-touch-callout:none] ${
+        longPressActive || pickerOpen ? 'select-none' : ''
+      } ${align === 'right' ? 'items-end' : 'items-start'}`}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
+      onContextMenu={(e) => {
+        if (longPressActive) e.preventDefault();
+      }}
     >
       {/* Revealed swipe reply arrow */}
       {Math.abs(dragX) > 4 && (
@@ -449,13 +654,13 @@ export const SwipeReplyMessageWrapper: React.FC<{
           aria-hidden="true"
           style={{
             opacity: pullRatio,
-            transform: `translateY(-50%) scale(${0.65 + 0.4 * pullRatio})`,
+            transform: `translateY(-50%) scale(${0.68 + 0.36 * pullRatio})`,
           }}
           className={`pointer-events-none absolute top-1/2 z-10 w-8 h-8 rounded-full flex items-center justify-center shadow-sm border ${
             pullRatio >= 1
               ? 'bg-[#EA580C] text-white border-[#EA580C]'
               : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-          } ${align === 'left' ? 'left-0' : 'right-0'}`}
+          } ${align === 'left' ? 'left-1' : 'right-1'}`}
         >
           <CornerUpLeft className="w-4 h-4" strokeWidth={2.2} />
         </span>
@@ -468,6 +673,7 @@ export const SwipeReplyMessageWrapper: React.FC<{
         } ${align === 'right' ? 'flex-row-reverse justify-start w-full' : 'flex-row justify-start w-full'}`}
       >
         <div
+          ref={bubbleRef}
           className={`relative min-w-0 flex flex-col ${
             align === 'right' ? 'items-end max-w-full' : 'items-start max-w-full'
           }`}
@@ -475,6 +681,7 @@ export const SwipeReplyMessageWrapper: React.FC<{
           {pickerOpen && (
             <ReactionPillPicker
               align={align}
+              anchorRef={bubbleRef}
               activeEmoji={activeActorEmoji}
               onSelect={onReact}
               onClose={() => setPickerOpen(false)}

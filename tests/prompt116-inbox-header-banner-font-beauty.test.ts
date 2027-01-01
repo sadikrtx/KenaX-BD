@@ -41,15 +41,14 @@ function run() {
   const ipIdx = panelSrc.indexOf('data-testid="chat-header-copy-ip"');
   assert.ok(phoneIdx > 0 && ipIdx > phoneIdx, 'phone must appear before IP in header meta line');
 
-  // 4. Compact KenaX orange AI active / human takeover strip
+  // 4. Compact KenaX orange AI active / human takeover pill (superseded full-width slab in Prompt 123 Section D)
   assert.match(panelSrc, /data-testid="inbox-handler-banner"/);
   assert.match(panelSrc, /data-testid="inbox-handover-countdown"/);
   assert.match(panelSrc, /নিজে হ্যান্ডেল করুন/);
   assert.match(panelSrc, /AI সক্রিয়/);
   assert.match(panelSrc, /AI চালু করুন/);
-  assert.match(panelSrc, /from-\[#FFF7ED\]/);
+  assert.match(panelSrc, /w-fit max-w-full min-h-\[36px\]/);
   assert.match(panelSrc, /bg-\[#EA580C\]/);
-  assert.match(panelSrc, /min-h-\[40px\]/);
   assert.match(panelSrc, /animate-pulse/);
 
   // 5. Bangla bubble typography (Hind Siliguri, ~15-15.5px, line-height ~1.58)

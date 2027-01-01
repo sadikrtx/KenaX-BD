@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { FacebookReactionType } from '../../../types';
 import { toBanglaDigits } from '../../../utils/formatters';
@@ -298,6 +299,95 @@ export const CommentStaffReactControl: React.FC<{
   onSelect: (emoji: string) => void;
 }> = ({ targetId, activeEmoji, onSelect }) => {
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+
+  const updatePos = useCallback(() => {
+    if (typeof window === 'undefined' || !triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const width = pickerRef.current?.offsetWidth || 268;
+    const height = pickerRef.current?.offsetHeight || 74;
+    const margin = 8;
+    let left = rect.right - width;
+    left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+    const topAbove = rect.top - height - 8;
+    const topBelow = rect.bottom + 8;
+    let top = topAbove < margin && topBelow + height <= window.innerHeight - margin ? topBelow : topAbove;
+    top = Math.max(margin, Math.min(top, window.innerHeight - height - margin));
+    setCoords({ top, left });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open) updatePos();
+    else setCoords(null);
+  }, [open, updatePos]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (pickerRef.current?.contains(target)) return;
+      if (triggerRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const onClose = () => setOpen(false);
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('touchstart', onOutside, { passive: true });
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onClose, true);
+    window.addEventListener('resize', onClose);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('touchstart', onOutside);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onClose, true);
+      window.removeEventListener('resize', onClose);
+    };
+  }, [open]);
+
+  const pickerNode = open ? (
+    <div
+      ref={pickerRef}
+      role="dialog"
+      aria-label="কমেন্ট রিঅ্যাকশন"
+      style={{
+        position: 'fixed',
+        top: coords ? `${coords.top}px` : '-9999px',
+        left: coords ? `${coords.left}px` : '-9999px',
+        visibility: coords ? 'visible' : 'hidden',
+      }}
+      className="font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] [letter-spacing:0] z-[9999] rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-[0_12px_32px_rgba(15,23,42,0.22)] p-1.5 w-max max-w-[calc(100vw-16px)] select-none"
+    >
+      <div className="flex items-center gap-0.5">
+        {(['❤️', '👍', '😂', '😮', '😢', '🙏'] as const).map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            aria-label={emoji}
+            aria-pressed={activeEmoji === emoji}
+            onClick={() => {
+              onSelect(emoji);
+              setOpen(false);
+            }}
+            className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-full text-[19px] flex items-center justify-center hover:scale-115 active:scale-95 transition-transform cursor-pointer touch-manipulation ${
+              activeEmoji === emoji
+                ? 'bg-[#FFF7ED] dark:bg-orange-950/60 ring-2 ring-[#EA580C]/60'
+                : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+      <p className="text-[10px] leading-tight text-amber-700 dark:text-amber-400 px-1 pt-1 border-t border-slate-100 dark:border-slate-800 mt-1 whitespace-nowrap">
+        Facebook পেজে শুধু Like পাঠানো যায়
+      </p>
+    </div>
+  ) : null;
 
   return (
     <div className="relative inline-flex items-center gap-1">
@@ -314,6 +404,7 @@ export const CommentStaffReactControl: React.FC<{
         </button>
       )}
       <button
+        ref={triggerRef}
         type="button"
         data-testid={`comment-staff-react-btn-${targetId}`}
         aria-label="রিঅ্যাক্ট দিন"
@@ -328,38 +419,10 @@ export const CommentStaffReactControl: React.FC<{
           <line x1="15" y1="9" x2="15.01" y2="9" />
         </svg>
       </button>
-      {open && (
-        <div
-          role="dialog"
-          aria-label="কমেন্ট রিঅ্যাকশন"
-          className="font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] [letter-spacing:0] absolute right-0 bottom-full mb-1.5 z-40 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-xl p-1.5 w-max max-w-[calc(100vw-24px)]"
-        >
-          <div className="flex items-center gap-0.5">
-            {(['❤️', '👍', '😂', '😮', '😢', '🙏'] as const).map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                aria-label={emoji}
-                aria-pressed={activeEmoji === emoji}
-                onClick={() => {
-                  onSelect(emoji);
-                  setOpen(false);
-                }}
-                className={`w-7 h-7 rounded-full text-[16px] flex items-center justify-center hover:scale-125 transition-transform cursor-pointer ${
-                  activeEmoji === emoji
-                    ? 'bg-[#FFF7ED] dark:bg-orange-950/60 ring-2 ring-[#EA580C]/60'
-                    : 'hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-          <p className="text-[10px] leading-tight text-amber-700 dark:text-amber-400 px-1 pt-1 border-t border-slate-100 dark:border-slate-800 mt-1 whitespace-nowrap">
-            Facebook পেজে শুধু Like পাঠানো যায়
-          </p>
-        </div>
-      )}
+      {pickerNode &&
+        (typeof document !== 'undefined' && document.body
+          ? createPortal(pickerNode, document.body)
+          : pickerNode)}
     </div>
   );
 };

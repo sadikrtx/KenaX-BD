@@ -1007,8 +1007,8 @@ export const CommentCardThread: React.FC<CommentCardThreadProps> = ({
       {/* Pending Image Preview Strip for Public Reply */}
       {attachedImage && (
         <div className="px-4 py-2 border-t border-[#EEF2F7] bg-[#FAFBFD] dark:bg-slate-900 flex items-center gap-2.5">
-          <div className="relative w-12 h-12 rounded-lg overflow-hidden border border-[#E5EAF1] shrink-0">
-            <img src={attachedImage} alt="preview" className="w-full h-full object-cover" />
+          <div className="relative h-14 min-w-[48px] max-w-[120px] rounded-lg overflow-hidden border border-[#E5EAF1] dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+            <img src={attachedImage} alt="preview" className="h-full w-auto max-w-full object-contain" />
           </div>
           <div className="text-xs text-[#475569] flex items-center gap-1.5 flex-1 min-w-0">
             <ImageIcon className="w-3.5 h-3.5 shrink-0" />

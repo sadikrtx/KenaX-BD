@@ -2745,6 +2745,11 @@ export interface ChatBotMessage {
   seq?: number;
   syncStatus?: string;
   readStatus?: 'sent' | 'delivered' | 'read';
+  /** Optional honest per-message delivery/read receipt fields (Prompt 123). */
+  deliveryStatus?: 'sending' | 'sent' | 'delivered' | 'seen' | 'failed';
+  deliveredAt?: string;
+  readAt?: string;
+  seenAt?: string;
   channel?: string;
   isPrivateReply?: boolean;
   replyVisibility?: 'public' | 'private';
@@ -2935,6 +2940,12 @@ export interface ChatBotConversation {
   isBlockedIp?: boolean;
   isPinned?: boolean;
   unreadCount?: number;
+  /** Optional honest receipt watermarks (website app-side + future Worker receipts). */
+  lastDeliveredAt?: string;
+  lastReadAt?: string;
+  customerLastDeliveredAt?: string;
+  customerLastSeenAt?: string;
+  staffLastDeliveredAt?: string;
   humanRequested?: boolean;
   humanRequestedAt?: string;
   customerBlocked?: boolean;
