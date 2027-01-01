@@ -35,7 +35,6 @@ import {
   Zap,
   ChevronRight,
   MessageSquareText,
-  Mic,
   ThumbsUp,
   Share2,
 } from 'lucide-react';
@@ -78,7 +77,6 @@ import {
 import {
   addUnifiedStaffReply,
   cacheInboxSnapshot,
-  computeInboxFilterCounts,
   dedupeConversationMessages,
   filterAndSearchConversations,
   markUnifiedConversationRead,
@@ -227,7 +225,6 @@ import {
 } from './ChatMediaAttachments';
 import {
   resolveMessagePhotos,
-  resolveMessagePreviewMedia,
   resolveMessageVoice,
   stripMediaPlaceholderText,
 } from '../../../lib/chatMediaHelpers';
@@ -244,6 +241,23 @@ import {
   type CommentStatusFilterKey,
 } from '../../../lib/commentInboxHelpers';
 import { CommentPostView } from './CommentPostView';
+import {
+  computeExtendedInboxFilterCounts,
+  getInboxEmptyStateContent,
+  INBOX_FILTER_CHIPS,
+  loadPersistedInboxFilterKey,
+  loadPersistedInboxSortKey,
+  resolveConversationLastActivityAt,
+  resolveConversationLastActivityMs,
+  savePersistedInboxFilterKey,
+  savePersistedInboxSortKey,
+  type InboxFilterKey,
+  type InboxSortKey,
+} from '../../../lib/inboxSortFilterHelpers';
+import {
+  InboxConversationRow,
+  InboxSortControl,
+} from './InboxSortAndRowPrimitives';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -278,8 +292,6 @@ interface ChatBotConversationsPanelProps {
         }
   ) => void;
 }
-
-type InboxFilterKey = 'all' | 'unread' | 'human' | 'ai_active';
 
 const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 
@@ -329,34 +341,6 @@ function renderRichMessageText(text: string): React.ReactNode {
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
-}
-
-function getPreviewLine(
-  conv: ChatBotConversation,
-  staffDirectory: StaffDirectoryEntryLike[] = [],
-  currentStaff?: StaffDirectoryEntryLike | null
-): { prefix: string; text: string; mediaKind: 'voice' | 'photo' | 'none' } {
-  const last: ChatBotMessage | undefined = conv.messages?.[conv.messages.length - 1];
-  if (!last) return { prefix: '', text: 'কোনো মেসেজ নেই', mediaKind: 'none' };
-  const previewMedia = resolveMessagePreviewMedia(last, resolveConversationChannel(conv));
-  const cleanText = previewMedia.cleanText;
-  const anyLast = last as ChatBotMessage & { eventType?: string };
-  const isStaffMsg =
-    last.senderType === 'staff' ||
-    last.sender === 'staff' ||
-    anyLast.eventType === 'human_reply' ||
-    anyLast.eventType === 'merchant_reply' ||
-    last.sourceBot === 'xadik_human';
-  if (isStaffMsg) {
-    const resolvedStaff = resolveAdminInboxStaffName(last, conv, staffDirectory, currentStaff);
-    return { prefix: `${resolvedStaff}: `, text: cleanText, mediaKind: previewMedia.kind };
-  }
-  const isAiMsg = last.senderType === 'ai' || last.sender === 'bot';
-  if (isAiMsg) {
-    const aiLabel = resolveAdminInboxAiLabel(last, conv);
-    return { prefix: `${aiLabel}: `, text: cleanText, mediaKind: previewMedia.kind };
-  }
-  return { prefix: '', text: cleanText, mediaKind: previewMedia.kind };
 }
 
 function resolveValidChannelKey(raw?: string | null): InboxChannelKey {
@@ -489,10 +473,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     round: number;
   } | null>(null);
   const [syncErrorOverride, setSyncErrorOverride] = useState<string | null>(null);
+  const inboxPrefScope = currentStaffId || currentStaffEmail || currentStaffName || 'default';
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [visibleThreadCount, setVisibleThreadCount] = useState(60);
-  const [activeFilter, setActiveFilter] = useState<InboxFilterKey>('all');
+  const [activeFilter, setActiveFilter] = useState<InboxFilterKey>(() =>
+    loadPersistedInboxFilterKey(inboxPrefScope)
+  );
+  const [activeSort, setActiveSort] = useState<InboxSortKey>(() =>
+    loadPersistedInboxSortKey(inboxPrefScope)
+  );
   const [activeChannel, setActiveChannel] = useState<InboxChannelKey>(() =>
     resolveValidChannelKey(initialChannel)
   );
@@ -502,6 +492,32 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(
     Boolean(initialOpenConversationId)
   );
+  const [recentlyUpdatedIds, setRecentlyUpdatedIds] = useState<Set<string>>(() => new Set());
+  const prevConvActivityRef = useRef<Map<string, number>>(new Map());
+  const didPrimeActivityRef = useRef<boolean>(false);
+
+  const handleSelectSort = useCallback(
+    (nextSort: InboxSortKey) => {
+      setActiveSort(nextSort);
+      savePersistedInboxSortKey(nextSort, inboxPrefScope);
+    },
+    [inboxPrefScope]
+  );
+
+  const handleSelectFilter = useCallback(
+    (nextFilter: InboxFilterKey) => {
+      setActiveFilter(nextFilter);
+      savePersistedInboxFilterKey(nextFilter, inboxPrefScope);
+    },
+    [inboxPrefScope]
+  );
+
+  const handleResetInboxFilters = useCallback(() => {
+    setActiveFilter('all');
+    savePersistedInboxFilterKey('all', inboxPrefScope);
+    setActiveChannel('all');
+    setSearch('');
+  }, [inboxPrefScope]);
   useEffect(() => {
     setVisibleThreadCount(60);
   }, [activeConvId]);
@@ -564,7 +580,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     [allConversations, activeChannel]
   );
   const filterCounts = useMemo(
-    () => computeInboxFilterCounts(channelFilteredConversations),
+    () => computeExtendedInboxFilterCounts(channelFilteredConversations),
     [channelFilteredConversations]
   );
   const items = useMemo(
@@ -574,10 +590,45 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         : filterAndSearchConversations(allConversations, {
             channel: activeChannel,
             filter: activeFilter,
+            sort: activeSort,
             search: deferredSearch,
           }),
-    [allConversations, activeChannel, activeFilter, deferredSearch, isCommentsView]
+    [allConversations, activeChannel, activeFilter, activeSort, deferredSearch, isCommentsView]
   );
+
+  useEffect(() => {
+    const prevMap = prevConvActivityRef.current;
+    const nextMap = new Map<string, number>();
+    const newlyBumped: string[] = [];
+    for (const c of allConversations) {
+      if (isCommentConversation(c)) continue;
+      const actMs = resolveConversationLastActivityMs(c);
+      nextMap.set(c.id, actMs);
+      if (didPrimeActivityRef.current && actMs > 0) {
+        const oldMs = prevMap.get(c.id) || 0;
+        if (actMs > oldMs) {
+          newlyBumped.push(c.id);
+        }
+      }
+    }
+    prevConvActivityRef.current = nextMap;
+    didPrimeActivityRef.current = true;
+    if (newlyBumped.length === 0) return;
+
+    setRecentlyUpdatedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of newlyBumped) next.add(id);
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      setRecentlyUpdatedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of newlyBumped) next.delete(id);
+        return next;
+      });
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [allConversations]);
 
   // Prompt 112: Independent post-first comment workspace state (preserved when switching channels)
   const [selectedCommentPostKey, setSelectedCommentPostKey] = useState<string | null>(null);
@@ -940,15 +991,17 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               c.id
             ).messages
           );
-          const latestMsgTs = mergedMessages.length
-            ? mergedMessages[mergedMessages.length - 1].timestamp
-            : '';
+          const canonicalActivityIso = resolveConversationLastActivityAt({
+            ...c,
+            messages: mergedMessages,
+          });
           const bestUpdatedMs = Math.max(
             Date.parse(prevEntry?.updatedAt || '') || 0,
-            Date.parse(c.updatedAt || '') || 0,
-            Date.parse(latestMsgTs || '') || 0
+            Date.parse(c.updatedAt || '') || 0
           );
-          const bestUpdatedAt = bestUpdatedMs > 0 ? new Date(bestUpdatedMs).toISOString() : c.updatedAt;
+          const bestUpdatedAt =
+            canonicalActivityIso ||
+            (bestUpdatedMs > 0 ? new Date(bestUpdatedMs).toISOString() : c.updatedAt);
           const latestStaffMsg = [...mergedMessages]
             .reverse()
             .find((m) => m.sender === 'staff' || m.senderType === 'staff');
@@ -2545,7 +2598,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       );
       const targetChannel = target ? resolveConversationChannel(target) : 'messenger';
       setActiveChannel(targetChannel === 'comments' ? 'messenger' : targetChannel);
-      setActiveFilter('all');
+      handleSelectFilter('all');
       setSearch('');
       setMobileShowCommentPost(false);
       setActiveConvId(target?.id || targetConvId);
@@ -2554,19 +2607,18 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         void loadList({ silent: true });
       }
     },
-    [allConversations, loadList]
+    [allConversations, loadList, handleSelectFilter]
   );
 
-  const filterTabs: Array<{ key: InboxFilterKey; label: string; count: number }> = [
-    { key: 'all', label: 'সব', count: filterCounts.all },
-    { key: 'unread', label: 'অপঠিত', count: filterCounts.unread },
-    {
-      key: 'human',
-      label: 'মানুষ',
-      count: filterCounts.human_needed + filterCounts.human_takeover,
-    },
-    { key: 'ai_active', label: 'AI সক্রিয়', count: filterCounts.ai_active },
-  ];
+  const filterTabs: Array<{ key: InboxFilterKey; label: string; count: number }> = useMemo(
+    () =>
+      INBOX_FILTER_CHIPS.map((chip) => ({
+        key: chip.key,
+        label: chip.labelBn,
+        count: filterCounts[chip.key] ?? 0,
+      })),
+    [filterCounts]
+  );
 
   const isCustomerBlocked = Boolean(activeConv?.customerBlocked || activeConv?.isBlockedIp);
   const isActiveWhatsApp = Boolean(
@@ -2803,9 +2855,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             </div>
           </div>
 
-          {/* Search Input */}
-          <div className="px-4 pb-2.5 shrink-0">
-            <div className="relative">
+          {/* Search Input + Messenger-style Sort Control */}
+          <div className="px-3.5 pb-2.5 shrink-0 flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -2816,13 +2868,26 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     ? 'পোস্ট বা কমেন্ট খুঁজুন...'
                     : 'কাস্টমার, ফোন বা মেসেজ খুঁজুন...'
                 }
-                className="w-full h-9 pl-9 pr-3 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#B23A55]/50 focus:ring-2 focus:ring-[#B23A55]/10 transition-colors"
+                className="w-full h-10 sm:h-9 pl-9 pr-8 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-[#B23A55]/50 focus:ring-2 focus:ring-[#B23A55]/10 transition-colors motion-reduce:transition-none"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="খোঁজা মুছুন"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full inline-flex items-center justify-center text-[#94A3B8] hover:text-[#334155] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
+            {!isCommentsView && (
+              <InboxSortControl value={activeSort} onChange={handleSelectSort} />
+            )}
           </div>
 
           {/* Channel Filter Row — EXACTLY 7 message channels, ICON ONLY, balanced grid, UNREAD-only badge */}
-          <div className="px-4 pt-1.5 pb-2 shrink-0 space-y-2.5">
+          <div className="px-3.5 pt-1 pb-2 shrink-0 space-y-2.5">
             <div
               data-testid="chat-message-channel-row"
               className="grid grid-cols-7 justify-items-center gap-1"
@@ -2842,7 +2907,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     aria-label={labelText}
                     title={labelText}
                     onClick={() => handleSelectChannel(chKey)}
-                    className={`relative w-[36px] h-[36px] rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                    className={`relative w-[36px] h-[36px] rounded-full border inline-flex items-center justify-center transition-colors motion-reduce:transition-none cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                       isChActive
                         ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
                         : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
@@ -2879,7 +2944,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   aria-pressed={isCommentsView}
                   aria-label={commentBtnLabel}
                   onClick={() => handleSelectChannel('comments')}
-                  className={`w-full h-11 px-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 ${
+                  className={`w-full h-11 px-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 ${
                     isCommentsView
                       ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600/80 text-[#0F172A] dark:text-white shadow-[0_1px_2px_rgba(217,119,6,0.12)]'
                       : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#1E293B] dark:text-slate-100 hover:bg-amber-50/40 dark:hover:bg-amber-950/20 hover:border-amber-300/70'
@@ -2912,39 +2977,49 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             })()}
           </div>
 
-          {/* Filter Pills (Messages only — comments use single লুকানো (N) chip inside CommentPostView) */}
+          {/* Messenger-style Filter Chips Row (horizontally scrollable, zero-count chips visible & muted) */}
           {!isCommentsView && (
-            <div className="px-4 pb-3 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0">
-              <div className="overflow-x-auto scrollbar-none">
-                <div className="flex items-center gap-1.5 min-w-max">
-                  {filterTabs.map((tab) => {
-                    const isActive = activeFilter === tab.key;
-                    const titleHint =
-                      tab.key === 'ai_active'
-                        ? `AI চালু (${filterCounts.ai_active}) + মানব (${filterCounts.human_takeover + filterCounts.human_needed}) = সব (${filterCounts.all})`
-                        : tab.key === 'unread'
-                          ? 'অপঠিত চ্যাট (AI/মানব উভয়ের মধ্যে)'
-                          : tab.key === 'human'
-                            ? `মানব সক্রিয় (${filterCounts.human_takeover}) + সহায়তা চাওয়া (${filterCounts.human_needed})`
-                            : 'মোট কথোপকথন';
-                    return (
-                      <button
-                        key={tab.key}
-                        type="button"
-                        title={titleHint}
-                        data-testid={`chat-filter-${tab.key}`}
-                        onClick={() => setActiveFilter(tab.key)}
-                        className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+            <div className="px-3.5 pb-2.5 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0">
+              <div
+                data-testid="inbox-filter-chips-row"
+                role="tablist"
+                aria-label="ইনবক্স ফিল্টার"
+                className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5"
+              >
+                {filterTabs.map((tab) => {
+                  const isActive = activeFilter === tab.key;
+                  const isMutedZero = tab.count === 0 && !isActive;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      data-testid={`chat-filter-${tab.key}`}
+                      onClick={() => handleSelectFilter(tab.key)}
+                      className={`min-h-[34px] sm:min-h-[30px] px-2.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border transition-colors motion-reduce:transition-none cursor-pointer tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 ${
+                        isActive
+                          ? 'bg-[#0F172A] dark:bg-white text-white dark:text-slate-900 border-[#0F172A] dark:border-white font-semibold'
+                          : isMutedZero
+                            ? 'bg-transparent border-transparent text-[#94A3B8] dark:text-slate-500 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/50 font-medium'
+                            : 'bg-[#F8FAFC] dark:bg-slate-800/80 border-[#E5EAF1] dark:border-slate-700/80 text-[#334155] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 font-medium'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        className={`text-[10.5px] leading-none ${
                           isActive
-                            ? 'bg-[#F1F5F9] dark:bg-slate-800 text-[#0F172A] dark:text-white font-semibold'
-                            : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60'
+                            ? 'opacity-80'
+                            : isMutedZero
+                              ? 'text-[#CBD5E1] dark:text-slate-600'
+                              : 'text-[#64748B] dark:text-slate-400'
                         }`}
                       >
-                        {tab.label} ({toBanglaDigits(tab.count)})
-                      </button>
-                    );
-                  })}
-                </div>
+                        {toBanglaDigits(tab.count)}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -3071,106 +3146,47 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 <span>কথোপকথন লোড হচ্ছে...</span>
               </div>
             ) : visibleItems.length === 0 ? (
-              <div className="py-16 px-6 text-center space-y-2">
-                <MessageSquare className="w-8 h-8 mx-auto text-[#CBD5E1]" strokeWidth={1.5} />
-                <p className="text-[13px] font-semibold text-[#334155] dark:text-slate-300">
-                  কোনো কথোপকথন নেই
-                </p>
-                <p className="text-[12px] text-[#64748B] dark:text-slate-500">
-                  স্টোরফ্রন্ট থেকে কাস্টমার মেসেজ পাঠালে এখানে লাইভ দেখা যাবে।
-                </p>
-              </div>
-            ) : (
-              visibleItems.map((conv) => {
-                const isSelected = activeConv?.id === conv.id;
-                const isUnread = (conv.unreadCount || 0) > 0;
-                const preview = getPreviewLine(conv, staffList, currentStaff);
-                const convChannel = resolveConversationChannel(conv);
-                const displayName = resolveCustomerDisplayName(conv);
-                const commentCtx = getCommentContextLabel(conv);
-
+              (() => {
+                const emptyState = getInboxEmptyStateContent({
+                  filter: activeFilter,
+                  search,
+                  channelLabelBn: CHANNEL_META[activeChannel].labelBn,
+                });
                 return (
-                  <button
-                    key={conv.id}
-                    type="button"
-                    data-testid={`chat-conv-row-${conv.id}`}
-                    data-no-translate="true"
-                    onClick={() => handleSelectConversation(conv)}
-                    className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-start gap-3 ${
-                      isSelected
-                        ? 'bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 border-l-[3px] border-l-[#B23A55] shadow-[0_2px_10px_rgba(15,23,42,0.05)]'
-                        : 'bg-white/70 dark:bg-slate-900/60 border border-transparent hover:bg-white dark:hover:bg-slate-900 hover:border-[#E5EAF1] dark:hover:border-slate-800'
-                    }`}
+                  <div
+                    data-testid="inbox-empty-state"
+                    className="py-14 px-5 text-center space-y-2.5"
                   >
-                    {/* Shared Customer Avatar (real photo or clean initials fallback) + channel badge + unread dot */}
-                    <CustomerAvatar
-                      conversation={conv}
-                      displayName={displayName}
-                      channel={convChannel}
-                      size="md"
-                      showChannelBadge
-                      unread={isUnread}
-                      loading="lazy"
-                      className="mt-0.5"
-                    />
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`text-[13.5px] truncate flex items-center gap-1 ${
-                            isUnread
-                              ? 'font-bold text-[#0F172A] dark:text-white'
-                              : 'font-semibold text-[#1E293B] dark:text-slate-100'
-                          }`}
-                        >
-                          {conv.isPinned && (
-                            <Pin className="w-3 h-3 text-[#0F766E] shrink-0" aria-label="পিন করা" />
-                          )}
-                          <span className="truncate">{displayName}</span>
-                        </span>
-                        <span className="text-[11px] text-[#94A3B8] shrink-0 tabular-nums">
-                          {formatShortTime(conv.updatedAt)}
-                        </span>
-                      </div>
-
-                      {(conv.customerPhone || (convChannel === 'website' && conv.visitorIp)) && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5">
-                          <span className="truncate">
-                            {conv.customerPhone || (convChannel === 'website' ? conv.visitorIp : '')}
-                          </span>
-                        </div>
-                      )}
-
-                      {commentCtx && (
-                        <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 truncate mt-0.5">
-                          {commentCtx}
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-1 text-[12px] text-[#475569] dark:text-slate-300 truncate mt-0.5">
-                        {preview.prefix && (
-                          <span className="font-semibold text-[#334155] dark:text-slate-200 shrink-0">
-                            {preview.prefix}
-                          </span>
-                        )}
-                        {preview.mediaKind === 'voice' && (
-                          <Mic className="w-3 h-3 text-[#EA580C] shrink-0" aria-hidden="true" />
-                        )}
-                        {preview.mediaKind === 'photo' && (
-                          <ImageIcon className="w-3 h-3 text-[#EA580C] shrink-0" aria-hidden="true" />
-                        )}
-                        <span className="truncate">{preview.text}</span>
-                      </div>
-
-                      {(conv.customerBlocked || conv.isBlockedIp) && (
-                        <div className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                          ব্লকড
-                        </div>
-                      )}
-                    </div>
-                  </button>
+                    <MessageSquare className="w-8 h-8 mx-auto text-[#CBD5E1] dark:text-slate-600" strokeWidth={1.5} />
+                    <p className="text-[13px] font-semibold text-[#334155] dark:text-slate-200">
+                      {emptyState.title}
+                    </p>
+                    <p className="text-[12px] text-[#64748B] dark:text-slate-400">
+                      {emptyState.subtitle}
+                    </p>
+                    {emptyState.showReset && (
+                      <button
+                        type="button"
+                        data-testid="inbox-clear-filters-btn"
+                        onClick={handleResetInboxFilters}
+                        className="mt-1 inline-flex items-center justify-center min-h-[36px] px-3.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 text-[12px] font-semibold text-[#0F172A] dark:text-white transition-colors cursor-pointer"
+                      >
+                        ফিল্টার মুছুন
+                      </button>
+                    )}
+                  </div>
                 );
-              })
+              })()
+            ) : (
+              visibleItems.map((conv) => (
+                <InboxConversationRow
+                  key={conv.id}
+                  conv={conv}
+                  isSelected={activeConv?.id === conv.id}
+                  isRecentlyUpdated={recentlyUpdatedIds.has(conv.id)}
+                  onSelect={handleSelectConversation}
+                />
+              ))
             )}
           </div>
         </section>

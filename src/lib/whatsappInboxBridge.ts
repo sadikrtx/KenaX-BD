@@ -18,6 +18,10 @@ import {
   resolveConversationProfilePicture,
   resolveProfilePictureFromRecord,
 } from './chatProfilePicture.ts';
+import {
+  parseInboxTimestampMs,
+  sortInboxConversations,
+} from './inboxSortFilterHelpers.ts';
 
 function normalizePhoneKey(raw?: string): string {
   const canon = canonicalizeBdPhone(raw);
@@ -229,7 +233,7 @@ export function mergeWhatsAppIntoUnifiedConversations(
       ]);
       const latestTs =
         mergedMsgs[mergedMsgs.length - 1]?.timestamp ||
-        (new Date(wConv.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()
+        (parseInboxTimestampMs(wConv.updatedAt) >= parseInboxTimestampMs(existing.updatedAt)
           ? wConv.updatedAt
           : existing.updatedAt);
 
@@ -266,7 +270,10 @@ export function mergeWhatsAppIntoUnifiedConversations(
     }
   }
 
-  return Array.from(byId.values()).map((c) => applyPersistentReadState(c));
+  return sortInboxConversations(
+    Array.from(byId.values()).map((c) => applyPersistentReadState(c)),
+    'newest'
+  );
 }
 
 export function countUnreadUnifiedPlusWhatsApp(

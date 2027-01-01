@@ -51,6 +51,14 @@ import {
   resolveConversationProfilePicture,
   resolveProfilePictureFromRecord,
 } from './chatProfilePicture.ts';
+import {
+  isConversationTodayDhaka,
+  isConversationUnanswered,
+  parseInboxTimestampMs,
+  resolveConversationLastActivityMs,
+  sortInboxConversations,
+  type InboxSortKey,
+} from './inboxSortFilterHelpers.ts';
 
 export function isGenericStaffFallback(v?: string | null): boolean {
   const s = String(v || '').trim().toLowerCase();
@@ -177,7 +185,7 @@ export function mergeDuplicateCustomerThreads(
         };
       });
       const messages = dedupeConversationMessages(normalizedSingleMsgs).sort(
-        (a, b) => (Date.parse(a.timestamp || '') || 0) - (Date.parse(b.timestamp || '') || 0)
+        (a, b) => parseInboxTimestampMs(a.timestamp) - parseInboxTimestampMs(b.timestamp)
       );
       const srcSet = new Set<string>();
       for (const m of messages) {
@@ -203,11 +211,10 @@ export function mergeDuplicateCustomerThreads(
       continue;
     }
 
-    // Sort threads oldest -> newest with deterministic tie-breakers so reload order never flips state
+    // Sort threads oldest -> newest by canonical lastActivityAt with deterministic tie-breakers
     const sorted = [...group].sort((a, b) => {
       const diff =
-        (Date.parse(a.updatedAt || a.createdAt || '') || 0) -
-        (Date.parse(b.updatedAt || b.createdAt || '') || 0);
+        resolveConversationLastActivityMs(a) - resolveConversationLastActivityMs(b);
       if (diff !== 0) return diff;
       const aLocal = String(a.id || '').startsWith('sf-conv-') ? 0 : 1;
       const bLocal = String(b.id || '').startsWith('sf-conv-') ? 0 : 1;
@@ -428,13 +435,7 @@ export function mergeDuplicateCustomerThreads(
     );
   }
 
-  return out.sort((a, b) => {
-    const diff =
-      (Date.parse(b.updatedAt || b.createdAt || '') || 0) -
-      (Date.parse(a.updatedAt || a.createdAt || '') || 0);
-    if (diff !== 0) return diff;
-    return String(a.id || '').localeCompare(String(b.id || ''));
-  });
+  return sortInboxConversations(out, 'newest');
 }
 
 export function mergeDuplicateCustomerMemories(
@@ -637,13 +638,7 @@ export function loadUnifiedBotConversations(): ChatBotConversation[] {
 export function saveUnifiedBotConversations(convs: ChatBotConversation[]) {
   if (typeof window === 'undefined') return;
   try {
-    const trimmed = [...convs]
-      .sort(
-        (a, b) =>
-          new Date(b.updatedAt || b.createdAt || 0).getTime() -
-          new Date(a.updatedAt || a.createdAt || 0).getTime()
-      )
-      .slice(0, 150);
+    const trimmed = sortInboxConversations(convs, 'newest').slice(0, 150);
     localStorage.setItem(CHATBOT_CONVS_STORAGE_KEY, JSON.stringify(trimmed));
     notifyChatBotUnifiedUpdated();
   } catch {
@@ -1974,6 +1969,7 @@ export function filterAndSearchConversations(
   convs: ChatBotConversation[],
   params: {
     filter?: string;
+    sort?: InboxSortKey;
     channel?: string;
     search?: string;
     outcome?: string;
@@ -1988,6 +1984,10 @@ export function filterAndSearchConversations(
   }
   if (params.filter === 'unread') {
     list = list.filter((c) => (c.unreadCount || 0) > 0);
+  } else if (params.filter === 'unanswered') {
+    list = list.filter((c) => isConversationUnanswered(c));
+  } else if (params.filter === 'today') {
+    list = list.filter((c) => isConversationTodayDhaka(c));
   } else if (params.filter === 'human') {
     list = list.filter(isConversationHumanActiveOrNeeded);
   } else if (params.filter === 'human_needed') {
@@ -2028,15 +2028,7 @@ export function filterAndSearchConversations(
     });
   }
 
-  return [...list].sort((a, b) => {
-    const aPinned = Boolean(a.isPinned);
-    const bPinned = Boolean(b.isPinned);
-    if (aPinned !== bPinned) return aPinned ? -1 : 1;
-    return (
-      new Date(b.updatedAt || b.createdAt || 0).getTime() -
-      new Date(a.updatedAt || a.createdAt || 0).getTime()
-    );
-  });
+  return sortInboxConversations(list, params.sort || 'newest');
 }
 
 function mergeMessagesPreservingFullText(

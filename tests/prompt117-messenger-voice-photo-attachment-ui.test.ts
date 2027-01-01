@@ -165,12 +165,14 @@ function run() {
   assert.match(mediaUiSrc, /8000/);
 
   const panelSrc = readText('src/components/admin/chatbot/ChatBotConversationsPanel.tsx');
+  const rowPrimitivesSrc = readText('src/components/admin/chatbot/InboxSortAndRowPrimitives.tsx');
+  const combinedInboxSrc = `${panelSrc}\n${rowPrimitivesSrc}`;
   assert.match(panelSrc, /ChatVoiceMessagePlayer/);
   assert.match(panelSrc, /ChatPhotoAttachmentGrid/);
   assert.match(panelSrc, /ChatPhotoLightboxModal/);
   assert.match(panelSrc, /stopAllChatVoicePlayback/);
-  assert.match(panelSrc, /preview\.mediaKind === 'voice'/);
-  assert.match(panelSrc, /preview\.mediaKind === 'photo'/);
+  assert.match(combinedInboxSrc, /preview\.mediaKind === 'voice'/);
+  assert.match(combinedInboxSrc, /preview\.mediaKind === 'photo'/);
 
   // Ensure storefront chat untouched (still uses ChatProductCardRow storefront mode)
   const customerChatSrc = readText('src/components/CustomerFloatingChat.tsx');

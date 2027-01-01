@@ -12,6 +12,11 @@ import {
   resolveConversationProfilePicture,
 } from './chatProfilePicture.ts';
 import { mergeMessageReceiptFields } from './chatMessageInteractions.ts';
+import {
+  parseInboxTimestampMs,
+  resolveConversationLastActivityMs,
+  sortInboxConversations,
+} from './inboxSortFilterHelpers.ts';
 
 export const FRESH_THREAD_PAYLOAD_KEYS = [
   'recentThreads',
@@ -80,23 +85,13 @@ function asTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : value != null ? String(value).trim() : '';
 }
 
-function parseTsMs(value?: string | number | null): number {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value > 1e12 ? value : value > 1e9 ? value * 1000 : 0;
-  }
-  const str = String(value || '').trim();
-  if (!str) return 0;
-  const parsed = Date.parse(str);
-  return Number.isFinite(parsed) ? parsed : 0;
+function parseTsMs(value?: unknown): number {
+  return parseInboxTimestampMs(value);
 }
 
 function toIsoOrFallback(value: unknown, fallback: string): string {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    const ms = value > 1e12 ? value : value > 1e9 ? value * 1000 : 0;
-    if (ms > 0) return new Date(ms).toISOString();
-  }
-  const str = asTrimmedString(value);
-  if (str && parseTsMs(str) > 0) return str;
+  const ms = parseInboxTimestampMs(value);
+  if (ms > 0) return new Date(ms).toISOString();
   return fallback;
 }
 
@@ -607,12 +602,7 @@ export function mergeFreshMessagesNewestWins(
 }
 
 function getConversationActivityMs(conv: ChatBotConversation): number {
-  let maxMs = parseTsMs(conv.updatedAt || conv.createdAt);
-  for (const m of conv.messages || []) {
-    const ms = parseTsMs(m?.timestamp);
-    if (ms > maxMs) maxMs = ms;
-  }
-  return maxMs;
+  return resolveConversationLastActivityMs(conv);
 }
 
 function getChannelScopedThreadKey(conv: ChatBotConversation): string {
@@ -873,11 +863,7 @@ export function mergeFreshThreadsIntoInbox(
     }
   }
 
-  const items = Array.from(byKey.values()).sort((a, b) => {
-    const diff = getConversationActivityMs(b) - getConversationActivityMs(a);
-    if (diff !== 0) return diff;
-    return String(b.id || '').localeCompare(String(a.id || ''));
-  });
+  const items = sortInboxConversations(Array.from(byKey.values()), 'newest');
 
   return {
     items,
