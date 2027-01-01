@@ -127,24 +127,14 @@
         });
       })();
     </script>
-    <!-- Google Tag Manager -->
-    <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
-    new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
-    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
-    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
-    })(window,document,'script','dataLayer','GTM-N9ZXJ8V4');</script>
-    <!-- End Google Tag Manager -->
-    <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-KDV8ZLYXZS"></script>
+    <!-- Deferred Third-Party Analytics & Meta Pixel (queue synchronously so zero events drop or duplicate; download external scripts after first paint) -->
     <script>
       window.dataLayer = window.dataLayer || [];
+      window.dataLayer.push({'gtm.start': new Date().getTime(), event: 'gtm.js'});
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
-
       gtag('config', 'G-KDV8ZLYXZS');
-    </script>
-    <!-- Meta Pixel Code (Single Canonical Dataset: KenaX BD Website - 1860090335274653) -->
-    <script>
+
       (function() {
         try {
           var host = String((window.location && window.location.hostname) || '').trim().toLowerCase().replace(/\.+$/, '');
@@ -153,7 +143,6 @@
           var savedTestCode = '';
           try {
             var codeKey = envPrefix + 'kenax_meta_test_event_code';
-            // Purge any stale localStorage test_event_code from older builds
             try {
               localStorage.removeItem(codeKey);
               localStorage.removeItem('kenax_meta_test_event_code');
@@ -186,25 +175,21 @@
           if (!window.__kenaxMetaPixelScriptStatus) {
             window.__kenaxMetaPixelScriptStatus = 'loading';
           }
-          !function(f,b,e,v,n,t,s)
-          {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
-          n.callMethod.apply(n,arguments):n.queue.push(arguments)};
-          if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
-          n.queue=[];t=b.createElement(e);t.async=!0;
-          t.src=v;
-          t.onload=function(){
-            window.__kenaxMetaPixelScriptStatus='loaded';
-            if (!f.fbq || typeof f.fbq.callMethod !== 'function') {
-              console.warn('[Meta Pixel] fbevents.js loaded but fbq.callMethod is unavailable (possible extension override).');
-            }
-          };
-          t.onerror=function(err){
-            window.__kenaxMetaPixelScriptStatus='blocked';
-            console.error('[Meta Pixel] Failed to load connect.facebook.net/en_US/fbevents.js (blocked by ad-blocker, privacy extension, or network).', err || '');
-          };
-          s=b.getElementsByTagName(e)[0];
-          if(s&&s.parentNode){s.parentNode.insertBefore(t,s);}else if(b.head){b.head.appendChild(t);}}
-          (window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
+
+          // Synchronous lightweight fbq stub so init + PageView + any early Purchase events queue reliably
+          if (!window.fbq) {
+            var fbqStub = function() {
+              fbqStub.callMethod
+                ? fbqStub.callMethod.apply(fbqStub, arguments)
+                : fbqStub.queue.push(arguments);
+            };
+            if (!window._fbq) window._fbq = fbqStub;
+            fbqStub.push = fbqStub;
+            fbqStub.loaded = true;
+            fbqStub.version = '2.0';
+            fbqStub.queue = [];
+            window.fbq = fbqStub;
+          }
 
           if (window.__kenaxMetaPixelInitializedId !== PIXEL_ID) {
             window.__kenaxMetaPixelInitializedId = PIXEL_ID;
@@ -221,12 +206,57 @@
           window.__kenaxMetaPixelInitialPageViewEventId = bootEventId;
           window.__kenaxMetaPixelInitialPageViewTestCode = savedTestCode || '';
           window.fbq('track', 'PageView', {}, pvOpts);
+
+          var thirdPartyLoaded = false;
+          function injectScript(src, onload, onerror) {
+            var s = document.createElement('script');
+            s.async = true;
+            s.src = src;
+            if (onload) s.onload = onload;
+            if (onerror) s.onerror = onerror;
+            document.head.appendChild(s);
+          }
+
+          function loadDeferredTrackers() {
+            if (thirdPartyLoaded) return;
+            thirdPartyLoaded = true;
+            injectScript('https://www.googletagmanager.com/gtm.js?id=GTM-N9ZXJ8V4');
+            injectScript('https://www.googletagmanager.com/gtag/js?id=G-KDV8ZLYXZS');
+            injectScript(
+              'https://connect.facebook.net/en_US/fbevents.js',
+              function() {
+                window.__kenaxMetaPixelScriptStatus = 'loaded';
+                if (!window.fbq || typeof window.fbq.callMethod !== 'function') {
+                  console.warn('[Meta Pixel] fbevents.js loaded but fbq.callMethod is unavailable (possible extension override).');
+                }
+              },
+              function(err) {
+                window.__kenaxMetaPixelScriptStatus = 'blocked';
+                console.error('[Meta Pixel] Failed to load connect.facebook.net/en_US/fbevents.js (blocked by ad-blocker, privacy extension, or network).', err || '');
+              }
+            );
+          }
+
+          function scheduleDeferredTrackers() {
+            if (typeof window.requestIdleCallback === 'function') {
+              window.requestIdleCallback(loadDeferredTrackers, { timeout: 1500 });
+            } else {
+              window.setTimeout(loadDeferredTrackers, 800);
+            }
+          }
+
+          if (document.readyState === 'complete') {
+            scheduleDeferredTrackers();
+          } else {
+            window.addEventListener('load', scheduleDeferredTrackers, { once: true });
+          }
+          window.addEventListener('pagehide', loadDeferredTrackers, { once: true });
         } catch (e) {
           console.error('[Meta Pixel] Bootstrap error:', e);
         }
       })();
     </script>
-    <!-- End Meta Pixel Code -->
+    <!-- End Deferred Third-Party Analytics & Meta Pixel -->
     <meta name="google-site-verification" content="oDWELWT2DC5Y0wsoDioQaSks9CW8jsZ-GEZy-wZcwDA" />
     
     <!-- Primary Title & Site Identity -->
@@ -262,7 +292,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@600;700&family=Playfair+Display:ital,wght@1,600;1,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'" />
+    <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" /></noscript>
 
     <!-- Favicon & Touch Icons for Googlebot and all browsers -->
     <link rel="icon" href="/favicon.ico" sizes="any" />

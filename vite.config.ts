@@ -127,8 +127,12 @@ function createReactIconsDirectImportsPlugin(): Plugin {
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
   return {
+    define:
+      command === 'build'
+        ? { 'process.env.NODE_ENV': JSON.stringify('production') }
+        : undefined,
     plugins: [
       createLucideDirectImportsPlugin(),
       createReactIconsDirectImportsPlugin(),
@@ -169,9 +173,6 @@ export default defineConfig(() => {
       reportCompressedSize: false,
       chunkSizeWarningLimit: 2000,
       rollupOptions: {
-        // Direct icon import plugins already eliminate barrel bloat; skipping deep Rollup
-        // path-tracking tree-shaking cuts build time by ~11s (~42%) with <0.5% size impact.
-        treeshake: false,
         output: {
           manualChunks(id) {
             if (id.includes('node_modules/react-icons')) {

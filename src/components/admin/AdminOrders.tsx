@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, useDeferredValue } from 'react';
 import {
   Search,
   ChevronLeft,
@@ -524,6 +524,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
         ? initialOrdersSnapshot?.searchQuery || ''
         : '')
   );
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [filters, setFilters] = useState<OrderFiltersState>(
     initialSearchQuery
       ? INITIAL_ORDER_FILTERS
@@ -939,7 +940,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
     let list = applyOrderFilters(
       dateFilteredOrders,
       activeTab,
-      searchQuery,
+      deferredSearchQuery,
       filters,
       duplicateMaps,
       fraudReports,
@@ -977,7 +978,7 @@ export const AdminOrders: React.FC<AdminOrdersProps> = ({
   }, [
     dateFilteredOrders,
     activeTab,
-    searchQuery,
+    deferredSearchQuery,
     filters,
     duplicateMaps,
     fraudReports,

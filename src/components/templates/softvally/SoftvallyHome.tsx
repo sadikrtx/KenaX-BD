@@ -21,6 +21,7 @@ import type {
   StorefrontTemplateConfig,
 } from '../../../types';
 import { DEFAULT_TEMPLATE_HOME_SECTIONS } from '../../../utils/storefrontTemplates';
+import { loadSoftvallyDisplayFonts } from '../../../utils/lazyGoogleFonts';
 import { saveNewsletterSubscriber } from '../../../lib/firebase';
 import {
   SoftvallyProductCard,
@@ -261,6 +262,10 @@ export const SoftvallyHome: React.FC<SoftvallyHomeProps> = ({
   onBuyNow,
   onToggleWishlist,
 }) => {
+  useEffect(() => {
+    loadSoftvallyDisplayFonts();
+  }, []);
+
   const heroAutoplay = templateConfig?.heroOptions?.autoplay ?? siteSettings?.heroAutoplay ?? true;
   const heroShowDots = templateConfig?.heroOptions?.showDots ?? siteSettings?.heroShowDots ?? true;
 

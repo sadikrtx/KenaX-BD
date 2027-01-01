@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageSquare,
   Sliders,
@@ -9,11 +9,14 @@ import {
   ShoppingBag,
   AlertTriangle,
   CheckCircle2,
+  BadgePercent,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
   ChatBotAutoHandoverConfig,
   ChatBotCommentRule,
+  ChatBotHumanConversationConfig,
+  ChatBotNegotiationConfig,
   ChatBotOrderFlowConfig,
   ChatBotProfileConfig,
   ChatBotQuickReply,
@@ -21,6 +24,7 @@ import type {
   ChatBotRule,
   ChatBotToneConfig,
   ChatBotWorkingHoursConfig,
+  Coupon,
   Order,
   OrderStatus,
   Product,
@@ -76,13 +80,33 @@ import {
   saveChatBotRuntimeSnapshot,
 } from '../../lib/chatBotUnifiedSync';
 import { fetchIntegrationsSummary } from '../../lib/integrationsApiClient';
-import { ChatBotSettingsPanel } from './chatbot/ChatBotSettingsPanel';
-import { ChatBotRuleMatrixPanel } from './chatbot/ChatBotRuleMatrixPanel';
-import { ChatBotConversationsPanel } from './chatbot/ChatBotConversationsPanel';
-import { ChatBotMemoryPanel } from './chatbot/ChatBotMemoryPanel';
-import { ChatBotKnowledgePanel } from './chatbot/ChatBotKnowledgePanel';
-import { ChatBotUnansweredPanel } from './chatbot/ChatBotUnansweredPanel';
-import { ChatBotOrdersAnalyticsPanel } from './chatbot/ChatBotOrdersAnalyticsPanel';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
+import { AdminSectionSkeleton } from './AdminSectionSkeleton';
+
+const ChatBotSettingsPanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotSettingsPanel').then((m) => ({ default: m.ChatBotSettingsPanel }))
+);
+const ChatBotRuleMatrixPanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotRuleMatrixPanel').then((m) => ({ default: m.ChatBotRuleMatrixPanel }))
+);
+const ChatBotConversationsPanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotConversationsPanel').then((m) => ({ default: m.ChatBotConversationsPanel }))
+);
+const ChatBotMemoryPanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotMemoryPanel').then((m) => ({ default: m.ChatBotMemoryPanel }))
+);
+const ChatBotKnowledgePanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotKnowledgePanel').then((m) => ({ default: m.ChatBotKnowledgePanel }))
+);
+const ChatBotUnansweredPanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotUnansweredPanel').then((m) => ({ default: m.ChatBotUnansweredPanel }))
+);
+const ChatBotOrdersAnalyticsPanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotOrdersAnalyticsPanel').then((m) => ({ default: m.ChatBotOrdersAnalyticsPanel }))
+);
+const ChatBotNegotiationPanel = lazyWithRetry(() =>
+  import('./chatbot/ChatBotNegotiationPanel').then((m) => ({ default: m.ChatBotNegotiationPanel }))
+);
 import {
   fetchActiveUnansweredTruth,
   UNANSWERED_TRUTH_UPDATED_EVENT,
@@ -102,6 +126,11 @@ export interface AdminChatBotProps {
   onUpdateSettings: (next: SiteSettings) => Promise<void> | void;
   orders: Order[];
   products: Product[];
+  coupons?: Coupon[];
+  onUpdateProduct?: (product: Product) => Promise<void> | void;
+  onAddCoupon?: (coupon: Coupon) => Promise<void> | void;
+  onUpdateCoupon?: (coupon: Coupon) => Promise<void> | void;
+  onDeleteCoupon?: (couponId: string) => Promise<void> | void;
   onUpdateOrderStatus?: (orderId: string, status: OrderStatus) => Promise<void> | void;
   onAddOrder?: (order: Order) => Order | void | Promise<Order | void>;
   onDeleteTestOrders?: (orderIds: string[]) => Promise<void>;
@@ -130,6 +159,7 @@ export interface AdminChatBotProps {
 type SubTabKey =
   | 'conversations'
   | 'settings'
+  | 'negotiation'
   | 'rules'
   | 'memory'
   | 'knowledge'
@@ -209,6 +239,11 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   onUpdateSettings,
   orders,
   products,
+  coupons = [],
+  onUpdateProduct,
+  onAddCoupon,
+  onUpdateCoupon,
+  onDeleteCoupon,
   onAddOrder,
   onPrintInvoice,
   onNavigateToCustomers,
@@ -1028,6 +1063,43 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     [products]
   );
 
+  const handleSaveNegotiationSettings = useCallback(
+    async (
+      nextNegotiation: ChatBotNegotiationConfig,
+      nextConversationRules: ChatBotHumanConversationConfig
+    ): Promise<boolean> => {
+      try {
+        const nowIso = new Date().toISOString();
+        await onUpdateSettings({
+          ...siteSettings,
+          aiBotNegotiation: { ...nextNegotiation, updatedAt: nowIso },
+          aiBotConversationRules: {
+            ...nextConversationRules,
+            naturalHumanTone: true,
+            updatedAt: nowIso,
+          },
+        });
+        await Promise.allSettled([
+          saveChatBotSettingsApi({
+            aiBotNegotiation: { ...nextNegotiation, updatedAt: nowIso },
+            aiBotConversationRules: {
+              ...nextConversationRules,
+              naturalHumanTone: true,
+              updatedAt: nowIso,
+            },
+            updatedAt: nowIso,
+          } as any),
+        ]);
+        flashBanner('ok', 'দরদাম ও কথোপকথন সেটিংস সংরক্ষিত হয়েছে');
+        return true;
+      } catch {
+        flashBanner('err', 'দরদাম সেটিংস সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, flashBanner]
+  );
+
   const subTabs: Array<{
     key: SubTabKey;
     label: string;
@@ -1036,6 +1108,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   }> = [
     { key: 'conversations', label: 'কথোপকথন', icon: MessageSquare },
     { key: 'settings', label: 'সেটিংস ও বট', icon: Sliders },
+    { key: 'negotiation', label: 'দরদাম সেটিংস', icon: BadgePercent },
     { key: 'rules', label: 'রুল ও টেস্টার', icon: ListChecks },
     { key: 'memory', label: 'মেমরি', icon: Brain },
     { key: 'knowledge', label: 'জ্ঞান ভান্ডার', icon: BookOpen },
@@ -1111,7 +1184,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       </nav>
 
       {/* Main Content */}
-      <>
+      <Suspense fallback={<AdminSectionSkeleton />}>
         {activeSubTab === 'conversations' && (
           <ChatBotConversationsPanel
             brains={brains}
@@ -1256,6 +1329,20 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             </div>
           )}
 
+          {activeSubTab === 'negotiation' && (
+            <ChatBotNegotiationPanel
+              siteSettings={siteSettings}
+              products={products}
+              coupons={coupons}
+              orders={orders}
+              onSaveNegotiationSettings={handleSaveNegotiationSettings}
+              onUpdateProduct={onUpdateProduct}
+              onAddCoupon={onAddCoupon}
+              onUpdateCoupon={onUpdateCoupon}
+              onDeleteCoupon={onDeleteCoupon}
+            />
+          )}
+
           {activeSubTab === 'rules' && (
             <ChatBotRuleMatrixPanel
               rules={rules}
@@ -1290,7 +1377,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
               onRefreshOverview={loadOverview}
             />
           )}
-      </>
+      </Suspense>
 
       {/* Unsaved Settings Leave Confirmation Modal (§3) */}
       {pendingTabSwitch && (

@@ -45,8 +45,9 @@ function run() {
   assert.match(customerChatSrc, /import \{ emitStorefrontToast \} from '\.\/ProductCard'/);
   assert.match(customerChatSrc, /emitStorefrontToast\('কার্টে যোগ হয়েছে'\)/);
   assert.match(customerChatSrc, /doesProductHaveVariants\(liveProduct\)/);
-  assert.match(customerChatSrc, /রং \/ সাইজ বেছে নিন/);
-  assert.match(customerChatSrc, /handleGoToProductPage\(liveProduct\)/);
+  // Prompt 125 supersedes navigating away on variant-required cart taps: inline picker keeps chat open.
+  assert.match(customerChatSrc, /ChatVariantPickerSheet/);
+  assert.match(customerChatSrc, /setPendingCartVariant/);
   assert.match(appSrc, /2600/);
 
   // 5. Out-of-stock disables BOTH buttons, no toast

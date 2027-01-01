@@ -1,13 +1,16 @@
 import type {
   Category,
   ColorVariation,
+  NegotiationDiscountType,
   Product,
+  ProductNegotiationMode,
   ProductVariant,
   ProductVariantAxis,
   SourcingLocation,
   Supplier,
   VariantLibraryType,
 } from '../../../types/index.ts';
+import { validateProductNegotiation } from '../../../lib/negotiationEngine.ts';
 import {
   generateProductSlug,
   generateUniqueSku,
@@ -74,6 +77,11 @@ export interface ProductEditorFormState {
   manualOutOfStock: boolean;
   lowStockThreshold: string;
   unit: string;
+  // Prompt 124: Optional per-product negotiation range (same fields as bulk table)
+  negotiationMode: ProductNegotiationMode;
+  negotiationDiscountType: NegotiationDiscountType;
+  negotiationMaxDiscount: string;
+  negotiationFloorPrice: string;
 
   // 4. Variations (Unified Library Schema)
   selectedTypeIds: string[];
@@ -213,6 +221,10 @@ export function createInitialFormState(options: {
       manualOutOfStock: false,
       lowStockThreshold: String(defaultLowStockThreshold || 5),
       unit: 'পিস',
+      negotiationMode: 'global',
+      negotiationDiscountType: 'fixed',
+      negotiationMaxDiscount: '',
+      negotiationFloorPrice: '',
       selectedTypeIds: [],
       selectedValuesByTypeId: {},
       variationAxes: [],
@@ -357,6 +369,20 @@ export function createInitialFormState(options: {
         : defaultLowStockThreshold || 5
     ),
     unit: source.unit || 'পিস',
+    negotiationMode:
+      source.negotiationMode === 'none' || source.negotiationMode === 'custom'
+        ? source.negotiationMode
+        : 'global',
+    negotiationDiscountType:
+      source.negotiationDiscountType === 'percentage' ? 'percentage' : 'fixed',
+    negotiationMaxDiscount:
+      typeof source.negotiationMaxDiscount === 'number' && source.negotiationMaxDiscount > 0
+        ? String(source.negotiationMaxDiscount)
+        : '',
+    negotiationFloorPrice:
+      typeof source.negotiationFloorPrice === 'number' && source.negotiationFloorPrice > 0
+        ? String(source.negotiationFloorPrice)
+        : '',
     selectedTypeIds,
     selectedValuesByTypeId,
     variationAxes: schema.axes,
@@ -573,6 +599,36 @@ export function validateProductForm(options: {
       'সঠিক http:// বা https:// প্রোডাক্ট লিংক দিন।',
       'Please enter a valid http:// or https:// product URL.',
       'supplier'
+    );
+  }
+
+  const negErrs = validateProductNegotiation({
+    price: Number(form.price) || 0,
+    mode: form.negotiationMode || 'global',
+    discountType: form.negotiationDiscountType || 'fixed',
+    maxDiscount:
+      form.negotiationMode === 'custom'
+        ? form.negotiationMaxDiscount.trim() === ''
+          ? 0
+          : Number(form.negotiationMaxDiscount)
+        : null,
+    floorPrice:
+      form.negotiationFloorPrice.trim() === '' ? null : Number(form.negotiationFloorPrice),
+  });
+  if (negErrs.negotiationMaxDiscount) {
+    setErr(
+      'negotiationMaxDiscount',
+      negErrs.negotiationMaxDiscount,
+      negErrs.negotiationMaxDiscount,
+      'pricing'
+    );
+  }
+  if (negErrs.negotiationFloorPrice) {
+    setErr(
+      'negotiationFloorPrice',
+      negErrs.negotiationFloorPrice,
+      negErrs.negotiationFloorPrice,
+      'pricing'
     );
   }
 
@@ -873,6 +929,19 @@ export function buildProductPayload(options: {
     manualOutOfStock: form.manualOutOfStock ? true : undefined,
     lowStockThreshold: thresholdNum,
     unit: form.unit || 'পিস',
+    negotiationMode: form.negotiationMode || 'global',
+    ...(form.negotiationMode === 'custom'
+      ? {
+          negotiationDiscountType: form.negotiationDiscountType || 'fixed',
+          negotiationMaxDiscount: Math.max(0, Number(form.negotiationMaxDiscount) || 0),
+        }
+      : {
+          negotiationDiscountType: undefined,
+          negotiationMaxDiscount: undefined,
+        }),
+    ...(form.negotiationFloorPrice.trim() !== '' && Number(form.negotiationFloorPrice) > 0
+      ? { negotiationFloorPrice: Math.round(Number(form.negotiationFloorPrice)) }
+      : { negotiationFloorPrice: undefined }),
     sku: resolvedSku,
     images: [...form.images],
     ...(Object.keys(cleanImageAlts).length > 0 ? { imageAlts: cleanImageAlts } : {}),

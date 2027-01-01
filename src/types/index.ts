@@ -228,7 +228,37 @@ export interface Product {
   seoTitle?: string;
   seoDescription?: string;
   notifyOnPriceDropOrRestock?: boolean;
+  // Prompt 124: Optional per-product negotiation range (staff/Worker config; existing products default to 'global')
+  negotiationMode?: ProductNegotiationMode;
+  negotiationDiscountType?: NegotiationDiscountType;
+  negotiationMaxDiscount?: number;
+  negotiationFloorPrice?: number;
   [key: string]: any;
+}
+
+export type NegotiationDiscountType = 'fixed' | 'percentage';
+export type ProductNegotiationMode = 'global' | 'none' | 'custom';
+
+export interface ChatBotNegotiationConfig {
+  enabled: boolean; // default false (safe)
+  discountType: NegotiationDiscountType;
+  maxDiscountValue: number; // default 0
+  firstOfferValue: number; // default 0
+  allowCouponRoute: boolean;
+  couponExpiryHours: number; // default 24
+  oneCouponPerCustomer: boolean; // default true
+  updatedAt?: string;
+}
+
+export interface ChatBotHumanConversationConfig {
+  naturalHumanTone: boolean; // always ON (locked)
+  priceOnlyWhenAsked: boolean; // default true
+  orderFlowOnlyWhenAsked: boolean; // default true
+  cardOnlyWhenRequested: boolean; // default true
+  singleReplyPerMessage: boolean; // default true
+  mirrorCustomerLanguage: boolean; // default true
+  shortReplyDefault: boolean; // default true
+  updatedAt?: string;
 }
 
 export interface LandingPageFeature {
@@ -1092,6 +1122,20 @@ export interface Coupon {
   usedCount?: number;
   usageCount?: number;
   isActive: boolean;
+  // Prompt 124: Optional negotiation coupon metadata (backward-compatible)
+  source?: 'manual' | 'negotiation_admin' | 'negotiation_ai';
+  productId?: string;
+  productName?: string;
+  customerPhone?: string;
+  conversationId?: string;
+  singleUse?: boolean;
+  usedOrderId?: string;
+  usedAt?: string;
+  expiresAt?: string; // full ISO timestamp for hour-level expiry (e.g. 24h)
+  aiOfferEligible?: boolean; // explicit flag Worker reads; false if expired/used/disabled
+  floorPriceSnapshot?: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Review {
@@ -2107,6 +2151,8 @@ export interface SiteSettings {
   aiBotAutoHandover?: ChatBotAutoHandoverConfig;
   aiBotTone?: ChatBotToneConfig;
   aiBotCommentRules?: ChatBotCommentRule[];
+  aiBotNegotiation?: ChatBotNegotiationConfig;
+  aiBotConversationRules?: ChatBotHumanConversationConfig;
   aiBotPromptLastSavedAt?: string;
   aiAssistantSettings?: AiAssistantSetupConfig;
   chatWidgetAppearance?: ChatWidgetAppearanceConfig;

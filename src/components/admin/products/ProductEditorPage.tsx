@@ -35,6 +35,7 @@ import {
   Link2,
   Building2,
   Search,
+  BadgePercent,
 } from 'lucide-react';
 import type {
   BrandRecord,
@@ -53,6 +54,7 @@ import type {
 import { compressImage, saveProductVideoMedia } from '../../../lib/firebase';
 import { getOptimizedImageUrl } from '../../../utils/imageOptimizer';
 import { useLanguage } from '../../../context/LanguageContext';
+import { formatNegotiationTakaBn } from '../../../lib/negotiationEngine';
 import {
   generateProductSlug,
   generateUniqueSku,
@@ -2925,6 +2927,203 @@ export const ProductEditorPage: React.FC<ProductEditorPageProps> = ({
                 />
               </button>
             </div>
+          </section>
+
+          {/* 3B. দরদাম রেঞ্জ (Prompt 124 — optional per-product AI negotiation range) */}
+          <section
+            data-testid="product-editor-negotiation-section"
+            className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BadgePercent className="w-4 h-4 text-[#EA580C]" />
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {isBn ? 'দরদাম রেঞ্জ' : 'Negotiation Range'}
+                </h3>
+              </div>
+              <span className="text-[11px] font-medium text-slate-500">
+                {isBn ? 'ঐচ্ছিক · AI চ্যাট' : 'Optional · AI Chat'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  ['global', isBn ? 'গ্লোবাল সেটিংস ব্যবহার করুন' : 'Use global settings'],
+                  ['none', isBn ? 'এই প্রোডাক্টে ছাড় নেই' : 'No discount allowed'],
+                  ['custom', isBn ? 'কাস্টম রেঞ্জ' : 'Custom range'],
+                ] as const
+              ).map(([modeKey, label]) => (
+                <button
+                  key={modeKey}
+                  type="button"
+                  data-testid={`product-neg-mode-${modeKey}`}
+                  onClick={() =>
+                    updateForm((prev) => ({
+                      ...prev,
+                      negotiationMode: modeKey,
+                    }))
+                  }
+                  className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    form.negotiationMode === modeKey
+                      ? modeKey === 'none'
+                        ? 'bg-rose-50 border-rose-400 text-rose-800'
+                        : 'bg-[#FFF7ED] border-[#EA580C] text-[#C2410C]'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {form.negotiationMode === 'custom' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    {isBn ? 'সর্বোচ্চ ছাড়' : 'Max Discount'}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={form.negotiationDiscountType === 'percentage' ? 50 : undefined}
+                      value={form.negotiationMaxDiscount}
+                      onChange={(e) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          negotiationMaxDiscount: e.target.value,
+                        }))
+                      }
+                      placeholder="0"
+                      className={`flex-1 min-w-0 h-10 px-3 text-sm rounded-xl border bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#EA580C] ${
+                        errors.negotiationMaxDiscount ? 'border-red-500' : 'border-slate-200'
+                      }`}
+                    />
+                    <select
+                      value={form.negotiationDiscountType}
+                      onChange={(e) =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          negotiationDiscountType: e.target.value as 'fixed' | 'percentage',
+                        }))
+                      }
+                      className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                    >
+                      <option value="fixed">৳</option>
+                      <option value="percentage">%</option>
+                    </select>
+                  </div>
+                  {errors.negotiationMaxDiscount && (
+                    <p className="text-xs font-semibold text-red-600">
+                      {errors.negotiationMaxDiscount}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    {isBn ? 'সর্বনিম্ন দাম (ফ্লোর) ৳ — ঐচ্ছিক' : 'Minimum Floor Price (৳) — Optional'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.negotiationFloorPrice}
+                    onChange={(e) =>
+                      updateForm((prev) => ({
+                        ...prev,
+                        negotiationFloorPrice: e.target.value,
+                      }))
+                    }
+                    placeholder={isBn ? 'যেমন: 600' : 'e.g. 600'}
+                    className={`w-full h-10 px-3 text-sm rounded-xl border bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#EA580C] ${
+                      errors.negotiationFloorPrice ? 'border-red-500' : 'border-slate-200'
+                    }`}
+                  />
+                  {errors.negotiationFloorPrice && (
+                    <p className="text-xs font-semibold text-red-600">
+                      {errors.negotiationFloorPrice}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {form.negotiationMode === 'global' && (
+              <div className="space-y-1.5 max-w-xs">
+                <label className="block text-xs font-bold text-slate-700">
+                  {isBn ? 'সর্বনিম্ন দাম (ফ্লোর) ৳ — ঐচ্ছিক' : 'Minimum Floor Price (৳) — Optional'}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.negotiationFloorPrice}
+                  onChange={(e) =>
+                    updateForm((prev) => ({
+                      ...prev,
+                      negotiationFloorPrice: e.target.value,
+                    }))
+                  }
+                  placeholder={isBn ? 'যেমন: 600' : 'e.g. 600'}
+                  className={`w-full h-10 px-3 text-sm rounded-xl border bg-white text-slate-900 tabular-nums focus:outline-none focus:border-[#EA580C] ${
+                    errors.negotiationFloorPrice ? 'border-red-500' : 'border-slate-200'
+                  }`}
+                />
+                {errors.negotiationFloorPrice && (
+                  <p className="text-xs font-semibold text-red-600">
+                    {errors.negotiationFloorPrice}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {(() => {
+              const pVal = Math.max(0, Math.round(Number(form.price) || 0));
+              if (pVal <= 0) return null;
+              const explicitFloor =
+                form.negotiationFloorPrice.trim() !== ''
+                  ? Math.min(pVal, Math.max(0, Math.round(Number(form.negotiationFloorPrice) || 0)))
+                  : null;
+              const customOff =
+                form.negotiationMode === 'custom'
+                  ? Math.round(
+                      form.negotiationDiscountType === 'percentage'
+                        ? (pVal * Math.min(50, Math.max(0, Number(form.negotiationMaxDiscount) || 0))) /
+                            100
+                        : Math.max(0, Number(form.negotiationMaxDiscount) || 0)
+                    )
+                  : 0;
+              const previewFloor =
+                form.negotiationMode === 'none'
+                  ? pVal
+                  : form.negotiationMode === 'custom'
+                    ? Math.max(1, pVal - Math.min(customOff, Math.max(0, pVal - 1)), explicitFloor ?? 0)
+                    : explicitFloor ?? pVal;
+              return (
+                <div className="rounded-xl bg-[#FAF8F2] border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                  <span className="text-slate-600 font-medium">
+                    {form.negotiationMode === 'none'
+                      ? isBn
+                        ? 'AI কখনো কম দাম বলবে না (স্থির দাম)'
+                        : 'AI will never quote a lower price (fixed)'
+                      : form.negotiationMode === 'global'
+                        ? isBn
+                          ? explicitFloor
+                            ? 'গ্লোবাল ছাড় প্রযোজ্য, তবে এই ফ্লোরের নিচে যাবে না'
+                            : 'গ্লোবাল দরদাম সেটিংস অনুযায়ী হিসাব হবে'
+                          : explicitFloor
+                            ? 'Uses global discount capped by this floor'
+                            : 'Follows global negotiation settings'
+                        : isBn
+                          ? 'হিসাবকৃত সর্বনিম্ন ফ্লোর দাম'
+                          : 'Computed minimum floor price'}
+                  </span>
+                  <strong className="text-[#EA580C]">
+                    {formatNegotiationTakaBn(previewFloor)}
+                  </strong>
+                </div>
+              );
+            })()}
           </section>
 
           {/* 4. ভ্যারিয়েশন (Variations — Library-driven picker + flat list) */}

@@ -882,26 +882,6 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   background: #334461;
 }
 
-/* Thin, light subtle scrollbar strictly for the Admin Sidebar middle scroll area */
-.admin-sidebar-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
-  overflow-anchor: none;
-}
-.admin-sidebar-scroll::-webkit-scrollbar {
-  width: 4px;
-}
-.admin-sidebar-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.admin-sidebar-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.24);
-  border-radius: 9999px;
-}
-.admin-sidebar-scroll:hover::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.45);
-}
-
 /* Hide horizontal bottom scrollbars completely in Admin Portal & Tables unless opted in via .visible-x-scrollbar */
 .admin-portal-root .overflow-x-auto:not(.visible-x-scrollbar),
 .admin-portal-root table:not(.visible-x-scrollbar),
@@ -2239,55 +2219,3 @@ html.dark .kenax-policy-prose:not(.kx-print-root, .kx-print-root *) figcaption {
   background-color: var(--sv-accent-hover);
 }
 
-/* Scoped modern Bangla font pairing for Admin AI Assistant Setup (no Hind Siliguri) */
-.kx-ai-setup-font,
-.kx-ai-setup-font button,
-.kx-ai-setup-font input,
-.kx-ai-setup-font select,
-.kx-ai-setup-font textarea {
-  font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-
-.kx-ai-setup-font .font-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-}
-
-/* Scoped Noto Sans Bengali typography for Admin ChatBot Knowledge subtab (no Hind Siliguri) */
-.kx-knowledge-font,
-.kx-knowledge-font button,
-.kx-knowledge-font input,
-.kx-knowledge-font select,
-.kx-knowledge-font textarea {
-  font-family: 'Noto Sans Bengali', 'Segoe UI', system-ui, sans-serif;
-}
-
-.kx-knowledge-font .kx-kb-focus:focus-visible {
-  outline: 2px solid #F2A007;
-  outline-offset: 2px;
-}
-
-.kx-knowledge-font .kx-kb-no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.kx-knowledge-font .kx-kb-no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-/* Scoped Noto Sans Bengali typography for Admin ChatBot Unanswered subtab (no Hind Siliguri) */
-.kx-unanswered-font,
-.kx-unanswered-font button,
-.kx-unanswered-font input,
-.kx-unanswered-font select,
-.kx-unanswered-font textarea {
-  font-family: 'Noto Sans Bengali', 'Segoe UI', system-ui, sans-serif;
-}
-
-/* Scoped Noto Sans Bengali typography for Admin ChatBot Bot Orders subtab (no Hind Siliguri) */
-.kx-bot-orders-font,
-.kx-bot-orders-font button,
-.kx-bot-orders-font input,
-.kx-bot-orders-font select,
-.kx-bot-orders-font textarea {
-  font-family: 'Noto Sans Bengali', 'Segoe UI', system-ui, sans-serif;
-}

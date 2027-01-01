@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, ShoppingBag, ShoppingCart } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Loader2, ShoppingBag, ShoppingCart } from 'lucide-react';
 import type { ChatProductCardSnapshot } from '../../types';
 import { buildProductCardHref } from '../../lib/chatBotProductCards';
 
@@ -14,6 +14,10 @@ interface ChatProductCardRowProps {
   onOrderProduct?: (card: ChatProductCardSnapshot) => void;
   /** Storefront-only real cart add handler; return false to suppress the brief check success state. */
   onAddToCart?: (card: ChatProductCardSnapshot) => boolean | void;
+  /** Optional product id currently opening its order form (instant press/loading feedback). */
+  orderingCardId?: string | null;
+  /** Optional product id whose cart icon should briefly show success state after async/variant confirm. */
+  externalCartAddedId?: string | null;
   activeProductIds?: string[];
   className?: string;
 }
@@ -119,12 +123,14 @@ const ProductCardImage: React.FC<{
   );
 };
 
-export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
+const ChatProductCardRowInner: React.FC<ChatProductCardRowProps> = ({
   cards,
   mode,
   onOpenProduct,
   onOrderProduct,
   onAddToCart,
+  orderingCardId,
+  externalCartAddedId,
   activeProductIds,
   className = '',
 }) => {
@@ -183,12 +189,13 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
 
   const handleOrderClick = (card: ChatProductCardSnapshot) => {
     if (!onOrderProduct) return;
-    onOrderProduct(card);
+    if (orderingCardId && String(orderingCardId) === String(card.id)) return;
     setJustAddedId(card.id);
+    onOrderProduct(card);
     if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
     feedbackTimerRef.current = window.setTimeout(() => {
       setJustAddedId((curr) => (curr === card.id ? null : curr));
-    }, 1500);
+    }, 1200);
   };
 
   const handleCartIconClick = (card: ChatProductCardSnapshot) => {
@@ -228,6 +235,7 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
           const key = `${card.id || 'p'}-${idx}`;
           const href = buildProductCardHref(card);
           const isOutOfStock = card.inStock === false;
+          const isOrdering = Boolean(orderingCardId && String(orderingCardId) === String(card.id));
           const isJustAdded = justAddedId === card.id;
           const isActiveInCart = Boolean(
             activeProductIds && activeProductIds.some((id) => String(id) === String(card.id))
@@ -323,14 +331,30 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
                     ) : (
                       <button
                         type="button"
+                        disabled={isOrdering}
+                        aria-busy={isOrdering ? 'true' : undefined}
                         data-testid="chat-card-order-btn"
+                        data-no-swipe-reply="true"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
+                          e.preventDefault();
                           e.stopPropagation();
-                          handleOrderClick(card);
+                          if (!isOrdering) handleOrderClick(card);
                         }}
-                        className={`${isJustAdded ? ORDER_BUTTON_ADDED_CLASS : ORDER_BUTTON_ORANGE_CLASS} flex-1 min-w-0 whitespace-nowrap`}
+                        className={`${
+                          isOrdering
+                            ? `${ORDER_BUTTON_ORANGE_CLASS} opacity-90 cursor-wait`
+                            : isJustAdded
+                              ? ORDER_BUTTON_ADDED_CLASS
+                              : ORDER_BUTTON_ORANGE_CLASS
+                        } flex-1 min-w-0 whitespace-nowrap`}
                       >
-                        {isJustAdded ? (
+                        {isOrdering ? (
+                          <>
+                            <Loader2 className="w-4 h-4 shrink-0 animate-spin" strokeWidth={2.3} />
+                            <span>খুলছে...</span>
+                          </>
+                        ) : isJustAdded ? (
                           <>
                             <Check className="w-4 h-4 shrink-0" strokeWidth={2.3} />
                             <span>যোগ হয়েছে</span>
@@ -345,7 +369,9 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
                     )}
 
                     {onAddToCart && (() => {
-                      const isJustCartAdded = justCartAddedId === card.id;
+                      const isJustCartAdded =
+                        justCartAddedId === card.id ||
+                        Boolean(externalCartAddedId && String(externalCartAddedId) === String(card.id));
                       return (
                         <button
                           type="button"
@@ -354,7 +380,10 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
                           aria-label="কার্টে যোগ করুন"
                           title="কার্টে যোগ করুন"
                           data-testid="chat-card-add-to-cart-btn"
+                          data-no-swipe-reply="true"
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
+                            e.preventDefault();
                             e.stopPropagation();
                             if (!isOutOfStock) handleCartIconClick(card);
                           }}
@@ -438,3 +467,6 @@ export const ChatProductCardRow: React.FC<ChatProductCardRowProps> = ({
     </div>
   );
 };
+
+export const ChatProductCardRow = React.memo(ChatProductCardRowInner);
+

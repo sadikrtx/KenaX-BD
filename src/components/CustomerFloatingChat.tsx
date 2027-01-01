@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, startTransition } from 'react';
 import {
   X,
   Send,
@@ -8,6 +8,7 @@ import {
   PhoneCall,
   ShoppingBag,
   Clock,
+  ArrowDown,
   ArrowLeft,
   Truck,
   Search,
@@ -104,6 +105,11 @@ import {
   normalizePhoneKey,
 } from '../utils/customerPhoneIdentity';
 import { ChatProductCardRow } from './chat/ChatProductCardRow';
+import {
+  ChatVariantPickerSheet,
+  resolveSingleUnambiguousVariant,
+  type ResolvedVariantAddPayload,
+} from './chat/ChatVariantPickerSheet';
 import {
   ComposerReplyStrip,
   MessageStatusRow,
@@ -1225,6 +1231,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   // -------------------------------------------------------------
   // AI BOT MESSAGES STATE & LOGIC (sessionStorage)
   // -------------------------------------------------------------
+  const [visibleAiMsgCount, setVisibleAiMsgCount] = useState(60);
   const [aiMessages, setAiMessages] = useState<ChatMessage[]>(() => {
     try {
       const saved = sessionStorage.getItem('kenax_ai_chat_messages_v5');
@@ -1377,9 +1384,38 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   };
   const [isAiThinking, setIsAiThinking] = useState(false);
   const aiScrollRef = useRef<HTMLDivElement>(null);
+  const aiContentRef = useRef<HTMLDivElement>(null);
   const latestBotMsgRef = useRef<HTMLDivElement>(null);
   const orderFormRef = useRef<HTMLDivElement>(null);
   const shouldScrollToOrderFormTop = useRef<boolean>(false);
+  const isAiNearBottomRef = useRef<boolean>(true);
+  const hasAiUserScrolledUpRef = useRef<boolean>(false);
+  const forcePinBottomUntilMsRef = useRef<number>(0);
+  const prevAiModalOpenRef = useRef<boolean>(false);
+  const prevAiMsgCountRef = useRef<number>(0);
+  const prevLastAiMsgIdRef = useRef<string>('');
+  const [showNewAiMsgPill, setShowNewAiMsgPill] = useState(false);
+
+  // Instant order-button feedback + re-entry guard
+  const [orderingCardId, setOrderingCardId] = useState<string | null>(null);
+  const orderingGuardRef = useRef<{ id: string; at: number } | null>(null);
+  const orderingResetTimerRef = useRef<number | null>(null);
+
+  // Zero-navigation inline variant picker for card add-to-cart icon
+  const [pendingCartVariant, setPendingCartVariant] = useState<{
+    product: Product;
+    cardId: string;
+    cardImage?: string;
+  } | null>(null);
+  const [externalCartAddedId, setExternalCartAddedId] = useState<string | null>(null);
+  const externalCartAddedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (orderingResetTimerRef.current) window.clearTimeout(orderingResetTimerRef.current);
+      if (externalCartAddedTimerRef.current) window.clearTimeout(externalCartAddedTimerRef.current);
+    };
+  }, []);
 
   // In-Chat Interactive Step-by-Step Order State
   const [activeOrderProduct, setActiveOrderProduct] = useState<any | null>(null);
@@ -1716,44 +1752,148 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
   }, [products]);
 
-  // Save messages to session cache (preserved on refresh, cleared on tab close)
+  // Save messages to session cache (debounced/deferred so click handlers like "অর্ডার করুন" never stall)
+  const latestAiMessagesRef = useRef<ChatMessage[]>(aiMessages);
+  latestAiMessagesRef.current = aiMessages;
   useEffect(() => {
-    try {
-      sessionStorage.setItem('kenax_ai_chat_messages_v5', JSON.stringify(aiMessages));
-    } catch {}
+    const persist = () => {
+      try {
+        sessionStorage.setItem('kenax_ai_chat_messages_v5', JSON.stringify(latestAiMessagesRef.current));
+      } catch {}
+    };
+    const timer = window.setTimeout(persist, 250);
+    const onHide = () => persist();
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onHide);
+    };
   }, [aiMessages]);
 
-  const lastScrolledMsgIdRef = useRef<string>('');
-  // Auto-scroll chat bodies (Scrolls to top of bot response so user reads from top down through products)
-  useEffect(() => {
-    const lastId = String(aiMessages[aiMessages.length - 1]?.id || '');
-    if (lastId && lastId === lastScrolledMsgIdRef.current && !shouldScrollToOrderFormTop.current) return;
-    if (lastId) lastScrolledMsgIdRef.current = lastId;
-    if (activeChatModal === 'ai_bot') {
-      if (shouldScrollToOrderFormTop.current && orderFormRef.current) {
-        shouldScrollToOrderFormTop.current = false;
-        if (aiScrollRef.current) {
-          aiScrollRef.current.scrollTop = Math.max(0, orderFormRef.current.offsetTop - 12);
+  const pinAiScrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = aiScrollRef.current;
+    if (!el) return;
+    if (behavior === 'smooth' && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    isAiNearBottomRef.current = true;
+    hasAiUserScrolledUpRef.current = false;
+    setShowNewAiMsgPill(false);
+  }, []);
+
+  const handleAiScroll = useCallback(() => {
+    const el = aiScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 72;
+    isAiNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      hasAiUserScrolledUpRef.current = false;
+      setShowNewAiMsgPill(false);
+    } else if (Date.now() >= forcePinBottomUntilMsRef.current) {
+      hasAiUserScrolledUpRef.current = true;
+    }
+  }, []);
+
+  // Open / reopen / reload: pin to the very bottom BEFORE first paint (no top flash, no visible scroll from top)
+  useLayoutEffect(() => {
+    const isOpen = activeChatModal === 'ai_bot';
+    const wasOpen = prevAiModalOpenRef.current;
+    prevAiModalOpenRef.current = isOpen;
+
+    const lastMsg = aiMessages[aiMessages.length - 1];
+    const lastId = String(lastMsg?.id || '');
+    const msgCount = aiMessages.length;
+    const countIncreased = wasOpen && msgCount > prevAiMsgCountRef.current;
+    const lastChanged = wasOpen && Boolean(lastId) && lastId !== prevLastAiMsgIdRef.current;
+    prevAiMsgCountRef.current = msgCount;
+    prevLastAiMsgIdRef.current = lastId;
+
+    if (!isOpen) {
+      setShowNewAiMsgPill(false);
+      return;
+    }
+
+    if (!wasOpen) {
+      forcePinBottomUntilMsRef.current = Date.now() + 950;
+      hasAiUserScrolledUpRef.current = false;
+      isAiNearBottomRef.current = true;
+      setShowNewAiMsgPill(false);
+      pinAiScrollToBottom('auto');
+      const raf = window.requestAnimationFrame(() => pinAiScrollToBottom('auto'));
+      const t1 = window.setTimeout(() => pinAiScrollToBottom('auto'), 120);
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.clearTimeout(t1);
+      };
+    }
+
+    if (shouldScrollToOrderFormTop.current && orderFormRef.current && aiScrollRef.current) {
+      shouldScrollToOrderFormTop.current = false;
+      forcePinBottomUntilMsRef.current = 0;
+      aiScrollRef.current.scrollTop = Math.max(0, orderFormRef.current.offsetTop - 12);
+      return;
+    }
+
+    if (countIncreased || lastChanged || isAiThinking) {
+      if (lastMsg?.sender === 'customer') {
+        forcePinBottomUntilMsRef.current = Date.now() + 450;
+        pinAiScrollToBottom('smooth');
+      } else if (hasAiUserScrolledUpRef.current && !isAiNearBottomRef.current) {
+        if (countIncreased || lastChanged) {
+          setShowNewAiMsgPill(true);
         }
       } else {
-        const lastMsg = aiMessages[aiMessages.length - 1];
-        if (lastMsg && lastMsg.sender === 'bot') {
-          // When bot replies (with products, answers, or guides), scroll to the top of the bot's message inside chat container
-          const timer = setTimeout(() => {
-            if (latestBotMsgRef.current && aiScrollRef.current) {
-              aiScrollRef.current.scrollTop = Math.max(0, latestBotMsgRef.current.offsetTop - 12);
-            } else if (aiScrollRef.current) {
-              aiScrollRef.current.scrollTop = aiScrollRef.current.scrollHeight;
-            }
-          }, 80);
-          return () => clearTimeout(timer);
-        } else if (aiScrollRef.current) {
-          // When customer sends message or bot is thinking, scroll to bottom
-          aiScrollRef.current.scrollTop = aiScrollRef.current.scrollHeight;
-        }
+        forcePinBottomUntilMsRef.current = Date.now() + 450;
+        window.requestAnimationFrame(() => pinAiScrollToBottom('smooth'));
       }
     }
-  }, [aiMessages, activeChatModal, isAiThinking, isOrderModalOpen, isOrderBoxMinimized, activeOrderProduct]);
+  }, [
+    aiMessages,
+    activeChatModal,
+    isAiThinking,
+    isOrderModalOpen,
+    isOrderBoxMinimized,
+    activeOrderProduct,
+    pinAiScrollToBottom,
+  ]);
+
+  // Re-pin to bottom when late images/product cards load, quote strip toggles, or mobile keyboard resizes
+  useEffect(() => {
+    if (activeChatModal !== 'ai_bot') return;
+    const contentEl = aiContentRef.current;
+    const scrollEl = aiScrollRef.current;
+    if (!scrollEl) return;
+
+    const repinIfNeeded = () => {
+      if (
+        Date.now() < forcePinBottomUntilMsRef.current ||
+        (isAiNearBottomRef.current && !hasAiUserScrolledUpRef.current)
+      ) {
+        pinAiScrollToBottom('auto');
+      }
+    };
+
+    let ro: ResizeObserver | null = null;
+    if (contentEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(repinIfNeeded);
+      ro.observe(contentEl);
+      ro.observe(scrollEl);
+    }
+
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (vv) {
+      vv.addEventListener('resize', repinIfNeeded);
+    }
+    return () => {
+      ro?.disconnect();
+      vv?.removeEventListener('resize', repinIfNeeded);
+    };
+  }, [activeChatModal, pendingReplyQuote, pinAiScrollToBottom]);
 
   // Close chat modal when clicking outside the chat widget
   useEffect(() => {
@@ -1822,104 +1962,166 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     }
   };
 
-  // Add product directly to the real storefront cart without opening the drawer or closing chat.
-  // Matches ProductCard.tsx variant rule: never silently add an unchosen variant.
-  const handleAddCardToCart = (card: any): boolean => {
-    if (!onAddToCart) return false;
-    const liveProduct = resolveLiveProductForCard(card, products || []);
-    if (!liveProduct || !liveProduct.id) return false;
+  // Keep live catalog ref + memoized card snapshots map so typing/scrolling/opening order form
+  // never re-scans the entire catalog for every message card on every render.
+  const catalogPoolRef = useRef<Product[]>(products || []);
+  catalogPoolRef.current = products || [];
 
-    const isOutOfStock =
-      card?.inStock === false ||
-      (!liveProduct.isPreOrder && getProductStockStatus(liveProduct) === 'out_of_stock');
-    if (isOutOfStock) return false;
-
-    if (doesProductHaveVariants(liveProduct)) {
-      const schema = resolveProductVariantSchema(liveProduct);
-      const hasColor = schema.axes.some((ax) => isColorAxis(ax));
-      const hasSize = schema.axes.some((ax) => isSizeAxis(ax));
-      const promptMsg =
-        hasColor && hasSize
-          ? 'রং / সাইজ বেছে নিন'
-          : hasColor
-            ? 'রং বেছে নিন'
-            : hasSize
-              ? 'সাইজ বেছে নিন'
-              : 'ভ্যারিয়েন্ট বেছে নিন';
-      emitStorefrontToast(promptMsg);
-      handleGoToProductPage(liveProduct);
-      return false;
+  const enrichedCardsByMsgId = useMemo(() => {
+    const pool = products || [];
+    const map = new Map<string, ReturnType<typeof enrichProductCardSnapshots>>();
+    for (const msg of aiMessages) {
+      if (!msg || msg.sender !== 'bot') continue;
+      const rawCards = normalizeMessageProductCards(msg);
+      if (rawCards.length === 0) continue;
+      map.set(msg.id, enrichProductCardSnapshots(rawCards, pool));
     }
+    return map;
+  }, [aiMessages, products]);
 
-    const chosenImage = card?.image || liveProduct.images?.[0];
-    const added = onAddToCart(liveProduct, 1, undefined, chosenImage, undefined, {
-      openDrawer: false,
-    });
-    if (added === false) return false;
-    emitStorefrontToast('কার্টে যোগ হয়েছে');
-    return true;
-  };
+  const markExternalCartIconAdded = useCallback((cardId: string) => {
+    setExternalCartAddedId(cardId);
+    if (externalCartAddedTimerRef.current) {
+      window.clearTimeout(externalCartAddedTimerRef.current);
+    }
+    externalCartAddedTimerRef.current = window.setTimeout(() => {
+      setExternalCartAddedId((curr) => (curr === cardId ? null : curr));
+    }, 1200);
+  }, []);
+
+  // Add product directly to the real storefront cart WITHOUT navigating or closing chat.
+  // Variant-required products: auto-pick only if there is exactly 1 unambiguous in-stock combo;
+  // otherwise open the compact inline variant picker sheet inside the chat modal.
+  const handleAddCardToCart = useCallback(
+    (card: any): boolean => {
+      if (!onAddToCart) return false;
+      const liveProduct = resolveLiveProductForCard(card, catalogPoolRef.current);
+      if (!liveProduct || !liveProduct.id) return false;
+
+      const isOutOfStock =
+        card?.inStock === false ||
+        (!liveProduct.isPreOrder && getProductStockStatus(liveProduct) === 'out_of_stock');
+      if (isOutOfStock) return false;
+
+      const chosenImage = card?.image || liveProduct.images?.[0];
+
+      if (doesProductHaveVariants(liveProduct)) {
+        const single = resolveSingleUnambiguousVariant(liveProduct);
+        if (single) {
+          const added = onAddToCart(
+            liveProduct,
+            1,
+            single.variant,
+            single.customImage || chosenImage,
+            single.variantMeta,
+            { openDrawer: false }
+          );
+          if (added === false) return false;
+          emitStorefrontToast('কার্টে যোগ হয়েছে');
+          return true;
+        }
+        // Multiple real variants: open inline chat sheet (NEVER navigate to product page)
+        setPendingCartVariant({
+          product: liveProduct,
+          cardId: String(card?.id || liveProduct.id),
+          cardImage: chosenImage,
+        });
+        return false;
+      }
+
+      const added = onAddToCart(liveProduct, 1, undefined, chosenImage, undefined, {
+        openDrawer: false,
+      });
+      if (added === false) return false;
+      emitStorefrontToast('কার্টে যোগ হয়েছে');
+      return true;
+    },
+    [onAddToCart]
+  );
+
+  const handleConfirmPendingCartVariant = useCallback(
+    (payload: ResolvedVariantAddPayload) => {
+      if (!pendingCartVariant || !onAddToCart) {
+        setPendingCartVariant(null);
+        return;
+      }
+      const { product, cardId, cardImage } = pendingCartVariant;
+      const added = onAddToCart(
+        product,
+        1,
+        payload.variant,
+        payload.customImage || cardImage || product.images?.[0],
+        payload.variantMeta,
+        { openDrawer: false }
+      );
+      setPendingCartVariant(null);
+      if (added === false) return;
+      markExternalCartIconAdded(cardId);
+      emitStorefrontToast('কার্টে যোগ হয়েছে');
+    },
+    [pendingCartVariant, onAddToCart, markExternalCartIconAdded]
+  );
 
   // -------------------------------------------------------------
   // SELECT PRODUCT DIRECTLY FROM SUGGESTION CARDS / CHIPS
+  // Optimized for instant visual feedback, double-tap guard & zero UI hang
   // -------------------------------------------------------------
-  const handleSelectProductForOrder = (product: any) => {
+  const handleSelectProductForOrder = useCallback((product: any) => {
     const pName = product.name || product.title;
     const pId = String(product.id || pName);
+    const nowMs = Date.now();
 
-    // Check if product is already in the order form / cart
-    const isAlreadyInCart =
-      (activeOrderProduct && (String(activeOrderProduct.id) === pId || activeOrderProduct.name === pName)) ||
-      orderCartItems.some((item) => String(item.product.id) === pId || item.product.name === pName);
+    // Prevent rapid double-tap duplicate order forms/messages
+    if (
+      orderingGuardRef.current &&
+      orderingGuardRef.current.id === pId &&
+      nowMs - orderingGuardRef.current.at < 800
+    ) {
+      return;
+    }
+    orderingGuardRef.current = { id: pId, at: nowMs };
 
-    if (isAlreadyInCart) {
-      // Re-open the existing form for this same product without incrementing quantity or duplicating!
+    // Paint instant pressed/loading state on the clicked button BEFORE opening form
+    setOrderingCardId(pId);
+    if (orderingResetTimerRef.current) window.clearTimeout(orderingResetTimerRef.current);
+
+    window.requestAnimationFrame(() => {
+      const isAlreadyInCart =
+        (activeOrderProduct && (String(activeOrderProduct.id) === pId || activeOrderProduct.name === pName)) ||
+        orderCartItems.some((item) => String(item.product.id) === pId || item.product.name === pName);
+
+      if (isAlreadyInCart) {
+        setActiveOrderProduct(product);
+        setLastActiveOrderProduct(product);
+        setIsOrderBoxMinimized(false);
+        setFieldErrors({});
+        shouldScrollToOrderFormTop.current = true;
+        window.requestAnimationFrame(() => {
+          if (aiScrollRef.current && orderFormRef.current) {
+            aiScrollRef.current.scrollTop = Math.max(0, orderFormRef.current.offsetTop - 12);
+          }
+          setOrderingCardId((curr) => (curr === pId ? null : curr));
+        });
+        return;
+      }
+
+      const availableColors = getProductColors(product);
+      const availableSizes = getProductSizes(product);
+      const defaultColor = availableColors.length > 0 ? availableColors[0].name : '';
+      const defaultColorImg = availableColors.length > 0 ? (availableColors[0].imageUrl || '') : '';
+      const defaultSize = availableSizes.length > 0 ? availableSizes[0] : '';
+
+      setOrderFormError('');
+      setOrderProductName(pName);
+      setSelectedProductId(product.id);
       setActiveOrderProduct(product);
       setLastActiveOrderProduct(product);
       setIsOrderBoxMinimized(false);
       setFieldErrors({});
-
-      // Scroll to start of the order form so user can begin from top
-      shouldScrollToOrderFormTop.current = true;
-      setTimeout(() => {
-        if (aiScrollRef.current && orderFormRef.current) {
-          aiScrollRef.current.scrollTop = Math.max(0, orderFormRef.current.offsetTop - 12);
-        }
-      }, 100);
-      return;
-    }
-
-    setOrderFormError('');
-    setOrderProductName(pName);
-    setSelectedProductId(product.id);
-    setActiveOrderProduct(product);
-    setLastActiveOrderProduct(product);
-    setIsOrderBoxMinimized(false);
-    setFieldErrors({});
-
-    const availableColors = getProductColors(product);
-    const availableSizes = getProductSizes(product);
-
-    const defaultColor = availableColors.length > 0 ? availableColors[0].name : '';
-    const defaultColorImg = availableColors.length > 0 ? (availableColors[0].imageUrl || '') : '';
-    const defaultSize = availableSizes.length > 0 ? availableSizes[0] : '';
-
-    if (availableColors.length > 0) {
       setOrderSelectedColor(defaultColor);
       setOrderSelectedColorImage(defaultColorImg);
-    } else {
-      setOrderSelectedColor('');
-      setOrderSelectedColorImage('');
-    }
-
-    if (availableSizes.length > 0) {
       setOrderSelectedSize(defaultSize);
-    } else {
-      setOrderSelectedSize('');
-    }
-
-    setOrderCartItems((prevItems) => {
-      return [
+      setOrderCartItems((prevItems) => [
         ...prevItems,
         {
           product,
@@ -1928,43 +2130,55 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           selectedColorImage: defaultColorImg,
           selectedSize: defaultSize,
         },
-      ];
+      ]);
+      shouldScrollToOrderFormTop.current = true;
+
+      // Clear loading spinner immediately once the form is queued to paint
+      orderingResetTimerRef.current = window.setTimeout(() => {
+        setOrderingCardId((curr) => (curr === pId ? null : curr));
+      }, 180);
+
+      // Defer non-critical transcript guide messages so the order form paints first with zero hang
+      startTransition(() => {
+        const selMs = getCalibratedNowMs();
+        const selUserIso = new Date(selMs).toISOString();
+        const selBotIso = new Date(selMs + 1).toISOString();
+        const unitPrice = Number(product.price) || 0;
+        const userSelectMsg: ChatMessage = {
+          id: `ai-u-sel-${selMs}`,
+          sender: 'customer',
+          text: `আমি "${pName}" অর্ডার করতে চাই।`,
+          rawTimestamp: selUserIso,
+          seq: nextMsgSeq(),
+          timestamp: formatDhakaTime(selUserIso),
+          status: 'sent',
+        };
+        const botGuideMsg: ChatMessage = {
+          id: `ai-b-sel-${selMs + 1}`,
+          sender: 'bot',
+          text: `**${pName}** অর্ডার ফর্মে যোগ করা হয়েছে (${formatBanglaTaka(unitPrice)})। নিচের ফর্মে আপনার তথ্য দিয়ে অর্ডার সম্পন্ন করুন।`,
+          rawTimestamp: selBotIso,
+          seq: nextMsgSeq(),
+          timestamp: formatDhakaTime(selBotIso),
+        };
+        setAiMessages((prev) => sortWidgetMessages([...prev, userSelectMsg, botGuideMsg]));
+      });
     });
+  }, [activeOrderProduct, orderCartItems]);
 
-    const selMs = getCalibratedNowMs();
-    const selUserIso = new Date(selMs).toISOString();
-    const selBotIso = new Date(selMs + 1).toISOString();
-    const userSelectMsg: ChatMessage = {
-      id: `ai-u-sel-${selMs}`,
-      sender: 'customer',
-      text: `আমি "${pName}" অর্ডার করতে চাই।`,
-      rawTimestamp: selUserIso,
-      seq: nextMsgSeq(),
-      timestamp: formatDhakaTime(selUserIso),
-      status: 'sent',
-    };
+  const handleCardOpenProduct = useCallback(
+    (card: any) => {
+      handleGoToProductPage(resolveLiveProductForCard(card, catalogPoolRef.current));
+    },
+    [onOpenProductDetail]
+  );
 
-    const unitPrice = Number(product.price) || 0;
-
-    const botGuideMsg: ChatMessage = {
-      id: `ai-b-sel-${selMs + 1}`,
-      sender: 'bot',
-      text: `**${pName}** অর্ডার ফর্মে যোগ করা হয়েছে (${formatBanglaTaka(unitPrice)})। নিচের ফর্মে আপনার তথ্য দিয়ে অর্ডার সম্পন্ন করুন।`,
-      rawTimestamp: selBotIso,
-      seq: nextMsgSeq(),
-      timestamp: formatDhakaTime(selBotIso),
-    };
-
-    setAiMessages((prev) => sortWidgetMessages([...prev, userSelectMsg, botGuideMsg]));
-
-    // Scroll to start of the order form
-    shouldScrollToOrderFormTop.current = true;
-    setTimeout(() => {
-      if (aiScrollRef.current && orderFormRef.current) {
-        aiScrollRef.current.scrollTop = Math.max(0, orderFormRef.current.offsetTop - 12);
-      }
-    }, 100);
-  };
+  const handleCardOrderProduct = useCallback(
+    (card: any) => {
+      handleSelectProductForOrder(resolveLiveProductForCard(card, catalogPoolRef.current));
+    },
+    [handleSelectProductForOrder]
+  );
 
   // Helper for Order Status Bangla details
   const getStatusBanglaDetails = (status: string = 'pending') => {
@@ -4056,7 +4270,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         {/* 2. THE MAIN COMPACT AI CHATBOT MODAL (FULL PAGE ON MOBILE) */}
           {activeChatModal === 'ai_bot' && (
             <div
-              className="pointer-events-auto fixed inset-0 z-[100] w-full h-[100dvh] md:static md:w-[430px] md:h-[620px] md:max-h-[640px] md:mb-2 bg-white dark:bg-slate-950 md:rounded-3xl shadow-2xl md:border md:border-slate-200 dark:md:border-slate-800 flex flex-col overflow-hidden ring-1 ring-black/5 dark:ring-white/10 animate-in fade-in zoom-in-95 duration-200"
+              className="pointer-events-auto fixed inset-0 z-[100] w-full h-[100dvh] md:relative md:w-[430px] md:h-[620px] md:max-h-[640px] md:mb-2 bg-white dark:bg-slate-950 md:rounded-3xl shadow-2xl md:border md:border-slate-200 dark:md:border-slate-800 flex flex-col overflow-hidden ring-1 ring-black/5 dark:ring-white/10 animate-in fade-in zoom-in-95 duration-200"
             >
               {/* Header — fixed height & stable avatar/status slots to prevent flicker or layout shift on poll/reload */}
               <div className="h-[60px] min-h-[60px] px-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white flex items-center justify-between shrink-0 shadow-xs">
@@ -4226,12 +4440,15 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               </div>
 
               {/* Chat Messages Body */}
+              <div className="relative flex-1 min-h-0 flex flex-col">
               <div
                 ref={aiScrollRef}
+                onScroll={handleAiScroll}
                 data-no-translate="true"
                 data-chat-content="true"
-                className="flex-1 p-3 overflow-y-auto overflow-x-hidden space-y-3 bg-[#F8FAFC] dark:bg-slate-950 flex flex-col"
+                className="flex-1 min-h-0 p-3 overflow-y-auto overflow-x-hidden bg-[#F8FAFC] dark:bg-slate-950"
               >
+                <div ref={aiContentRef} className="space-y-3 flex flex-col">
                 {/* Animated Brand Logo Header */}
                 <div className="flex flex-col items-center justify-center pt-2 pb-1">
                   <div
@@ -4253,11 +4470,29 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     .reverse()
                     .find((m) => m.sender === 'customer' && m.id !== 'ai-welcome-lang')?.id;
 
-                  return aiMessages.map((msg, mIdx) => {
+                  const hiddenAiCount = Math.max(0, aiMessages.length - visibleAiMsgCount);
+                  const visibleAiSlice =
+                    hiddenAiCount > 0 ? aiMessages.slice(-visibleAiMsgCount) : aiMessages;
+                  const lastVisibleMsgId = aiMessages[aiMessages.length - 1]?.id;
+
+                  return (
+                    <>
+                      {hiddenAiCount > 0 && (
+                        <div className="flex justify-center pb-1">
+                          <button
+                            type="button"
+                            onClick={() => setVisibleAiMsgCount((c) => c + 60)}
+                            className="px-3.5 py-1.5 rounded-full text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs transition cursor-pointer"
+                          >
+                            আগের মেসেজ দেখুন ({hiddenAiCount})
+                          </button>
+                        </div>
+                      )}
+                      {visibleAiSlice.map((msg) => {
                   if (msg.id === 'ai-welcome-lang') {
                     return null;
                   }
-                  const isLatestBotMsg = msg.sender === 'bot' && mIdx === aiMessages.length - 1;
+                  const isLatestBotMsg = msg.sender === 'bot' && msg.id === lastVisibleMsgId;
 
                   const msgReactions = normalizeMessageReactions(msg);
                   const activeActorEmoji =
@@ -4691,24 +4926,18 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     </div>
                     </SwipeReplyMessageWrapper>
                     {msg.sender === 'bot' && (() => {
-                      const catalogPool = products || [];
-                      const msgCards = enrichProductCardSnapshots(
-                        normalizeMessageProductCards(msg),
-                        catalogPool
-                      );
-                      if (msgCards.length === 0) return null;
+                      const msgCards = enrichedCardsByMsgId.get(msg.id);
+                      if (!msgCards || msgCards.length === 0) return null;
                       return (
                         <div data-no-swipe-reply="true" className="w-full max-w-full">
                           <ChatProductCardRow
                             cards={msgCards}
                             mode="storefront"
-                            onOpenProduct={(card) => {
-                              handleGoToProductPage(resolveLiveProductForCard(card, catalogPool));
-                            }}
-                            onOrderProduct={(card) => {
-                              handleSelectProductForOrder(resolveLiveProductForCard(card, catalogPool));
-                            }}
+                            onOpenProduct={handleCardOpenProduct}
+                            onOrderProduct={handleCardOrderProduct}
                             onAddToCart={onAddToCart ? handleAddCardToCart : undefined}
+                            orderingCardId={orderingCardId}
+                            externalCartAddedId={externalCartAddedId}
                           />
                         </div>
                       );
@@ -4730,7 +4959,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     </div>
                   </div>
                   );
-                });
+                })}
+                    </>
+                  );
                 })()}
 
                 {/* 5. INLINE MOBILE-FIRST ORDER FORM (TEAL #0F766E + MARIGOLD ACCENTS) */}
@@ -5441,7 +5672,30 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                     <span className="text-[11px] font-medium">{botName} ভাবছে...</span>
                   </div>
                 )}
+                </div>
               </div>
+
+              {showNewAiMsgPill && (
+                <button
+                  type="button"
+                  data-testid="chat-new-message-pill"
+                  onClick={() => pinAiScrollToBottom('smooth')}
+                  className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/95 dark:bg-slate-100 text-white dark:text-slate-900 text-[11.5px] font-semibold shadow-lg border border-white/10 dark:border-slate-300/60 hover:bg-[#0F766E] dark:hover:bg-white transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <span>নতুন মেসেজ</span>
+                  <ArrowDown className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+                </button>
+              )}
+              </div>
+
+              {pendingCartVariant && (
+                <ChatVariantPickerSheet
+                  product={pendingCartVariant.product}
+                  cardImage={pendingCartVariant.cardImage}
+                  onCancel={() => setPendingCartVariant(null)}
+                  onConfirm={handleConfirmPendingCartVariant}
+                />
+              )}
 
               {/* QUICK SUGGESTIONS PILLS */}
               <div className="bg-white dark:bg-slate-900 px-2.5 py-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0 scrollbar-none text-[10px]">

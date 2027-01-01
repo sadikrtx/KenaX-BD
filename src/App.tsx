@@ -49,9 +49,7 @@ import {
   writeCachedSiteSettings,
   writeCachedStaffOrders,
 } from './lib/storefrontCache';
-import { markStaffOfflineNow } from './lib/staffPresenceService';
 import { prefixTitleForEnv } from './lib/appEnv.ts';
-import { captureCustomerMemoryApi } from './lib/chatBotApiClient';
 
 const ShopCatalogView = lazyWithRetry(() =>
   import('./components/ShopCatalogView').then((m) => ({ default: m.ShopCatalogView }))
@@ -156,6 +154,7 @@ const StorefrontTemplatePreviewOverlay = lazyWithRetry(() =>
 import { safeSetLocalStorage } from './lib/storage';
 import { getEnvStorageKey } from './utils/envHelper';
 import { sanitizeCart } from './utils/cartUtils';
+import { evaluateCheckoutCoupon } from './lib/negotiationEngine';
 import { applySEOMetaTags, applyCategorySEOMetaTags } from './utils/seo';
 import { recordProductAction } from './utils/productPopularity';
 import { sanitizeSiteSettings } from './utils/sanitizeSiteSettings';
@@ -256,6 +255,8 @@ import {
   saveLandingPageToDB,
   subscribeToReviews,
   clearCustomerSessionToken,
+  getCouponsFromDB,
+  saveCouponToDB,
 } from './lib/firebase';
 import { onAuthStateChanged, type User as FirebaseAuthUser } from 'firebase/auth';
 import {
@@ -1556,6 +1557,39 @@ export default function App() {
   });
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
   const [discountAmount, setDiscountAmount] = useState<number>(0);
+  const storeCouponsRef = useRef<Coupon[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void getCouponsFromDB()
+      .then((dbCoupons) => {
+        if (!active || dbCoupons.length === 0) return;
+        const byId = new Map<string, Coupon>();
+        try {
+          const cached = localStorage.getItem('kenax_coupons');
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed)) {
+              for (const c of parsed) {
+                if (c?.id) byId.set(c.id, c);
+              }
+            }
+          }
+        } catch {}
+        for (const c of dbCoupons) {
+          if (c?.id) byId.set(c.id, c);
+        }
+        const merged = Array.from(byId.values());
+        storeCouponsRef.current = merged;
+        try {
+          localStorage.setItem('kenax_coupons', JSON.stringify(merged));
+        } catch {}
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Sync cart changes to localStorage and Cloud Firestore
   useEffect(() => {
@@ -3681,7 +3715,28 @@ export default function App() {
     });
   };
 
-  // Coupon handling — returns specific, accurate validation errors (never generic "invalid" for min-spend/expired/inactive)
+  // Coupon handling — exact checkout validation (expiry, single-use, product scope, floor, no stacking)
+  const readActiveCouponList = (): Coupon[] => {
+    const byCode = new Map<string, Coupon>();
+    for (const c of storeCouponsRef.current) {
+      if (c?.code) byCode.set(c.code.trim().toUpperCase(), c);
+    }
+    try {
+      const savedCoupons = localStorage.getItem('kenax_coupons');
+      if (savedCoupons) {
+        const parsed = JSON.parse(savedCoupons);
+        if (Array.isArray(parsed)) {
+          for (const c of parsed) {
+            if (c?.code && !byCode.has(String(c.code).trim().toUpperCase())) {
+              byCode.set(String(c.code).trim().toUpperCase(), c);
+            }
+          }
+        }
+      }
+    } catch {}
+    return Array.from(byCode.values());
+  };
+
   const handleApplyCoupon = (
     code: string,
     _silent: boolean = false
@@ -3694,82 +3749,35 @@ export default function App() {
       }
     })();
 
-    const trimmedCode = (code || '').trim().toUpperCase();
-    if (!trimmedCode) {
+    const productsById = new Map<string, Product>();
+    for (const p of products) {
+      if (p?.id) productsById.set(p.id, p);
+    }
+
+    const result = evaluateCheckoutCoupon({
+      couponList: readActiveCouponList(),
+      code,
+      cartItems: cart,
+      orders,
+      productsById,
+      globalNegotiationConfig: siteSettings.aiBotNegotiation,
+      existingDiscountAmount: appliedCoupon ? discountAmount : 0,
+      isEn,
+    });
+
+    if (!result.ok || !result.coupon) {
       return {
         ok: false,
-        error: isEn ? 'Please enter a coupon code.' : 'অনুগ্রহ করে কুপন কোড লিখুন।',
+        error: result.errorBn || (isEn ? 'Invalid coupon code.' : 'কুপন কোডটি সঠিক নয়।'),
       };
     }
 
-    let couponList: Coupon[] = [];
-    try {
-      const savedCoupons = localStorage.getItem('kenax_coupons');
-      if (savedCoupons) {
-        const parsed = JSON.parse(savedCoupons);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          couponList = parsed;
-        }
-      }
-    } catch {}
-
-    const coupon = couponList.find(
-      (c) => c.code && c.code.trim().toUpperCase() === trimmedCode
-    );
-    if (!coupon) {
-      return {
-        ok: false,
-        error: isEn ? 'Invalid coupon code.' : 'কুপন কোডটি সঠিক নয়।',
-      };
-    }
-
-    if (coupon.isActive === false) {
-      return {
-        ok: false,
-        error: isEn ? 'This coupon is currently inactive.' : 'এই কুপনটি বর্তমানে সক্রিয় নয়।',
-      };
-    }
-
-    const expiryRaw = (coupon as any).expiryDate || (coupon as any).expiresAt;
-    if (expiryRaw) {
-      const expiryMs = new Date(expiryRaw).getTime();
-      if (!Number.isNaN(expiryMs) && expiryMs < Date.now()) {
-        return {
-          ok: false,
-          error: isEn ? 'This coupon has expired.' : 'এই কুপনটির মেয়াদ শেষ হয়ে গেছে।',
-        };
-      }
-    }
-
-    const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    if (coupon.minSpend > 0 && subtotal < coupon.minSpend) {
-      const minText = coupon.minSpend.toLocaleString('en-BD');
-      return {
-        ok: false,
-        error: isEn
-          ? `Minimum spend of ৳${minText} is required for coupon ${coupon.code}.`
-          : `এই কুপনের জন্য কমপক্ষে ৳${minText} কিনতে হবে।`,
-      };
-    }
-
-    let discount = 0;
-    if (subtotal > 0) {
-      if (coupon.discountType === 'percentage') {
-        discount = (subtotal * coupon.discountValue) / 100;
-        if (coupon.maxDiscount && discount > coupon.maxDiscount) {
-          discount = coupon.maxDiscount;
-        }
-      } else {
-        discount = coupon.discountValue;
-      }
-    }
-
-    setAppliedCoupon(coupon.code);
-    setDiscountAmount(Math.round(discount));
+    setAppliedCoupon(result.coupon.code);
+    setDiscountAmount(Math.max(0, Math.round(result.discountAmount)));
     return { ok: true };
   };
 
-  // Recalculate discount or auto-apply pending popup coupon (P1) when cart changes
+  // Recalculate discount or auto-apply pending popup coupon when cart changes
   useEffect(() => {
     const codeToTry =
       appliedCoupon ||
@@ -3782,47 +3790,30 @@ export default function App() {
       })();
     if (!codeToTry) return;
 
-    let couponList: Coupon[] = [];
-    try {
-      const savedCoupons = localStorage.getItem('kenax_coupons');
-      if (savedCoupons) {
-        const parsed = JSON.parse(savedCoupons);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          couponList = parsed;
-        }
-      }
-    } catch {}
-
-    const coupon = couponList.find(
-      (c) => c.code && c.code.toUpperCase() === codeToTry.toUpperCase() && c.isActive
-    );
-    if (!coupon) {
-      if (appliedCoupon) {
-        setAppliedCoupon(null);
-        setDiscountAmount(0);
-      }
-      return;
+    const productsById = new Map<string, Product>();
+    for (const p of products) {
+      if (p?.id) productsById.set(p.id, p);
     }
 
-    const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    if (subtotal >= coupon.minSpend && subtotal > 0) {
-      let discount = 0;
-      if (coupon.discountType === 'percentage') {
-        discount = (subtotal * coupon.discountValue) / 100;
-        if (coupon.maxDiscount && discount > coupon.maxDiscount) {
-          discount = coupon.maxDiscount;
-        }
-      } else {
-        discount = coupon.discountValue;
-      }
-      const roundedDiscount = Math.round(discount);
-      setAppliedCoupon((prev) => (prev === coupon.code ? prev : coupon.code));
-      setDiscountAmount((prev) => (prev === roundedDiscount ? prev : roundedDiscount));
+    const result = evaluateCheckoutCoupon({
+      couponList: readActiveCouponList(),
+      code: codeToTry,
+      cartItems: cart,
+      orders,
+      productsById,
+      globalNegotiationConfig: siteSettings.aiBotNegotiation,
+    });
+
+    if (result.ok && result.coupon) {
+      const nextCode = result.coupon.code;
+      const nextDisc = Math.max(0, Math.round(result.discountAmount));
+      setAppliedCoupon((prev) => (prev === nextCode ? prev : nextCode));
+      setDiscountAmount((prev) => (prev === nextDisc ? prev : nextDisc));
     } else if (appliedCoupon) {
       setAppliedCoupon(null);
       setDiscountAmount(0);
     }
-  }, [cart, appliedCoupon]);
+  }, [cart, appliedCoupon, products, orders, siteSettings.aiBotNegotiation]);
 
   const handleRecordHeroSlideMetric = useCallback(
     (slideId: string, metric: 'view' | 'click') => {
@@ -3957,7 +3948,9 @@ export default function App() {
       details: `New storefront order ${newOrder.id} by ${newOrder.customerName || newOrder.deliveryName || 'Customer'} (৳${Number(newOrder.totalAmount || 0).toLocaleString()})`,
     }).catch(() => {});
 
-    captureCustomerMemoryApi({
+    import('./lib/chatBotApiClient')
+      .then(({ captureCustomerMemoryApi }) =>
+        captureCustomerMemoryApi({
       phone: newOrder.customerMobile || newOrder.customerPhone || newOrder.deliveryMobile,
       customerName: newOrder.customerName || newOrder.deliveryName,
       customerAddress: newOrder.fullAddress || newOrder.deliveryAddress,
@@ -3976,7 +3969,7 @@ export default function App() {
       lastOrderDate: newOrder.createdAt || new Date().toISOString(),
       sourceBot: newOrder.orderSource === 'chatbot' ? 'kenax' : undefined,
       isTest: Boolean(newOrder.isTest),
-    }).catch(() => {});
+    })).catch(() => {});
 
     // Clean up ordered items from cart ONLY AFTER confirmed order creation succeeds (outside setCart updater)
     const orderedKeys = new Set(
@@ -3990,6 +3983,42 @@ export default function App() {
     safeSetLocalStorage('kenax_cart', JSON.stringify(remainingCart));
     safeSetLocalStorage(getEnvStorageKey('kenax_cart'), JSON.stringify(remainingCart));
     syncCartActivity(remainingCart);
+    // Prompt 124: Mark single-use / negotiation coupon consumed after confirmed order creation
+    if (newOrder.couponCode) {
+      const usedCode = String(newOrder.couponCode).trim().toUpperCase();
+      const matchedCoupon = readActiveCouponList().find(
+        (c) => c.code && c.code.trim().toUpperCase() === usedCode
+      );
+      if (matchedCoupon) {
+        const nextUsedCount = Math.max(Number(matchedCoupon.usedCount || 0), Number(matchedCoupon.usageCount || 0)) + 1;
+        const limitVal =
+          matchedCoupon.singleUse === true
+            ? 1
+            : typeof matchedCoupon.usageLimit === 'number' && matchedCoupon.usageLimit > 0
+              ? matchedCoupon.usageLimit
+              : null;
+        const exhausted = limitVal !== null && nextUsedCount >= limitVal;
+        const nowIso = new Date().toISOString();
+        const updatedCoupon: Coupon = {
+          ...matchedCoupon,
+          usedCount: nextUsedCount,
+          usageCount: nextUsedCount,
+          ...(matchedCoupon.singleUse || exhausted ? { usedOrderId: newOrder.id, usedAt: nowIso, aiOfferEligible: false } : {}),
+          updatedAt: nowIso,
+        };
+        storeCouponsRef.current = storeCouponsRef.current.map((c) =>
+          c.id === updatedCoupon.id ? updatedCoupon : c
+        );
+        try {
+          const updatedList = readActiveCouponList().map((c) =>
+            c.id === updatedCoupon.id ? updatedCoupon : c
+          );
+          localStorage.setItem('kenax_coupons', JSON.stringify(updatedList));
+        } catch {}
+        void saveCouponToDB(updatedCoupon).catch(() => {});
+      }
+    }
+
     setAppliedCoupon(null);
     setDiscountAmount(0);
 
@@ -4214,7 +4243,8 @@ export default function App() {
     setIsAdminPortalAuthenticated(false);
     setCurrentStaff(null);
     setCurrentRole('customer');
-    markStaffOfflineNow(leavingStaff)
+    import('./lib/staffPresenceService')
+      .then(({ markStaffOfflineNow }) => markStaffOfflineNow(leavingStaff))
       .catch(() => {})
       .finally(() => {
         signOutStaffAuth().catch(() => {});

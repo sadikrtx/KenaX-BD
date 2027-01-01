@@ -523,6 +523,10 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
 
   // Track which dual-slider thumb was last touched so handles never lock together
   const [activePriceThumb, setActivePriceThumb] = useState<'min' | 'max'>('max');
+  const [visibleProductCount, setVisibleProductCount] = useState(24);
+  useEffect(() => {
+    setVisibleProductCount(24);
+  }, [searchQuery, selectedCategory, sortBy, filterState]);
 
   useEffect(() => {
     if (isMobileFilterOpen) {
@@ -1754,8 +1758,9 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
               </div>
             </div>
           ) : (
+            <>
             <div className={productGridClass}>
-              {filteredAndSortedProducts.map((product, index) => (
+              {filteredAndSortedProducts.slice(0, visibleProductCount).map((product, index) => (
                 <ProductCard
                   key={`${product.id}_${index}`}
                   product={product}
@@ -1773,6 +1778,21 @@ export const ShopCatalogView: React.FC<ShopCatalogViewProps> = ({
                 />
               ))}
             </div>
+            {filteredAndSortedProducts.length > visibleProductCount && (
+              <div className="mt-6 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleProductCount((c) => c + 24)}
+                  className="px-6 py-2.5 rounded-xl border border-[#E6DFD3] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#FAF7F2] dark:hover:bg-slate-800 text-xs font-bold text-[#1B1B1B] dark:text-slate-100 transition-colors cursor-pointer"
+                >
+                  {t(
+                    `আরও পণ্য দেখুন (${toBanglaDigits(filteredAndSortedProducts.length - visibleProductCount)} বাকি)`,
+                    `Load More Products (${filteredAndSortedProducts.length - visibleProductCount} more)`
+                  )}
+                </button>
+              </div>
+            )}
+            </>
           )}
         </div>
       </div>

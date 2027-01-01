@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense } from 'react';
 import { ShieldAlert } from 'lucide-react';
+import '../styles/admin-only.css';
+import { loadAdminScopedFonts } from '../utils/lazyGoogleFonts';
 import {
   AdminSidebar,
   AdminTab,
@@ -349,6 +351,9 @@ import {
   upsertIncompleteOrderInDB,
   deleteIncompleteOrderFromDB,
   purgeExpiredIncompleteOrdersInDB,
+  getCouponsFromDB,
+  saveCouponToDB,
+  deleteCouponFromDB,
 } from '../lib/firebase';
 
 interface AdminPortalProps {
@@ -585,6 +590,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+
+  useEffect(() => {
+    loadAdminScopedFonts();
+  }, []);
 
   // Sync initialTab prop when passed explicitly (valid tabs only)
   useEffect(() => {
@@ -1468,6 +1477,74 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       // ignore storage quota errors
     }
   }, [coupons]);
+
+  // Prompt 124: Hydrate coupons from Firestore so generated/renewed coupons persist across reloads & devices
+  useEffect(() => {
+    let active = true;
+    void getCouponsFromDB()
+      .then((dbCoupons) => {
+        if (!active || dbCoupons.length === 0) return;
+        setCoupons((prev) => {
+          const byId = new Map<string, Coupon>();
+          for (const c of prev) {
+            if (c?.id) byId.set(c.id, c);
+          }
+          for (const c of dbCoupons) {
+            if (c?.id) byId.set(c.id, c);
+          }
+          return Array.from(byId.values());
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistAddCoupon = useCallback(
+    async (c: Coupon) => {
+      setCoupons((prev) => [c, ...prev.filter((item) => item.id !== c.id)]);
+      await saveCouponToDB(c);
+      const discText =
+        c.discountType === 'fixed' || c.discountAmount
+          ? `৳${c.discountAmount ?? c.discountValue ?? 0} flat`
+          : `${c.discountPercent ?? c.discountValue ?? 0}%`;
+      recordAuditLog('Coupon Created', 'coupons', c.code, `Created coupon ${c.code} (${discText} discount)`);
+      triggerTelegramCouponWorkflow({
+        coupon: c,
+        action: 'create',
+        staffUser: currentStaff,
+      }).catch((err) => console.error('[Telegram Coupon Workflow Error]:', err));
+    },
+    [currentStaff]
+  );
+
+  const persistUpdateCoupon = useCallback(async (updated: Coupon) => {
+    setCoupons((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    await saveCouponToDB(updated);
+    const discText =
+      updated.discountType === 'fixed' || updated.discountAmount
+        ? `৳${updated.discountAmount ?? updated.discountValue ?? 0} flat`
+        : `${updated.discountPercent ?? updated.discountValue ?? 0}%`;
+    recordAuditLog(
+      'Coupon Updated',
+      'coupons',
+      updated.code,
+      `Updated coupon ${updated.code} (${discText}, ${updated.isActive ? 'Active' : 'Disabled'})`
+    );
+  }, []);
+
+  const persistDeleteCoupon = useCallback(
+    async (id: string) => {
+      const cpn = coupons.find((c) => c.id === id);
+      setCoupons((prev) => prev.filter((c) => c.id !== id));
+      await deleteCouponFromDB(id);
+      if (cpn) {
+        recordAuditLog('Coupon Deleted', 'coupons', cpn.code, `Deleted promo coupon ${cpn.code}`);
+      }
+    },
+    [coupons]
+  );
 
   const [internalCategories, setInternalCategories] = useState<Category[]>([]);
 
@@ -5350,39 +5427,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               coupons={coupons}
               orders={orders}
               onAddCoupon={(c) => {
-                setCoupons((prev) => [c, ...prev]);
-                const discText =
-                  c.discountType === 'fixed' || c.discountAmount
-                    ? `৳${c.discountAmount ?? c.discountValue ?? 0} flat`
-                    : `${c.discountPercent ?? c.discountValue ?? 0}%`;
-                recordAuditLog('Coupon Created', 'coupons', c.code, `Created coupon ${c.code} (${discText} discount)`);
-                triggerTelegramCouponWorkflow({
-                  coupon: c,
-                  action: 'create',
-                  staffUser: currentStaff,
-                }).catch((err) => console.error('[Telegram Coupon Workflow Error]:', err));
+                void persistAddCoupon(c).catch((err) =>
+                  console.error('[Coupon DB Save Error]:', err)
+                );
               }}
               onUpdateCoupon={(updated) => {
-                setCoupons((prev) =>
-                  prev.map((item) => (item.id === updated.id ? updated : item))
-                );
-                const discText =
-                  updated.discountType === 'fixed' || updated.discountAmount
-                    ? `৳${updated.discountAmount ?? updated.discountValue ?? 0} flat`
-                    : `${updated.discountPercent ?? updated.discountValue ?? 0}%`;
-                recordAuditLog(
-                  'Coupon Updated',
-                  'coupons',
-                  updated.code,
-                  `Updated coupon ${updated.code} (${discText}, ${updated.isActive ? 'Active' : 'Disabled'})`
+                void persistUpdateCoupon(updated).catch((err) =>
+                  console.error('[Coupon DB Update Error]:', err)
                 );
               }}
               onDeleteCoupon={(id) => {
-                const cpn = coupons.find((c) => c.id === id);
-                setCoupons((prev) => prev.filter((c) => c.id !== id));
-                if (cpn) {
-                  recordAuditLog('Coupon Deleted', 'coupons', cpn.code, `Deleted promo coupon ${cpn.code}`);
-                }
+                void persistDeleteCoupon(id).catch((err) =>
+                  console.error('[Coupon DB Delete Error]:', err)
+                );
               }}
               onRecordAudit={recordAuditLog}
             />
@@ -5640,6 +5697,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               }}
               orders={orders}
               products={products}
+              coupons={coupons}
+              onUpdateProduct={onUpdateProduct}
+              onAddCoupon={persistAddCoupon}
+              onUpdateCoupon={persistUpdateCoupon}
+              onDeleteCoupon={persistDeleteCoupon}
               onUpdateOrderStatus={onUpdateOrderStatus}
               onAddOrder={onAddOrder}
               onDeleteTestOrders={async (orderIds) => {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   MessageSquare,
@@ -490,6 +490,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   } | null>(null);
   const [syncErrorOverride, setSyncErrorOverride] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const [visibleThreadCount, setVisibleThreadCount] = useState(60);
   const [activeFilter, setActiveFilter] = useState<InboxFilterKey>('all');
   const [activeChannel, setActiveChannel] = useState<InboxChannelKey>(() =>
     resolveValidChannelKey(initialChannel)
@@ -500,6 +502,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(
     Boolean(initialOpenConversationId)
   );
+  useEffect(() => {
+    setVisibleThreadCount(60);
+  }, [activeConvId]);
   const isXadikActiveEngine = activeEngineMeta.key === 'xadik_ai';
   const [xadikSnap, setXadikSnap] = useState(() => readXadikHandshakeSnapshot());
   const [serverOutbox, setServerOutbox] = useState<XadikServerOutboxStatus | null>(null);
@@ -569,9 +574,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         : filterAndSearchConversations(allConversations, {
             channel: activeChannel,
             filter: activeFilter,
-            search,
+            search: deferredSearch,
           }),
-    [allConversations, activeChannel, activeFilter, search, isCommentsView]
+    [allConversations, activeChannel, activeFilter, deferredSearch, isCommentsView]
   );
 
   // Prompt 112: Independent post-first comment workspace state (preserved when switching channels)
@@ -594,7 +599,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   );
 
   const filteredCommentPostGroups = useMemo(() => {
-    const q = search.normalize('NFC').trim().toLowerCase();
+    const q = deferredSearch.normalize('NFC').trim().toLowerCase();
     if (!q) return commentPostGroupsAll;
     return commentPostGroupsAll.filter((group) => {
       const hay = [
@@ -614,18 +619,18 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [commentPostGroupsAll, search]);
+  }, [commentPostGroupsAll, deferredSearch]);
 
   const selectedPostGroup = useMemo(() => {
     if (!selectedCommentPostKey) return null;
     if (
-      search.trim() &&
+      deferredSearch.trim() &&
       !filteredCommentPostGroups.some((g) => g.groupKey === selectedCommentPostKey)
     ) {
       return null;
     }
     return commentPostGroupsAll.find((g) => g.groupKey === selectedCommentPostKey) || null;
-  }, [commentPostGroupsAll, filteredCommentPostGroups, selectedCommentPostKey, search]);
+  }, [commentPostGroupsAll, filteredCommentPostGroups, selectedCommentPostKey, deferredSearch]);
 
   // Auto-select first post on desktop when entering comments view with no active post
   useEffect(() => {
@@ -3694,10 +3699,26 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   <div ref={messagesContentRef} className="space-y-4">
                     {(() => {
                       const dedupedThreadMsgs = dedupeConversationMessages(activeConv.messages || []);
+                      const hiddenMsgCount = Math.max(0, dedupedThreadMsgs.length - visibleThreadCount);
+                      const renderedThreadMsgs =
+                        hiddenMsgCount > 0 ? dedupedThreadMsgs.slice(-visibleThreadCount) : dedupedThreadMsgs;
                       const latestOutgoingMsgId = [...dedupedThreadMsgs]
                         .reverse()
                         .find((m) => m.sender !== 'customer')?.id;
-                      return dedupedThreadMsgs.map((msg) => {
+                      return (
+                        <>
+                          {hiddenMsgCount > 0 && (
+                            <div className="flex justify-center pb-1">
+                              <button
+                                type="button"
+                                onClick={() => setVisibleThreadCount((c) => c + 60)}
+                                className="px-3.5 py-1.5 rounded-full text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs transition cursor-pointer"
+                              >
+                                আগের মেসেজ দেখুন ({hiddenMsgCount})
+                              </button>
+                            </div>
+                          )}
+                          {renderedThreadMsgs.map((msg) => {
                       const isCustomer = msg.sender === 'customer';
                       const anyMsg = msg as ChatBotMessage & { eventType?: string };
                       const isXadikMerchantHuman =
@@ -3928,7 +3949,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           {bubbleContent}
                         </div>
                       );
-                    });
+                    })}
+                        </>
+                      );
                     })()}
                     <div ref={messagesEndRef} />
                   </div>

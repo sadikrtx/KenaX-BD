@@ -13,6 +13,7 @@ import {
   ChevronUp,
   AlertTriangle,
   ArrowUpDown,
+  CalendarClock,
 } from 'lucide-react';
 import { Coupon, Order, UserRole, StaffUser } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -75,6 +76,8 @@ export const AdminCoupons: React.FC<AdminCouponsProps> = ({
 
   // Delete confirmation dialog state (Fix 4)
   const [couponToDelete, setCouponToDelete] = useState<Coupon | null>(null);
+  const [renewTargetId, setRenewTargetId] = useState<string | null>(null);
+  const [renewDateInput, setRenewDateInput] = useState<string>('');
 
   useHistoryModal(Boolean(couponToDelete), () => setCouponToDelete(null), 'coupons-delete-modal');
 
@@ -736,7 +739,71 @@ export const AdminCoupons: React.FC<AdminCouponsProps> = ({
                       <span />
                     )}
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-end gap-1">
+                      {onUpdateCoupon && status === 'expired' && (
+                        renewTargetId === c.id ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="date"
+                              value={renewDateInput}
+                              onChange={(e) => setRenewDateInput(e.target.value)}
+                              className="h-7 px-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!renewDateInput) return;
+                                const endOfDay = new Date(`${renewDateInput}T23:59:59.999Z`);
+                                if (Number.isNaN(endOfDay.getTime()) || endOfDay.getTime() < Date.now()) {
+                                  showNotice(isBn ? 'আজকের পরের তারিখ দিন।' : 'Pick a future date.');
+                                  return;
+                                }
+                                onUpdateCoupon({
+                                  ...c,
+                                  expiryDate: renewDateInput,
+                                  validUntil: renewDateInput,
+                                  expiresAt: endOfDay.toISOString(),
+                                  isActive: true,
+                                  aiOfferEligible: true,
+                                  updatedAt: new Date().toISOString(),
+                                });
+                                setRenewTargetId(null);
+                                setRenewDateInput('');
+                                showNotice(
+                                  isBn
+                                    ? `${c.code}-এর মেয়াদ নবায়ন হয়েছে।`
+                                    : `${c.code} expiry renewed.`
+                                );
+                              }}
+                              className="px-2 py-1 rounded-md bg-[#0F766E] text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              {isBn ? 'সেভ' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenewTargetId(null)}
+                              className="px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer"
+                            >
+                              {isBn ? 'বাতিল' : 'Cancel'}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenewTargetId(c.id);
+                              setRenewDateInput(
+                                new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-[#EA580C] hover:bg-orange-50 dark:hover:bg-orange-950/40 transition-colors cursor-pointer"
+                            title={isBn ? 'মেয়াদ নবায়ন' : 'Renew expiry'}
+                          >
+                            <CalendarClock className="w-3.5 h-3.5" />
+                            <span>{isBn ? 'নবায়ন' : 'Renew'}</span>
+                          </button>
+                        )
+                      )}
                       <button
                         type="button"
                         onClick={() => openEditModal(c)}

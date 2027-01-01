@@ -32,7 +32,7 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { firebaseApp as app, db, auth } from './firebaseClient.ts';
+import { firebaseApp as app, db, auth, ACTIVE_FIREBASE_CONFIG } from './firebaseClient.ts';
 import { safeSetLocalStorage, getIdbItem, setIdbItem, getAllIdbEntries } from './storage.ts';
 import { getEnvCollectionName, getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper.ts';
 import {
@@ -43,7 +43,7 @@ import {
   setServerStaffToken,
   getStaffAuthBearerToken,
 } from './passwordHash.ts';
-import type { Product, Order, OrderStatus, Category, SubCategoryItem, WebsiteSettings, OrderItem, HeroBannerItem, Review, Supplier, SourcingLocation, CustomerStaffNote, BrandRecord, BlockedIpEntry, IpBlockingRule, LandingPageRecord, IncompleteOrderRecord, CourierInvoiceRecord } from '../types/index.ts';
+import type { Product, Order, OrderStatus, Category, SubCategoryItem, WebsiteSettings, OrderItem, HeroBannerItem, Review, Supplier, SourcingLocation, CustomerStaffNote, BrandRecord, BlockedIpEntry, IpBlockingRule, LandingPageRecord, IncompleteOrderRecord, CourierInvoiceRecord, Coupon } from '../types/index.ts';
 import { isIncompleteOrderExpired } from './landingPageRouteUtils.ts';
 import { normalizeBDPhoneNumber } from '../utils/phoneUtils.ts';
 import { reconcileProductStockFields } from '../utils/stockUtils.ts';
@@ -502,6 +502,26 @@ export async function generateNextOrderId(prefix: 'KB' | 'INC' = 'KB'): Promise<
 
 // Test connection on boot according to skill guidelines
 let _connectionTestStarted = false;
+async function checkFirestoreRestReachable(): Promise<'ok' | 'config_error' | 'network_error'> {
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      ACTIVE_FIREBASE_CONFIG.projectId
+    )}/databases/(default)/documents/test/connection?key=${encodeURIComponent(
+      ACTIVE_FIREBASE_CONFIG.apiKey
+    )}`;
+    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    // 200 (doc exists) or 404 (doc absent, e.g. uncreated /test/connection) or 403/permission-denied
+    // confirm Firebase project & API endpoint are valid and reachable.
+    if (res.status === 200 || res.status === 404) return 'ok';
+    if (res.status === 400) return 'config_error';
+    const bodyText = await res.text().catch(() => '');
+    if (bodyText.includes('PERMISSION_DENIED')) return 'ok';
+    return 'config_error';
+  } catch {
+    return 'network_error';
+  }
+}
+
 export async function testConnection() {
   if (_connectionTestStarted) return;
   if (typeof window === 'undefined') return;
@@ -511,14 +531,19 @@ export async function testConnection() {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error: any) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      // Allow one brief retry in case WebChannel is finishing auto-detect long-polling negotiation
+      // Allow a brief wait in case WebChannel is finishing auto-detect long-polling negotiation
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await new Promise((resolve) => setTimeout(resolve, 1800));
         try {
           await getDocFromServer(doc(db, 'test', 'connection'));
           return;
         } catch (retryErr: any) {
           if (retryErr instanceof Error && retryErr.message.includes('the client is offline')) {
+            const restStatus = await checkFirestoreRestReachable();
+            if (restStatus === 'ok') {
+              console.warn('[KenaX BD] Firestore WebChannel stream is delayed; REST fallback is reachable.');
+              return;
+            }
             console.error('Please check your Firebase configuration.');
           }
           return;
@@ -8442,5 +8467,44 @@ export async function fetchStoreSyncEventsFromFirestore(params?: {
   }
 }
 
+// ==========================================
+// COUPONS PERSISTENCE (Prompt 124)
+// ==========================================
 
+export async function getCouponsFromDB(): Promise<Coupon[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'coupons'), limit(200)));
+    const rows = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Coupon, 'id'>) }) as Coupon)
+      .filter((c) => c && c.code);
+    rows.sort((a, b) => {
+      const aMs = Date.parse(a.createdAt || a.updatedAt || '') || 0;
+      const bMs = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+      return bMs - aMs;
+    });
+    return rows;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'coupons');
+    return [];
+  }
+}
 
+export async function saveCouponToDB(coupon: Coupon): Promise<void> {
+  if (!coupon?.id || !coupon?.code) return;
+  try {
+    await setDoc(doc(db, 'coupons', coupon.id), cleanFirestoreData(coupon), { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `coupons/${coupon.id}`);
+    throw err;
+  }
+}
+
+export async function deleteCouponFromDB(couponId: string): Promise<void> {
+  if (!couponId) return;
+  try {
+    await deleteDoc(doc(db, 'coupons', couponId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `coupons/${couponId}`);
+    throw err;
+  }
+}

@@ -38,6 +38,7 @@ export const db: Firestore = (() => {
     try {
       return initializeFirestore(firebaseApp, {
         localCache: memoryLocalCache(),
+        experimentalAutoDetectLongPolling: true,
       });
     } catch {
       // Fallback if Firestore was already initialized in this module graph
