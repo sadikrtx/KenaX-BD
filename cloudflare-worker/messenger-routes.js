@@ -15,7 +15,12 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v51-photo-recognition-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v52-admin-photo-variant-20270101';
+// v52: NEVER store inlineData (photo base64) in conversations store — it
+// bloated the store doc, save failed silently, admin showed photo
+// unavailable. inlineData is vision-only, in-memory.
+const cleanAtts = (atts) => (Array.isArray(atts) ? atts : []).map((a) => ({ type: a.type, url: a.url, ...(a.originalUrl ? { originalUrl: a.originalUrl } : {}), ...(a.persisted ? { persisted: true } : {}) }));
+
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -1571,6 +1576,42 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       try {
         const _bg2 = withTimeout(backfillCommentReactions({ env, kvPrefix, targetEnv, fetchImpl }), 12000, 'comment_reactions').catch(()=>{}); if (ctx?.waitUntil) ctx.waitUntil(_bg2); // v31 speed
       } catch {}
+      // v52 backfill: customer photo messages whose attachment never
+      // persisted (admin unavailable) — fetch Graph mid attachment,
+      // persist bytes to chatMedia, attach clean URL. Bounded, throttled.
+      try {
+        const _stB = await loadConversationsStore(env, targetEnv, fetchImpl);
+        let _changedB = false; let _triedB = 0;
+        for (const _convB of _stB.items || []) {
+          for (const _mB of _convB.messages || []) {
+            if (Array.isArray(_mB.attachments) && _mB.attachments.some((a) => a && a.inlineData)) { _mB.attachments = cleanAtts(_mB.attachments); _changedB = true; }
+            const _hasImg = _mB.imageUrl || (Array.isArray(_mB.attachments) && _mB.attachments.some((a) => a?.type === 'image' && a?.url));
+            if (_hasImg || _mB.sender !== 'customer' || !_mB.externalMessageId || !String(_mB.text || '').includes('[ছবি]')) continue;
+            if (_triedB >= 3) break;
+            const _attTs = Date.parse(_mB.photoBackfillAttemptAt || '');
+            if (Number.isFinite(_attTs) && Date.now() - _attTs < 5 * 60 * 1000) continue;
+            _triedB++; _mB.photoBackfillAttemptAt = new Date().toISOString(); _changedB = true;
+            try {
+              const _gr = await fetchImpl(`${GRAPH}/${encodeURIComponent(_mB.externalMessageId)}?fields=attachments&access_token=${encodeURIComponent(cfg.pageAccessToken)}`);
+              const _gd = _gr.ok ? await _gr.json().catch(() => null) : null;
+              const _qUrl = _gd?.attachments?.data?.[0]?.image_data?.url || _gd?.attachments?.data?.[0]?.payload?.url || '';
+              if (!_qUrl) continue;
+              const _r = await fetchImpl(_qUrl); if (!_r.ok) continue;
+              const _buf = new Uint8Array(await _r.arrayBuffer());
+              if (!_buf.length || _buf.length > 8 * 1024 * 1024) continue;
+              let _bin = ''; for (let i = 0; i < _buf.length; i += 32768) _bin += String.fromCharCode(..._buf.subarray(i, i + 32768));
+              const _mime = String(_r.headers.get('content-type') || 'image/jpeg').split(';')[0];
+              const _midKey = String(_mB.externalMessageId).replace(/[^A-Za-z0-9]/g, '').slice(-40);
+              const _w = await writeTestChatMedia(env, `msg_${_midKey}_image`, _mime, btoa(_bin), fetchImpl);
+              const _finalUrl = _w.ok ? `${url.origin}/api/chat-media/${_w.id}` : _qUrl;
+              _mB.attachments = [{ type: 'image', url: _finalUrl, originalUrl: _qUrl, ...(_w.ok ? { persisted: true } : {}) }];
+              _mB.imageUrl = _finalUrl;
+            } catch {}
+          }
+          if (_triedB >= 3) break;
+        }
+        if (_changedB) await saveConversationsStore(env, targetEnv, _stB, fetchImpl);
+      } catch {}
       const store = await loadConversationsStore(env, targetEnv, fetchImpl);
       const pics = {};
       // v23: same cached-fallback root cause hid the source post (group
@@ -1727,6 +1768,9 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             timestamp: ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : undefined,
             channel: 'messenger', channelLabel: 'Messenger', isTest: targetEnv === 'test',
           }, request, fetchImpl).catch(() => {});
+          // v52: attach CLEAN attachments immediately so admin sees the
+          // photo even if AI/debounce later fails.
+          if (atts.length) { try { const _stA = await loadConversationsStore(env, targetEnv, fetchImpl); const _cA = _stA.items.find((x) => x.id === convId); const _mA = [...(_cA?.messages || [])].reverse().find((x) => x.sender === 'customer' && (x.externalMessageId === mid || x.id === mid)); if (_mA) { _mA.attachments = cleanAtts(atts); const _imgA = atts.find((a) => a.type === 'image'); if (_imgA) _mA.imageUrl = _imgA.url; const _audA = atts.find((a) => a.type === 'audio'); if (_audA) _mA.audioUrl = _audA.url; await saveConversationsStore(env, targetEnv, _stA, fetchImpl); } } catch {} }
           const _claimed = await claimReplyOnce({ env, targetEnv, fetchImpl, convId, claimKey: mid || `${psid}:${ev.timestamp || ''}:${_normTxt(text).slice(0, 60)}` });
           if (!_claimed) continue;
         }
@@ -1806,7 +1850,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           }
         }
         // v38 debounce: broken multi-part messages -> one combined reply.
-        let _effectiveText = webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও। কোন product জিজ্ঞেস করবে না। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : (imageAtt ? `[ক্রেতা ছবি পাঠিয়েছেন কিন্তু ছবি চেনা যায়নি। কোন product জিজ্ঞেস করবে না। ছোট করে বলো ছবিটা পেয়েছি, মিলিয়ে দেখে team জানাবে।] ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text));
+        let _effectiveText = webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির variant (রঙ) মিলিয়ে catalog থেকে খুঁজে ক্রেতার লেখা অনুযায়ী উত্তর দাও; দাম শুধু ক্রেতা দাম চাইলে। কোন product জিজ্ঞেস করবে না। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : (imageAtt ? `[ক্রেতা ছবি পাঠিয়েছেন কিন্তু ছবি চেনা যায়নি। কোন product জিজ্ঞেস করবে না। ছোট করে বলো ছবিটা পেয়েছি, মিলিয়ে দেখে team জানাবে।] ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text));
         if (_quotedProduct?.name) _effectiveText = `[Customer replied to the photo of this product: ${_quotedProduct.name}. eta/ei tar/ota means THIS product. Do not ask which product, do not repeat the product card.] Question: ${_effectiveText}`;
         else if (_quotedProduct?.description) _effectiveText = `[Customer replied to a product photo. Photo description: ${_quotedProduct.description}. eta/ei tar means the product in that photo; match it from catalog, do not ask which product.] Question: ${_effectiveText}`;
         if (aiAllowed && targetEnv !== 'production') {
@@ -1892,7 +1936,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) applyCustomerProfilePic(c, customerProfilePic, profilePicFresh);
             for (const m of c.messages || []) {
               if (mid && m.externalMessageId === mid) { m.channel = 'messenger'; if (replyToMid) m.replyToMid = replyToMid;
-                if (atts.length) { m.attachments = atts;
+                if (atts.length) { m.attachments = cleanAtts(atts);
                   const img = atts.find(a=>a.type==='image'); if (img) m.imageUrl = img.url;
                   const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url;
                   const _tr = aiResult?.transcript || webhookTranscript; if (_tr) { m.transcript = _tr; m.text = '[ভয়েস বার্তা]\n' + _tr; } } }

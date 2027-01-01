@@ -1211,7 +1211,7 @@ async function loadMessengerGrounding(env, bucket, fetchImpl = fetch) {
       data.productsList = (json.documents || []).map(decodeFsDoc)
         .filter((p) => p && p.name && !/test/i.test(`${p.name} ${p.sku || ''}`))
         .slice(0, 60)
-        .map((p) => ({ id: p.id, name: p.name, price: p.price, discountPrice: p.discountPrice, originalPrice: p.originalPrice, slug: p.slug, image: p.image || p.featuredImage || (Array.isArray(p.images)?p.images[0]:undefined), manualOutOfStock: p.manualOutOfStock, stock: p.stock, color: p.color, colors: p.colors, size: p.size, sizes: p.sizes, variants: Array.isArray(p.variants) ? p.variants.map((v) => ({ name: v?.name, color: v?.color, size: v?.size, price: v?.price, stock: v?.stock })) : undefined }));
+        .map((p) => ({ id: p.id, name: p.name, price: p.price, discountPrice: p.discountPrice, originalPrice: p.originalPrice, slug: p.slug, category: p.category, image: p.image || p.featuredImage || (Array.isArray(p.images)?p.images[0]:undefined), manualOutOfStock: p.manualOutOfStock, stock: p.stock, color: p.color, colors: p.colors, size: p.size, sizes: p.sizes, variants: Array.isArray(p.variants) ? p.variants.map((v) => ({ name: v?.name, color: v?.color, size: v?.size, price: v?.price, stock: v?.stock })) : undefined }));
     }
     if (setRes.ok) {
       const s = decodeFsDoc(await setRes.json().catch(() => ({})));
@@ -1353,7 +1353,7 @@ export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSec
       const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [
-          { text: 'Describe this product photo for matching against an e-commerce catalog: product type, color, pattern/design, material look, and any visible text/brand. One short paragraph, English keywords plus Bangla product words. No price guessing.' },
+          { text: 'Describe this product photo for matching against an e-commerce catalog: FIRST the dominant garment colour (one English colour word), then product type, pattern/design, material look, and any visible text/brand. One short paragraph, English keywords plus Bangla product words. No price guessing.' },
           { inline_data: { mime_type: mime, data: b64data } },
         ] }], generationConfig: { temperature: 0, maxOutputTokens: 300 } }),
       });
@@ -3844,7 +3844,7 @@ export async function handleAiAndChatRoutes({
       // against the vision description; best score wins, not first hit.
       let bestScore = 0; let bestP = null;
       for (const p of productsList) {
-        const hay = [p?.name, p?.category, p?.color, ...(Array.isArray(p?.colors) ? p.colors : [])].filter(Boolean).join(' ').toLowerCase();
+        const hay = [p?.name, p?.category, p?.color, ...(Array.isArray(p?.colors) ? p.colors : []), ...(Array.isArray(p?.variants) ? p.variants.flatMap((v) => [v?.name, v?.color, v?.size]) : [])].filter(Boolean).join(' ').toLowerCase();
         const hits = qWords.filter((w) => hay.includes(w));
         const score = hits.reduce((a, w) => a + (w.length >= 5 ? 2 : 1), 0);
         if (score > bestScore) { bestScore = score; bestP = p; }
@@ -3858,7 +3858,10 @@ export async function handleAiAndChatRoutes({
     const isDeliveryQuestion = /(ডেলিভারি|delivery|চার্জ|charge|ঢাকার\s*ভিতরে|ঢাকার\s*বাইরে|ফ্রি\s*ডেলিভারি|শিপিং|shipping|কুরিয়ার|courier)/i.test(
       question
     );
-    const resolvedProduct = findDirectCatalogProduct() || resolvedSessionProduct;
+    const _isPhotoMsg = question.includes('ছবির বর্ণনা');
+    // v52: photo match must win on its own; previous discussed product
+    // must not override a photo of another variant/product.
+    const resolvedProduct = _isPhotoMsg ? findDirectCatalogProduct() : (findDirectCatalogProduct() || resolvedSessionProduct);
     const isPriceOrStockQuery =
       Boolean(resolvedProduct) &&
       /(দাম\s*কত|দাম|কত\s*টাকা|price|cost|\bdam\b|স্টক|stock|আছে\s*কিনা|available|ache\s*ki|ase\s*ki)/i.test(question);
@@ -3988,6 +3991,29 @@ export async function handleAiAndChatRoutes({
         message: privacyMsg,
         privacyBlocked: true,
       };
+    } else if (_isPhotoMsg && resolvedProduct) {
+      // v52 variant answer: colour seen in photo vs catalog colours.
+      answerSource='catalog';
+      const _caption = question.split('ক্রেতার লেখা:').pop() || '';
+      const _roman = !/[\u0980-\u09FF]/.test(_caption) && /[a-zA-Z]{2,}/.test(_caption);
+      const _cols=[resolvedProduct.color,...(Array.isArray(resolvedProduct.colors)?resolvedProduct.colors:[]),...(Array.isArray(resolvedProduct.variants)?resolvedProduct.variants.map(v=>v?.color||v?.name):[])].filter(Boolean);
+      const _uniqCols=[...new Set(_cols.map((c)=>String(c).trim()).filter(Boolean))];
+      const _colHay=_uniqCols.join(' ').toLowerCase();
+      const _seenCol=detectedColor;
+      const _colOk=_seenCol ? _seenCol.keys.some((k)=>_colHay.includes(k)) : null;
+      const _stockN=Number.isFinite(Number(resolvedProduct.stock))?Number(resolvedProduct.stock):null;
+      const _inStock=!resolvedProduct.manualOutOfStock && (_stockN===null || _stockN>0);
+      const _price=Number(resolvedProduct.discountPrice||resolvedProduct.price||0);
+      const _asksPrice=/(দাম|কত\s*টাকা|price|cost|dam|koto)/i.test(_caption);
+      let _reply;
+      if (_seenCol && _uniqCols.length && !_colOk) {
+        _reply=_roman?`Sorry, chobir ei colour variant-ta ${resolvedProduct.name}-e nei. Ache: ${_uniqCols.join(', ')}. Konta lagbe bolun.`:`দুঃখিত, ছবির এই রঙের variant-টা ${resolvedProduct.name}-এ নেই। আছে: ${_uniqCols.join(', ')}। কোনটা লাগবে বলুন।`;
+      } else if (_seenCol && _colOk) {
+        _reply=_roman?`Ji, chobir ei ${_seenCol.label.split(' /')[0]} variant-tai ache — ${resolvedProduct.name}, ${_inStock?'in stock ache':'ekhon stock out'}.${_asksPrice&&_price?` Dam ${_price} taka.`:''}`:`জি, ছবির এই ${_seenCol.label.split(' / ')[1]||_seenCol.label} variant-টাই আছে — ${resolvedProduct.name}, ${_inStock?'ইন স্টক আছে':'এখন স্টক আউট'}।${_asksPrice&&_price?` দাম ৳${_price}।`:''}`;
+      } else {
+        _reply=_roman?`Ji, eta ${resolvedProduct.name}, ${_inStock?'in stock ache':'ekhon stock out'}.${_asksPrice&&_price?` Dam ${_price} taka.`:''}`:`জি, এটা ${resolvedProduct.name}, ${_inStock?'ইন স্টক আছে':'এখন স্টক আউট'}।${_asksPrice&&_price?` দাম ৳${_price}।`:''}`;
+      }
+      responsePayload={ok:true,provider,sourceBot:provider,sourceBotLabel:spec.shortLabel,model:merged.model,engineLabel:`${spec.shortLabel} (Photo Variant)`,reply:_reply,message:_reply};
     } else if (resolvedProduct && /(size|সাইজ|মাপ)/i.test(question) && !/(দাম|price|koto)/i.test(question)) {
       // v48 size handler (like colour): only real catalog sizes, honest
       // when absent, never another product's sizes, mirror script.
