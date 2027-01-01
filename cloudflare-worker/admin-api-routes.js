@@ -1063,7 +1063,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     !pathname.startsWith('/api/meta/') &&
     !pathname.startsWith('/api/tiktok/') &&
     !pathname.startsWith('/api/courier/') &&
-    !pathname.startsWith('/api/analytics/') && pathname !== '/api/messenger/webhook' && pathname !== '/api/whatsapp/webhook' && !pathname.startsWith('/api/public/payverify') && pathname !== '/api/storefront/xadik-widget' && !pathname.startsWith('/api/chatbot/') && !pathname.startsWith('/api/ai-brains/')
+    !pathname.startsWith('/api/analytics/') && pathname !== '/api/messenger/webhook' && pathname !== '/api/whatsapp/webhook' && !pathname.startsWith('/api/public/payverify') && pathname !== '/api/storefront/xadik-widget' && !pathname.startsWith('/api/chatbot/') && !pathname.startsWith('/api/ai-brains/') && !pathname.startsWith('/api/chat-media/') /* v52: persisted chat photo/voice serve route was 404-gated here, admin photo unavailable */
   ) {
     return null;
   }
