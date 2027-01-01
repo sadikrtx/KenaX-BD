@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v60-gemini-key-rotate-vision-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v61-staff-reply-messenger-delivery-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -1755,9 +1755,11 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           for (let _iU = 0; _iU < _msgsU.length; _iU++) {
             const _mU = _msgsU[_iU];
             if (_triedU >= 2) break;
-            if (_mU.sender !== 'bot' || _mU.messengerDelivered || _mU.messengerMessageId) continue;
+            // v61: staff replies too — a failed/pending staff reply used
+            // to sit in admin "Sent" forever, never retried to Messenger.
+            if ((_mU.sender !== 'bot' && _mU.sender !== 'staff') || _mU.messengerDelivered || _mU.messengerMessageId) continue;
             const _ageU = Date.now() - (Date.parse(_mU.timestamp || '') || 0);
-            const _pendingU = !_mU.deliveryStatus && _iU === _msgsU.length - 1
+            const _pendingU = (!_mU.deliveryStatus || _mU.deliveryStatus === 'pending') && _iU === _msgsU.length - 1
               && _ageU >= 90000 && _ageU <= 2 * 3600 * 1000
               && String(_mU.timestamp || '') >= '2027-01-01T12:30:00.000Z';
             if (_mU.deliveryStatus !== 'failed' && !_pendingU) continue;
@@ -1778,7 +1780,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             // regenerate a correct reply; never send the generic text.
             let _textU = String(_mU.text || '');
             let _regenU = '';
-            const _genericU = /Dhonnobad! Apnar question peyechi|আপনার মেসেজটা পেয়েছি|chobita peyechi|ছবিটা পেয়েছি/.test(_textU);
+            // v61: generic-regen is bot-only; staff text is sent verbatim.
+            const _genericU = _mU.sender === 'bot' && /Dhonnobad! Apnar question peyechi|আপনার মেসেজটা পেয়েছি|chobita peyechi|ছবিটা পেয়েছি/.test(_textU);
             let _tailU = [];
             for (let i = _iU - 1; i >= 0; i--) { if (_msgsU[i].sender === 'bot' || _msgsU[i].sender === 'staff') break; _tailU.unshift(_msgsU[i]); }
             const _photoU = _tailU.find((m) => m.sender === 'customer' && (m.imageUrl || (Array.isArray(m.attachments) && m.attachments.some((a) => a?.type === 'image'))));

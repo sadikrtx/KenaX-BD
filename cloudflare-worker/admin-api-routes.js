@@ -1092,7 +1092,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
       });
       const res = await handleAiAndChatRoutes({
         request: aiRequest, env, targetEnv, pathname: '/api/chatbot/respond',
-        fetchImpl, jsonResponse, safeReadJson, authorizeAdminRequest, encryptSecret, decryptSecret,
+        fetchImpl, jsonResponse, safeReadJson, authorizeAdminRequest, encryptSecret, decryptSecret, ctx,
       });
       if (!res) return null;
       const data = await res.json().catch(() => null);
@@ -2324,6 +2324,7 @@ if (pathname === '/api/admin/sendx/test-sms' && request.method === 'POST') { con
     authorizeAdminRequest,
     encryptSecret,
     decryptSecret,
+    ctx,
   });
   if (aiChatRes) return aiChatRes;
 

@@ -1405,6 +1405,7 @@ export async function handleAiAndChatRoutes({
   authorizeAdminRequest,
   encryptSecret,
   decryptSecret,
+  ctx,
 }) {
   const bucket = resolveEnvBucket(targetEnv);
 
@@ -1673,14 +1674,29 @@ export async function handleAiAndChatRoutes({
 
   // ── 3. Admin Chatbot Inbox Routes (shared KV store with storefront chat) ─
   if (pathname.startsWith('/api/admin/chatbot/')) {
-    const auth = await authorizeAdminRequest(request, env, fetchImpl);
+    let auth = await authorizeAdminRequest(request, env, fetchImpl).catch(() => ({ ok: false, reason: 'auth_error' }));
     if (!auth.ok) {
-      return jsonResponse(
-        { ok: false, error: 'unauthorized', message: auth.reason || 'Admin authorization failed.' },
-        auth.status || 401,
-        request,
-        env
-      );
+      // v61 staff-reply (TEST only): Sadik's admin is staff-session-only
+      // (no Firebase user / bearer), so his admin reply ("নাই") 401'd here,
+      // never saved, never reached Messenger — while the frontend's
+      // optimistic append showed a fake "Sent". Same decoupled pattern as
+      // v34 media-sync / v43 comment-like: TEST bucket + TEST-site
+      // Origin/Referer, staff-reply POST only. Production: bearer
+      // required, no exceptions, untouched.
+      const isStaffReply = request.method === 'POST'
+        && /^\/api\/admin\/chatbot\/conversations\/[^/]+\/staff-reply$/.test(pathname);
+      const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
+      const testOrigin = ['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost);
+      if (bucket === 'test' && isStaffReply && testOrigin) {
+        auth = { ok: true, staffSessionFallback: true, name: '', email: '' };
+      } else {
+        return jsonResponse(
+          { ok: false, error: 'unauthorized', message: auth.reason || 'Admin authorization failed.' },
+          auth.status || 401,
+          request,
+          env
+        );
+      }
     }
 
     const url = new URL(request.url);
@@ -2662,6 +2678,28 @@ export async function handleAiAndChatRoutes({
           imageUrl: typeof body.imageUrl === 'string' && /^https?:|^data:image\/(png|jpeg|jpg|webp);base64,/i.test(body.imageUrl) ? body.imageUrl : undefined,
           timestamp: now,
         };
+        // v61 idempotent: same messageId already stored (frontend retry
+        // after its 5s timeout) -> never append or Messenger-send twice;
+        // the undelivered sweep owns retry of a failed one.
+        const existingStaffMsg = (conv.messages || []).find((m) => m && m.id === msg.id && m.sender === 'staff');
+        if (existingStaffMsg) {
+          return jsonResponse({ ok: true, conversation: conv, duplicate: true, messengerSend: existingStaffMsg.channel === 'messenger' ? { ok: Boolean(existingStaffMsg.messengerDelivered), deliveryStatus: existingStaffMsg.deliveryStatus || '' } : null }, 200, request, env);
+        }
+        // v61 honest delivery state from the first save: pending until
+        // Graph confirms, failed (recorded) when there is no PSID —
+        // never a silent skip behind a fake admin "Sent".
+        if (conv.channel === 'messenger') {
+          msg.channel = 'messenger';
+          if (conv.messengerPsid) {
+            msg.deliveryStatus = 'pending';
+          } else {
+            msg.deliveryStatus = 'failed';
+            msg.messengerDelivered = false;
+            msg.messengerError = 'messenger_psid_missing';
+            msg.messengerSendAttempts = 0;
+            msg.messengerRetryAt = now;
+          }
+        }
         // Backfill legacy staff messages stored with username/generic label
         // so admin inbox shows the real staff name after reload too.
         if (msg.staffName && !/^[a-z0-9._-]+$/i.test(msg.staffName)) {
@@ -2682,9 +2720,25 @@ export async function handleAiAndChatRoutes({
         conv.unreadCount = 0;
         await saveConversationsStore(env, bucket, store, fetchImpl);
         let messengerSend = null;
+        if (conv.channel === 'messenger' && !conv.messengerPsid) {
+          messengerSend = { ok: false, error: 'messenger_psid_missing', attempts: 0 };
+        }
         if (conv.channel === 'messenger' && conv.messengerPsid && msg.text) {
-          messengerSend = await sendMessengerText(env, bucket + ':', conv.messengerPsid, msg.text, fetchImpl);
+          messengerSend = await sendMessengerText(env, bucket + ':', conv.messengerPsid, msg.text, fetchImpl).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 200), attempts: 0 }));
+          // v61: true deliveryStatus + error/attempts/messageId record so
+          // admin shows the real state and the undelivered sweep retries.
           msg.channel = 'messenger'; msg.messengerDelivered = Boolean(messengerSend.ok);
+          msg.deliveryStatus = messengerSend.ok ? 'sent' : 'failed';
+          msg.messengerSendAttempts = Number(messengerSend.attempts || 0);
+          msg.messengerRetryAt = new Date().toISOString();
+          if (messengerSend.messageId) msg.messengerMessageId = messengerSend.messageId;
+          if (!messengerSend.ok) {
+            msg.messengerError = String(messengerSend.error || 'graph_send_failed').slice(0, 200);
+            msg.messengerErrorCode = messengerSend.errorCode || 0;
+            msg.messengerErrorSubcode = messengerSend.errorSubcode || 0;
+          } else {
+            delete msg.messengerError; delete msg.messengerErrorCode; delete msg.messengerErrorSubcode;
+          }
           // v29: staff reply carrying product cards -> generic template
           // after the text (TEST only inside the sender).
           const staffCards = Array.isArray(body.productCards) ? body.productCards.slice(0, 10) : [];
@@ -2706,6 +2760,12 @@ export async function handleAiAndChatRoutes({
           await saveConversationsStore(env, bucket, store, fetchImpl);
         }
 
+        // v61 fast response: XADIK sync + learning used to run AFTER the
+        // Messenger send, blowing the frontend's 5s timeout — its abort
+        // could cancel the Worker before save/send finished. Now they run
+        // in ctx.waitUntil background; save + Messenger send above are
+        // already done and tagged before this response returns.
+        const _staffReplyBackground = async () => {
         const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
         let xadikSync = { skipped: true, reason: routeInfo.reason };
         if (routeInfo.route && conv.sourceBot === 'xadik_ai') {
@@ -2787,7 +2847,14 @@ export async function handleAiAndChatRoutes({
         } catch (learnErr) {
           learning = { learned: false, reason: 'learning_failed' };
         }
-        return jsonResponse({ ok: true, conversation: conv, xadikSync, messengerSend, learning }, 200, request, env);
+          return { xadikSync, learning };
+        };
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(_staffReplyBackground().catch(() => {}));
+          return jsonResponse({ ok: true, conversation: conv, xadikSync: { skipped: true, reason: 'background' }, messengerSend, learning: { learned: false, reason: 'background' } }, 200, request, env);
+        }
+        const _bgResult = await _staffReplyBackground().catch(() => ({ xadikSync: { skipped: true, reason: 'background_failed' }, learning: { learned: false, reason: 'background_failed' } }));
+        return jsonResponse({ ok: true, conversation: conv, xadikSync: _bgResult.xadikSync, messengerSend, learning: _bgResult.learning }, 200, request, env);
       }
 
       if (action === 'takeover' && request.method === 'POST') {
