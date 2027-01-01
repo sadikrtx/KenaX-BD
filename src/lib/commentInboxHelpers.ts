@@ -3,6 +3,9 @@ import type {
   ChatBotMessage,
   CommentKeywordMatchType,
   CommentKeywordRule,
+  CommentReactionUser,
+  CommentReactionsSummary,
+  FacebookReactionType,
   Product,
   SiteSettings,
 } from '../types/index.ts';
@@ -75,10 +78,65 @@ export function getCommentPermalinkUrl(conv?: Partial<ChatBotConversation> | nul
   return null;
 }
 
+export function parseTimestampMs(raw?: string | number | null): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    // Handle Unix seconds vs milliseconds
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (/^\d{9,13}$/.test(str)) {
+    const num = Number(str);
+    if (Number.isFinite(num) && num > 0) return num < 1e12 ? num * 1000 : num;
+  }
+  // Normalize Facebook ISO timezone offsets like +0000 -> +00:00
+  const normalized = str.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function getPrimaryCustomerCommentMessage(
+  conv?: Partial<ChatBotConversation> | null
+): ChatBotMessage | null {
+  if (!conv || !Array.isArray(conv.messages) || conv.messages.length === 0) return null;
+  return conv.messages.find((m) => m && m.sender === 'customer') || conv.messages[0] || null;
+}
+
+/**
+ * Single source of truth for a comment's OWN created timestamp (used by BOTH display & sort).
+ * Never uses reply/updated/sync time when the comment's actual created time exists.
+ */
+export function getCommentDisplayTimestampIso(
+  conv?: Partial<ChatBotConversation> | null
+): string | undefined {
+  if (!conv) return undefined;
+  const primaryMsg = getPrimaryCustomerCommentMessage(conv);
+  const candidates = [
+    conv.commentCreatedAt,
+    conv.created_time,
+    primaryMsg?.timestamp,
+    conv.createdAt,
+    conv.updatedAt,
+  ];
+  for (const c of candidates) {
+    if (c && parseTimestampMs(c) !== null) return String(c).trim();
+  }
+  return undefined;
+}
+
+export function getCommentCreatedMs(
+  conv?: Partial<ChatBotConversation> | null
+): number | null {
+  const iso = getCommentDisplayTimestampIso(conv);
+  return parseTimestampMs(iso);
+}
+
 export function formatRelativeBanglaTime(iso?: string, nowMs: number = Date.now()): string {
   if (!iso) return '';
-  const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) return '';
+  const parsed = parseTimestampMs(iso);
+  if (parsed === null) return '';
   const diffSec = Math.floor((nowMs - parsed) / 1000);
   if (diffSec < 0) return 'এইমাত্র';
   if (diffSec < 60) return 'এইমাত্র';
@@ -93,6 +151,235 @@ export function formatRelativeBanglaTime(iso?: string, nowMs: number = Date.now(
   } catch {
     return '';
   }
+}
+
+export type CommentActionErrorKind =
+  | 'like'
+  | 'unlike'
+  | 'public_reply'
+  | 'private_reply'
+  | 'hide'
+  | 'unhide'
+  | 'order_link';
+
+const RAW_ERROR_LEAK_RE =
+  /\b(unauthorized|forbidden|not[\s_-]?found|not[\s_-]?json|bad[\s_-]?gateway|internal[\s_-]?server|timeout|timed[\s_-]?out|network|failed\s+to\s+fetch|token|oauth|permission|graph\.facebook|syntaxerror|typeerror|referenceerror|http\s*\d{3}|401|403|404|405|500|501|502|503|504)\b/i;
+
+const BENGALI_CHAR_RE = /[\u0980-\u09FF]/;
+
+/**
+ * Guarantees staff NEVER see raw English/HTTP/auth/code errors in the comment UI.
+ */
+export function toFriendlyCommentErrorBn(
+  err: unknown,
+  kind: CommentActionErrorKind,
+  httpStatus?: number
+): string {
+  const raw =
+    typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message || '')
+        : '';
+  const cleaned = raw.trim();
+
+  const isNotConnectedStatus =
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    httpStatus === 404 ||
+    httpStatus === 405 ||
+    httpStatus === 501;
+  const mentionsAuthOrMissing = /\b(unauthorized|forbidden|401|403|404|405|501|not[\s_-]?found|not[\s_-]?json|token|oauth|permission)\b/i.test(
+    cleaned
+  );
+
+  if (isNotConnectedStatus || mentionsAuthOrMissing) {
+    if (kind === 'like' || kind === 'unlike') return 'লাইক এখনো সংযুক্ত হয়নি';
+    if (kind === 'public_reply') return 'পাবলিক উত্তর এখনো সংযুক্ত হয়নি';
+    if (kind === 'private_reply') return 'প্রাইভেট রিপ্লাই এখনো সংযুক্ত হয়নি';
+    if (kind === 'hide' || kind === 'unhide') return 'কমেন্ট লুকানোর ফিচার এখনো সংযুক্ত হয়নি';
+    return 'অর্ডার লিঙ্ক করা যায়নি — আবার চেষ্টা করুন';
+  }
+
+  // Keep already-clean Bangla messages that don't leak English codes/stack text
+  if (cleaned && BENGALI_CHAR_RE.test(cleaned) && !RAW_ERROR_LEAK_RE.test(cleaned)) {
+    return cleaned;
+  }
+
+  switch (kind) {
+    case 'like':
+      return 'লাইক দেওয়া যায়নি, আবার চেষ্টা করুন';
+    case 'unlike':
+      return 'লাইক তুলে নেওয়া যায়নি, আবার চেষ্টা করুন';
+    case 'public_reply':
+      return 'উত্তর পাঠানো যায়নি, আবার চেষ্টা করুন';
+    case 'private_reply':
+      return 'প্রাইভেট রিপ্লাই পাঠানো যায়নি, আবার চেষ্টা করুন';
+    case 'hide':
+      return 'কমেন্ট লুকানো যায়নি, আবার চেষ্টা করুন';
+    case 'unhide':
+      return 'কমেন্ট পুনরায় দেখানো যায়নি, আবার চেষ্টা করুন';
+    case 'order_link':
+    default:
+      return 'অর্ডার লিঙ্ক করা যায়নি, আবার চেষ্টা করুন';
+  }
+}
+
+export const FACEBOOK_REACTION_META: Record<
+  FacebookReactionType,
+  { labelBn: string; bgHex: string }
+> = {
+  LIKE: { labelBn: 'লাইক', bgHex: '#1877F2' },
+  LOVE: { labelBn: 'লাভ', bgHex: '#F33E58' },
+  CARE: { labelBn: 'কেয়ার', bgHex: '#F7B125' },
+  HAHA: { labelBn: 'হাহা', bgHex: '#F7B125' },
+  WOW: { labelBn: 'ওয়াও', bgHex: '#F7B125' },
+  SAD: { labelBn: 'স্যাড', bgHex: '#F7B125' },
+  ANGRY: { labelBn: 'অ্যাংরি', bgHex: '#E9710F' },
+};
+
+const VALID_REACTION_TYPES = new Set<FacebookReactionType>([
+  'LIKE',
+  'LOVE',
+  'CARE',
+  'HAHA',
+  'WOW',
+  'SAD',
+  'ANGRY',
+]);
+
+function normalizeReactionType(raw: unknown): FacebookReactionType | null {
+  const upper = String(raw || '').trim().toUpperCase() as FacebookReactionType;
+  return VALID_REACTION_TYPES.has(upper) ? upper : null;
+}
+
+export interface NormalizedReactionTypeCount {
+  type: FacebookReactionType;
+  count: number;
+  labelBn: string;
+}
+
+export interface NormalizedReactionReactor {
+  id: string;
+  name: string;
+  type: FacebookReactionType;
+  avatarUrl?: string;
+}
+
+export interface NormalizedReactionsData {
+  totalCount: number;
+  types: NormalizedReactionTypeCount[];
+  reactors: NormalizedReactionReactor[];
+  hasBreakdown: boolean;
+}
+
+function normalizeReactionsPayload(
+  rawSummary?: CommentReactionsSummary | null,
+  rawCounts?: Partial<Record<string, number>> | null,
+  rawReactors?: CommentReactionUser[] | null
+): NormalizedReactionsData | null {
+  const countsMap = new Map<FacebookReactionType, number>();
+
+  const ingestCounts = (obj?: Partial<Record<string, number>> | null) => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const [k, v] of Object.entries(obj)) {
+      const rt = normalizeReactionType(k);
+      const num = sanitizeOptionalCount(v);
+      if (rt && num !== undefined && num > 0) {
+        countsMap.set(rt, Math.max(countsMap.get(rt) || 0, num));
+      }
+    }
+  };
+
+  ingestCounts(rawSummary?.byType as Partial<Record<string, number>> | undefined);
+  ingestCounts(rawCounts);
+
+  const reactorsInput = Array.isArray(rawSummary?.reactors)
+    ? rawSummary!.reactors
+    : Array.isArray(rawReactors)
+      ? rawReactors
+      : [];
+
+  const reactors: NormalizedReactionReactor[] = [];
+  const seenReactors = new Set<string>();
+  for (let idx = 0; idx < reactorsInput.length; idx += 1) {
+    const entry = reactorsInput[idx];
+    if (!entry || typeof entry !== 'object') continue;
+    const name = String(entry.name || '').trim();
+    if (!name) continue;
+    const type = normalizeReactionType(entry.type) || 'LIKE';
+    const rawId = String(entry.id || `${name}-${type}-${idx}`).trim();
+    if (seenReactors.has(rawId)) continue;
+    seenReactors.add(rawId);
+    const picCand = String(entry.avatarUrl || entry.profilePictureUrl || '').trim();
+    reactors.push({
+      id: rawId,
+      name,
+      type,
+      ...(picCand && isSafeHttpUrl(picCand) ? { avatarUrl: picCand } : {}),
+    });
+  }
+
+  // If no explicit byType counts came through, derive them honestly from actual supplied reactors
+  if (countsMap.size === 0 && reactors.length > 0) {
+    for (const r of reactors) {
+      countsMap.set(r.type, (countsMap.get(r.type) || 0) + 1);
+    }
+  }
+
+  const types: NormalizedReactionTypeCount[] = Array.from(countsMap.entries())
+    .map(([type, count]) => ({
+      type,
+      count,
+      labelBn: FACEBOOK_REACTION_META[type].labelBn,
+    }))
+    .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.type.localeCompare(b.type)));
+
+  const typesSum = types.reduce((acc, item) => acc + item.count, 0);
+  const explicitTotal = sanitizeOptionalCount(rawSummary?.totalCount);
+  const totalCount =
+    explicitTotal !== undefined
+      ? explicitTotal
+      : typesSum > 0
+        ? typesSum
+        : reactors.length;
+
+  // Data honesty: absent or zero reaction data -> show NOTHING at all
+  if (totalCount <= 0 && types.length === 0 && reactors.length === 0) {
+    return null;
+  }
+
+  return {
+    totalCount,
+    types,
+    reactors,
+    hasBreakdown: types.length > 0 || reactors.length > 0,
+  };
+}
+
+export function resolveCommentReactions(
+  source?: Partial<ChatBotConversation & ChatBotMessage> | null
+): NormalizedReactionsData | null {
+  if (!source) return null;
+  const summary =
+    source.reactions || source.reactionSummary || source.commentReactions || null;
+  return normalizeReactionsPayload(
+    summary,
+    source.reactionCounts || null,
+    source.reactors || null
+  );
+}
+
+export function resolvePostReactions(
+  comments: ChatBotConversation[]
+): NormalizedReactionsData | null {
+  for (const c of comments || []) {
+    if (c?.postReactions) {
+      const resolved = normalizeReactionsPayload(c.postReactions, null, null);
+      if (resolved) return resolved;
+    }
+  }
+  return null;
 }
 
 export interface CommentPostStats {
@@ -332,7 +619,24 @@ export function computePostCommentFilterCounts(
 }
 
 export function getCommentActivityMs(conv: Partial<ChatBotConversation>): number {
-  return Date.parse(conv.updatedAt || conv.createdAt || '') || 0;
+  return parseTimestampMs(conv.updatedAt) ?? parseTimestampMs(conv.createdAt) ?? 0;
+}
+
+function compareCommentsByCreatedTime(
+  a: ChatBotConversation,
+  b: ChatBotConversation,
+  direction: 'newest' | 'oldest'
+): number {
+  const aMs = getCommentCreatedMs(a);
+  const bMs = getCommentCreatedMs(b);
+  const aMissing = aMs === null;
+  const bMissing = bMs === null;
+  // Never treat a missing timestamp as epoch 0: keep missing entries stably at the END in BOTH directions
+  if (aMissing !== bMissing) return aMissing ? 1 : -1;
+  if (aMs !== null && bMs !== null && aMs !== bMs) {
+    return direction === 'oldest' ? aMs - bMs : bMs - aMs;
+  }
+  return String(a.commentId || a.id || '').localeCompare(String(b.commentId || b.id || ''));
 }
 
 export function filterAndSortPostComments(
@@ -383,19 +687,15 @@ export function filterAndSortPostComments(
   });
 
   return [...filtered].sort((a, b) => {
-    const aMs = getCommentActivityMs(a);
-    const bMs = getCommentActivityMs(b);
     if (sort === 'oldest') {
-      if (aMs !== bMs) return aMs - bMs;
-      return String(a.id || '').localeCompare(String(b.id || ''));
+      return compareCommentsByCreatedTime(a, b, 'oldest');
     }
     if (sort === 'unanswered_first') {
       const aUnans = deriveCommentReplyState(a).isUnanswered ? 1 : 0;
       const bUnans = deriveCommentReplyState(b).isUnanswered ? 1 : 0;
       if (bUnans !== aUnans) return bUnans - aUnans;
     }
-    if (bMs !== aMs) return bMs - aMs;
-    return String(a.id || '').localeCompare(String(b.id || ''));
+    return compareCommentsByCreatedTime(a, b, 'newest');
   });
 }
 

@@ -2,6 +2,7 @@ import { buildStaffAuthHeaders, fetchStoreSyncEventsFromFirestore } from './fire
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { buildBackendApiUrl } from './appEnv.ts';
 import { runClientIntegrationTest } from './integrationHealthTester';
+import { toFriendlyCommentErrorBn } from './commentInboxHelpers';
 import {
   calibrateServerClock,
   getCalibratedNowIso,
@@ -2201,29 +2202,32 @@ export async function sendCommentPrivateReplyApi(payload: {
   message?: string;
 }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(
-    '/api/admin/comments/private-reply',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        conversationId: payload.conversationId,
-        commentId: payload.commentId,
-        message: payload.message,
-      }),
-    },
-    15_000
-  );
-  const data = await parseJsonResponseSafe<{
-    ok?: boolean;
-    sentAt?: string;
-    privateReplyConversationId?: string;
-    conversation?: ChatBotConversation;
-    message?: string;
-    error?: string;
-  }>(res, 'প্রাইভেট রিপ্লাই পাঠানো যায়নি — আবার চেষ্টা করুন');
-  if (data.ok === false) {
-    throw new Error(data.error || data.message || 'প্রাইভেট রিপ্লাই পাঠানো যায়নি');
+  let res: Response;
+  try {
+    res = await backendFetch(
+      '/api/admin/comments/private-reply',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          conversationId: payload.conversationId,
+          commentId: payload.commentId,
+          message: payload.message,
+        }),
+      },
+      15_000
+    );
+  } catch (err) {
+    throw new Error(toFriendlyCommentErrorBn(err, 'private_reply'));
+  }
+  if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 405 || res.status === 501 || !isJsonContentResponse(res)) {
+    throw new Error(toFriendlyCommentErrorBn('', 'private_reply', res.status));
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(
+      toFriendlyCommentErrorBn(data?.error || data?.message, 'private_reply', res.status)
+    );
   }
   return {
     ok: true,
@@ -2249,29 +2253,31 @@ export async function hideCommentApi(payload: {
   conversation?: ChatBotConversation;
 }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(
-    '/api/admin/comments/hide',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        conversationId: payload.conversationId,
-        commentId: payload.commentId,
-      }),
-    },
-    15_000
-  );
-  const data = await parseJsonResponseSafe<{
-    ok?: boolean;
-    isHidden?: boolean;
-    hiddenAt?: string;
-    hiddenBy?: string;
-    conversation?: ChatBotConversation;
-    error?: string;
-    message?: string;
-  }>(res, 'কমেন্ট লুকানো যায়নি — আবার চেষ্টা করুন');
-  if (data.ok === false) {
-    throw new Error(data.error || data.message || 'কমেন্ট লুকানো যায়নি');
+  let res: Response;
+  try {
+    res = await backendFetch(
+      '/api/admin/comments/hide',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          conversationId: payload.conversationId,
+          commentId: payload.commentId,
+        }),
+      },
+      15_000
+    );
+  } catch (err) {
+    throw new Error(toFriendlyCommentErrorBn(err, 'hide'));
+  }
+  if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 405 || res.status === 501 || !isJsonContentResponse(res)) {
+    throw new Error(toFriendlyCommentErrorBn('', 'hide', res.status));
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(
+      toFriendlyCommentErrorBn(data?.error || data?.message, 'hide', res.status)
+    );
   }
   return {
     ok: true,
@@ -2293,27 +2299,31 @@ export async function unhideCommentApi(payload: {
   conversation?: ChatBotConversation;
 }> {
   const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(
-    '/api/admin/comments/unhide',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        conversationId: payload.conversationId,
-        commentId: payload.commentId,
-      }),
-    },
-    15_000
-  );
-  const data = await parseJsonResponseSafe<{
-    ok?: boolean;
-    isHidden?: boolean;
-    conversation?: ChatBotConversation;
-    error?: string;
-    message?: string;
-  }>(res, 'কমেন্ট পুনরায় দেখানো যায়নি — আবার চেষ্টা করুন');
-  if (data.ok === false) {
-    throw new Error(data.error || data.message || 'কমেন্ট পুনরায় দেখানো যায়নি');
+  let res: Response;
+  try {
+    res = await backendFetch(
+      '/api/admin/comments/unhide',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          conversationId: payload.conversationId,
+          commentId: payload.commentId,
+        }),
+      },
+      15_000
+    );
+  } catch (err) {
+    throw new Error(toFriendlyCommentErrorBn(err, 'unhide'));
+  }
+  if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 405 || res.status === 501 || !isJsonContentResponse(res)) {
+    throw new Error(toFriendlyCommentErrorBn('', 'unhide', res.status));
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(
+      toFriendlyCommentErrorBn(data?.error || data?.message, 'unhide', res.status)
+    );
   }
   return {
     ok: true,
@@ -2351,6 +2361,7 @@ export async function toggleCommentLikeApi(payload: {
     ? { commentId, liked: true }
     : { commentId };
 
+  const errorKind = payload.liked ? 'like' : 'unlike';
   let res: Response;
   try {
     res = await backendFetch(
@@ -2362,29 +2373,25 @@ export async function toggleCommentLikeApi(payload: {
       },
       12_000
     );
-  } catch {
-    throw new Error(
-      payload.liked
-        ? 'লাইক দেওয়া যায়নি, আবার চেষ্টা করুন'
-        : 'আনলাইক করা যায়নি, আবার চেষ্টা করুন'
-    );
+  } catch (err) {
+    throw new Error(toFriendlyCommentErrorBn(err, errorKind));
   }
 
-  if (res.status === 404 || res.status === 405 || res.status === 501) {
-    throw new Error('লাইক ফিচারটি এখনো সার্ভারে সংযুক্ত হয়নি');
-  }
-  if (!isJsonContentResponse(res)) {
-    throw new Error('লাইক ফিচারটি এখনো সার্ভারে সংযুক্ত হয়নি');
+  if (
+    res.status === 401 ||
+    res.status === 403 ||
+    res.status === 404 ||
+    res.status === 405 ||
+    res.status === 501 ||
+    !isJsonContentResponse(res)
+  ) {
+    throw new Error(toFriendlyCommentErrorBn('', errorKind, res.status));
   }
 
   const data = await res.json().catch(() => null);
   if (!res.ok || !data || data.ok === false) {
     throw new Error(
-      data?.error ||
-        data?.message ||
-        (payload.liked
-          ? 'লাইক দেওয়া যায়নি, আবার চেষ্টা করুন'
-          : 'আনলাইক করা যায়নি, আবার চেষ্টা করুন')
+      toFriendlyCommentErrorBn(data?.error || data?.message, errorKind, res.status)
     );
   }
 
@@ -2451,21 +2458,25 @@ export async function sendCommentPublicReplyApi(payload: {
       },
       15_000
     );
-  } catch {
-    throw new Error('উত্তর পাঠানো যায়নি — আবার চেষ্টা করুন');
+  } catch (err) {
+    throw new Error(toFriendlyCommentErrorBn(err, 'public_reply'));
   }
 
-  if (res.status === 404 || res.status === 405 || res.status === 501) {
-    throw new Error('পাবলিক কমেন্ট রিপ্লাই এখনো সার্ভারে সংযুক্ত হয়নি');
-  }
-  if (!isJsonContentResponse(res)) {
-    throw new Error('পাবলিক কমেন্ট রিপ্লাই এখনো সার্ভারে সংযুক্ত হয়নি');
+  if (
+    res.status === 401 ||
+    res.status === 403 ||
+    res.status === 404 ||
+    res.status === 405 ||
+    res.status === 501 ||
+    !isJsonContentResponse(res)
+  ) {
+    throw new Error(toFriendlyCommentErrorBn('', 'public_reply', res.status));
   }
 
   const data = await res.json().catch(() => null);
   if (!res.ok || !data || data.ok === false) {
     throw new Error(
-      data?.error || data?.message || 'উত্তর পাঠানো যায়নি — আবার চেষ্টা করুন'
+      toFriendlyCommentErrorBn(data?.error || data?.message, 'public_reply', res.status)
     );
   }
 
@@ -2504,14 +2515,11 @@ export async function linkOrderToCommentApi(payload: {
     },
     12_000
   );
-  const data = await parseJsonResponseSafe<{
-    ok?: boolean;
-    conversation?: ChatBotConversation;
-    error?: string;
-    message?: string;
-  }>(res, 'কমেন্টের সাথে অর্ডার লিঙ্ক করা যায়নি');
-  if (data.ok === false) {
-    throw new Error(data.error || data.message || 'কমেন্টের সাথে অর্ডার লিঙ্ক করা যায়নি');
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(
+      toFriendlyCommentErrorBn(data?.error || data?.message, 'order_link', res.status)
+    );
   }
   return {
     ok: true,

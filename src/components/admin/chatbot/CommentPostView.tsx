@@ -11,6 +11,7 @@ import {
   FileText,
   Image as ImageIcon,
   Loader2,
+  MessageCircle,
   MessageSquareText,
   Paperclip,
   RotateCcw,
@@ -56,16 +57,21 @@ import {
   extractPrimaryCustomerCommentText,
   filterAndSortPostComments,
   formatRelativeBanglaTime,
+  getCommentDisplayTimestampIso,
   getCommentPermalinkUrl,
   getCommentStatusMarkers,
   isMessageStaffReply,
   isSafeHttpUrl,
   resolveCommentLikeState,
+  resolveCommentReactions,
   resolveMessageLikeState,
+  resolvePostReactions,
+  toFriendlyCommentErrorBn,
   type CommentPostGroup,
   type CommentSortKey,
   type CommentStatusFilterKey,
 } from '../../../lib/commentInboxHelpers';
+import { CommentReactionSummary } from './CommentReactions';
 
 const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 const INITIAL_VISIBLE_COMMENTS = 30;
@@ -192,10 +198,29 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
 
   // Like state overrides (optimistic ONLY during in-flight, always rolled back on failure)
   const [likeInFlightKeys, setLikeInFlightKeys] = useState<Record<string, boolean>>({});
+  const likeInFlightRef = useRef<Record<string, boolean>>({});
   const [likeOverrides, setLikeOverrides] = useState<
     Record<string, { liked: boolean; likeCount?: number }>
   >({});
-  const [likeErrors, setLikeErrors] = useState<Record<string, string>>({});
+  const [likeToast, setLikeToast] = useState<{ key: string; text: string } | null>(null);
+  const likeToastTimerRef = useRef<number | null>(null);
+
+  const showAutoDismissLikeToast = useCallback((key: string, text: string) => {
+    if (likeToastTimerRef.current) {
+      window.clearTimeout(likeToastTimerRef.current);
+    }
+    setLikeToast({ key, text });
+    likeToastTimerRef.current = window.setTimeout(() => {
+      setLikeToast((cur) => (cur?.key === key && cur.text === text ? null : cur));
+      likeToastTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (likeToastTimerRef.current) window.clearTimeout(likeToastTimerRef.current);
+    };
+  }, []);
 
   // Post-level public reply composer (E5 + E7)
   const [replyTarget, setReplyTarget] = useState<CommentReplyTarget | null>(null);
@@ -226,7 +251,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
   // Clear local like overrides once server data reflects matching keys on post change
   useEffect(() => {
     setLikeOverrides({});
-    setLikeErrors({});
+    setLikeToast(null);
   }, [postGroup.groupKey]);
 
   // Scroll & highlight deep-linked comment
@@ -348,7 +373,8 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
       currentLiked: boolean;
       currentCount?: number;
     }) => {
-      if (likeInFlightKeys[opts.likeKey]) return;
+      if (likeInFlightRef.current[opts.likeKey]) return;
+      likeInFlightRef.current[opts.likeKey] = true;
       const nextLiked = !opts.currentLiked;
       const prevOverride = likeOverrides[opts.likeKey];
       const optimisticCount =
@@ -357,12 +383,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
           : undefined;
 
       setLikeInFlightKeys((prev) => ({ ...prev, [opts.likeKey]: true }));
-      setLikeErrors((prev) => {
-        if (!prev[opts.likeKey]) return prev;
-        const copy = { ...prev };
-        delete copy[opts.likeKey];
-        return copy;
-      });
+      setLikeToast((cur) => (cur?.key === opts.likeKey ? null : cur));
       setLikeOverrides((prev) => ({
         ...prev,
         [opts.likeKey]: {
@@ -389,7 +410,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                 : {}),
           },
         }));
-      } catch (err: any) {
+      } catch (err: unknown) {
         // Strictly rollback state & count on failure or unconnected route
         setLikeOverrides((prev) => {
           const copy = { ...prev };
@@ -397,11 +418,12 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
           else delete copy[opts.likeKey];
           return copy;
         });
-        setLikeErrors((prev) => ({
-          ...prev,
-          [opts.likeKey]: err?.message || 'লাইক দেওয়া যায়নি, আবার চেষ্টা করুন',
-        }));
+        showAutoDismissLikeToast(
+          opts.likeKey,
+          toFriendlyCommentErrorBn(err, nextLiked ? 'like' : 'unlike')
+        );
       } finally {
+        delete likeInFlightRef.current[opts.likeKey];
         setLikeInFlightKeys((prev) => {
           const copy = { ...prev };
           delete copy[opts.likeKey];
@@ -409,7 +431,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
         });
       }
     },
-    [likeInFlightKeys, likeOverrides, onToggleCommentLike]
+    [likeOverrides, onToggleCommentLike, showAutoDismissLikeToast]
   );
 
   const handleInsertPublicQr = (item: ChatBotQuickReply) => {
@@ -500,9 +522,9 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
       if (composerTextareaRef.current) {
         composerTextareaRef.current.style.height = 'auto';
       }
-    } catch (err: any) {
-      // Preserve composer text AND target honestly on failure
-      setPublicError(err?.message || 'উত্তর পাঠানো যায়নি — আবার চেষ্টা করুন');
+    } catch (err: unknown) {
+      // Preserve composer text AND target honestly on failure (never raw English/code text)
+      setPublicError(toFriendlyCommentErrorBn(err, 'public_reply'));
     } finally {
       setSendingPublic(false);
     }
@@ -527,10 +549,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
       });
       setPrivateSlashDismissed(null);
       setOpenPrivateReplyId(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setPrivateErrors((prev) => ({
         ...prev,
-        [conv.id]: err?.message || 'প্রাইভেট রিপ্লাই পাঠানো যায়নি — আবার চেষ্টা করুন',
+        [conv.id]: toFriendlyCommentErrorBn(err, 'private_reply'),
       }));
     } finally {
       setPrivateSendingId(null);
@@ -548,10 +570,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     try {
       await onHideComment(conv);
       setConfirmHideId(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setHideErrors((prev) => ({
         ...prev,
-        [conv.id]: err?.message || 'কমেন্ট লুকানো যায়নি — আবার চেষ্টা করুন',
+        [conv.id]: toFriendlyCommentErrorBn(err, 'hide'),
       }));
     } finally {
       setHideBusyId(null);
@@ -568,10 +590,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     });
     try {
       await onUnhideComment(conv);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setHideErrors((prev) => ({
         ...prev,
-        [conv.id]: err?.message || 'কমেন্ট পুনরায় দেখানো যায়নি — আবার চেষ্টা করুন',
+        [conv.id]: toFriendlyCommentErrorBn(err, 'unhide'),
       }));
     } finally {
       setHideBusyId(null);
@@ -602,10 +624,16 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
               ? 'এই পোস্টে এখনো কোনো কমেন্ট আসেনি'
               : 'এই ফিল্টারে কোনো কমেন্ট নেই';
 
+  const postReactions = useMemo(
+    () => resolvePostReactions(postGroup.comments),
+    [postGroup.comments]
+  );
+  const pageInitial = (pageLabel.trim()[0] || 'K').toUpperCase();
+
   return (
     <div
       data-testid="comment-post-view"
-      className="flex-1 min-h-0 flex flex-col bg-[#F8FAFC] dark:bg-slate-950/60"
+      className="relative flex-1 min-h-0 flex flex-col bg-[#F8FAFC] dark:bg-slate-950/60"
     >
       {/* Mobile Back Bar (clean, post-focused — NO single-person inbox header) */}
       <div className="lg:hidden px-3.5 py-2.5 bg-white dark:bg-slate-900 border-b border-[#EEF2F7] dark:border-slate-800 flex items-center gap-2 shrink-0">
@@ -613,7 +641,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
           type="button"
           data-testid="comment-post-back-btn"
           onClick={onBackToPostList}
-          className="h-8 px-2.5 rounded-lg bg-[#F4F6FA] dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+          className="h-9 px-3 rounded-full bg-[#F4F6FA] dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-[12.5px] font-semibold text-[#334155] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>পোস্ট তালিকা</span>
@@ -626,8 +654,8 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
         data-chat-content="true"
         className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll"
       >
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-4 sm:py-5 space-y-4">
-          {/* 1) Post Card at Top (E4) */}
+        <div className="w-full max-w-[880px] px-3.5 sm:px-6 lg:px-7 py-4 sm:py-5 space-y-4">
+          {/* 1) Post Card at Top (E4 — clean Facebook text-post look when no image) */}
           <article
             data-testid="comment-post-card"
             className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
@@ -635,11 +663,18 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
             {/* Header identity row */}
             <div className="px-4 sm:px-5 pt-4 pb-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-[#FED7AA] dark:border-orange-900/60 text-[#EA580C] dark:text-orange-400 flex items-center justify-center shrink-0">
-                  <MessageSquareText className="w-4 h-4" strokeWidth={1.9} />
+                <span
+                  aria-hidden="true"
+                  className="w-10 h-10 rounded-full bg-amber-100/90 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-[15px] font-bold flex items-center justify-center shrink-0"
+                >
+                  {postGroup.isUnknownPost ? (
+                    <MessageSquareText className="w-4 h-4" strokeWidth={1.9} />
+                  ) : (
+                    pageInitial
+                  )}
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[13.5px] font-bold text-[#0F172A] dark:text-white truncate">
+                  <div className="text-[14px] font-bold text-[#0F172A] dark:text-white truncate">
                     {postGroup.isUnknownPost ? 'পোস্টের তথ্য পাওয়া যায়নি' : pageLabel}
                   </div>
                   <div className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5">
@@ -662,52 +697,60 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="comment-post-card-fb-link"
-                  className="h-8 px-3 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-800 hover:bg-[#F1F5F9] dark:hover:bg-slate-700 text-[12px] font-semibold text-[#1D4ED8] dark:text-sky-400 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                  className="h-9 sm:h-8 px-3 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-transparent hover:bg-[#F8FAFC] dark:hover:bg-slate-800 text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-sky-300 hover:border-[#BFDBFE] inline-flex items-center gap-1.5 shrink-0 transition-colors"
                 >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden sm:inline">Facebook-এ দেখুন</span>
                   <span className="sm:hidden">Facebook</span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 </a>
               )}
             </div>
 
-            {/* Post body text */}
-            <div className="px-4 sm:px-5 pb-3.5">
-              <h3 className="text-[15px] sm:text-[16px] font-bold text-[#0F172A] dark:text-white leading-relaxed whitespace-pre-wrap break-words">
+            {/* Post body text — intentional clean Facebook text-post presentation */}
+            <div className={`px-4 sm:px-5 ${showPostImage ? 'pb-3.5' : 'pb-4'}`}>
+              <h3
+                className={`${
+                  showPostImage
+                    ? 'text-[15px] sm:text-[16px] font-semibold'
+                    : 'text-[16px] sm:text-[17.5px] font-semibold'
+                } text-[#0F172A] dark:text-white leading-relaxed whitespace-pre-wrap break-words`}
+              >
                 {postGroup.postTitle}
               </h3>
             </div>
 
-            {/* Post image (natural bounded aspect, zero layout shift) */}
-            {showPostImage ? (
-              <div className="bg-[#F1F5F9] dark:bg-slate-950/70 border-y border-[#EEF2F7] dark:border-slate-800 flex items-center justify-center overflow-hidden max-h-[340px]">
+            {/* Post image ONLY when a real image exists (no ugly dashed empty box for text-only posts) */}
+            {showPostImage && (
+              <div className="bg-[#F1F5F9] dark:bg-slate-950/70 border-y border-[#EEF2F7] dark:border-slate-800 flex items-center justify-center overflow-hidden max-h-[360px]">
                 <img
                   src={postGroup.postImageUrl}
                   alt={postGroup.postTitle}
                   referrerPolicy="no-referrer"
                   loading="eager"
                   onError={() => setPostImgFailed(true)}
-                  className="w-full max-h-[340px] object-cover block"
+                  className="w-full max-h-[360px] object-cover block"
                 />
               </div>
-            ) : !postGroup.isUnknownPost ? (
-              <div className="mx-4 sm:mx-5 mb-3 rounded-xl border border-dashed border-[#E2E8F0] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-950/40 px-4 py-3 flex items-center gap-2.5 text-[12px] text-[#64748B] dark:text-slate-400">
-                <ImageIcon className="w-4 h-4 text-[#94A3B8] shrink-0" />
-                <span>এই পোস্টের ছবি পাওয়া যায়নি</span>
-              </div>
-            ) : null}
+            )}
 
-            {/* Post Stats Footer (ONLY supplied counts — never fake 0) */}
-            <div className="px-4 sm:px-5 py-2.5 bg-[#FAFBFD] dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#64748B] dark:text-slate-400 tabular-nums">
+            {/* Post Stats Footer (ONLY supplied counts & reactions — never fake 0) */}
+            <div className="px-4 sm:px-5 py-2.5 bg-[#FAFBFD] dark:bg-slate-950/40 border-t border-[#F1F5F9] dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#64748B] dark:text-slate-400 tabular-nums">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                {postReactions && (
+                  <CommentReactionSummary
+                    reactions={postReactions}
+                    testId="post-reaction-summary"
+                    compact
+                  />
+                )}
                 {postGroup.postStats.hasAny ? (
                   <>
-                    {postGroup.postStats.likeCount !== undefined && (
+                    {!postReactions && postGroup.postStats.likeCount !== undefined && (
                       <span>লাইক {toBanglaDigits(postGroup.postStats.likeCount)}</span>
                     )}
                     {postGroup.postStats.commentCount !== undefined && (
                       <>
-                        {postGroup.postStats.likeCount !== undefined && (
+                        {(postReactions || postGroup.postStats.likeCount !== undefined) && (
                           <span aria-hidden="true">·</span>
                         )}
                         <span>কমেন্ট {toBanglaDigits(postGroup.postStats.commentCount)}</span>
@@ -715,7 +758,8 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                     )}
                     {postGroup.postStats.shareCount !== undefined && (
                       <>
-                        {(postGroup.postStats.likeCount !== undefined ||
+                        {(postReactions ||
+                          postGroup.postStats.likeCount !== undefined ||
                           postGroup.postStats.commentCount !== undefined) && (
                           <span aria-hidden="true">·</span>
                         )}
@@ -723,23 +767,23 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                       </>
                     )}
                   </>
-                ) : (
+                ) : !postReactions ? (
                   <span>এই পোস্টে {toBanglaDigits(postGroup.comments.length)}টি সংরক্ষিত কমেন্ট</span>
-                )}
+                ) : null}
               </div>
 
               {postGroup.unansweredCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-[#FED7AA] dark:border-orange-900/60 text-[#C2410C] dark:text-orange-300 text-[11px] font-semibold">
+                <span className="px-2.5 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-[#FED7AA] dark:border-orange-900/60 text-[#C2410C] dark:text-orange-300 text-[11px] font-semibold">
                   উত্তর বাকি {toBanglaDigits(postGroup.unansweredCount)}টি
                 </span>
               )}
             </div>
           </article>
 
-          {/* 2) Status Filter Chips + Sort Control + Search Within Post (E6) */}
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-3 sm:p-3.5 space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 justify-between">
-              <div className="overflow-x-auto scrollbar-none -mx-1 px-1">
+          {/* 2) Status Filter Chips + Sort Control + Search Within Post (clean breathing room on desktop & 360px mobile) */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-3 sm:p-4 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+              <div className="overflow-x-auto scrollbar-none -mx-1 px-1 flex-1 min-w-0">
                 <div
                   role="tablist"
                   aria-label="কমেন্ট স্ট্যাটাস ফিল্টার"
@@ -760,7 +804,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                           onChangeStatusFilter(fk);
                           setVisibleLimit(INITIAL_VISIBLE_COMMENTS);
                         }}
-                        className={`h-8 px-3 rounded-full text-[12px] whitespace-nowrap transition-colors cursor-pointer tabular-nums inline-flex items-center gap-1.5 border ${
+                        className={`h-9 md:h-8 px-3 rounded-full text-[12px] whitespace-nowrap transition-colors cursor-pointer tabular-nums inline-flex items-center gap-1.5 border ${
                           isActive
                             ? fk === 'unanswered'
                               ? 'bg-[#FFF7ED] dark:bg-orange-950/50 border-[#FDBA74] dark:border-orange-800 text-[#C2410C] dark:text-orange-300 font-bold'
@@ -786,7 +830,8 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              {/* Desktop inline sort */}
+              <div className="hidden md:flex items-center gap-2 shrink-0 pl-2 border-l border-[#EEF2F7] dark:border-slate-800">
                 <label htmlFor="comment-sort-select" className="sr-only">
                   ক্রম সাজান
                 </label>
@@ -795,7 +840,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                   data-testid="post-comment-sort-select"
                   value={sortKey}
                   onChange={(e) => onChangeSortKey(e.target.value as CommentSortKey)}
-                  className="h-8 px-2.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12px] font-semibold text-[#334155] dark:text-slate-200 focus:outline-none focus:border-[#EA580C]/60 cursor-pointer"
+                  className="h-8 px-3 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12px] font-semibold text-[#334155] dark:text-slate-200 focus:outline-none focus:border-[#EA580C]/60 cursor-pointer"
                 >
                   {(Object.keys(COMMENT_SORT_LABELS) as CommentSortKey[]).map((sk) => (
                     <option key={sk} value={sk}>
@@ -806,28 +851,48 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
               </div>
             </div>
 
-            {/* Search within post */}
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                data-testid="post-comment-search-input"
-                value={postSearch}
-                onChange={(e) => onChangePostSearch(e.target.value)}
-                placeholder="এই পোস্টের কমেন্টে নাম বা লেখা খুঁজুন..."
-                className="w-full h-8.5 pl-8 pr-8 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#EA580C]/50 transition-colors"
-              />
-              {postSearch && (
-                <button
-                  type="button"
-                  data-testid="post-comment-search-clear"
-                  onClick={() => onChangePostSearch('')}
-                  aria-label="সার্চ মুছুন"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-200 dark:hover:bg-slate-700 text-[#64748B] flex items-center justify-center cursor-pointer"
+            {/* Search within post (+ compact mobile sort side-by-side so nothing squeezes at 360px) */}
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  data-testid="post-comment-search-input"
+                  value={postSearch}
+                  onChange={(e) => onChangePostSearch(e.target.value)}
+                  placeholder="এই পোস্টের কমেন্টে নাম বা লেখা খুঁজুন..."
+                  className="w-full h-9 pl-8 pr-8 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#EA580C]/50 transition-colors"
+                />
+                {postSearch && (
+                  <button
+                    type="button"
+                    data-testid="post-comment-search-clear"
+                    onClick={() => onChangePostSearch('')}
+                    aria-label="সার্চ মুছুন"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-200 dark:hover:bg-slate-700 text-[#64748B] flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="md:hidden shrink-0">
+                <label htmlFor="comment-sort-select-mobile" className="sr-only">
+                  ক্রম সাজান
+                </label>
+                <select
+                  id="comment-sort-select-mobile"
+                  value={sortKey}
+                  onChange={(e) => onChangeSortKey(e.target.value as CommentSortKey)}
+                  className="h-9 px-2.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[12px] font-semibold text-[#334155] dark:text-slate-200 focus:outline-none focus:border-[#EA580C]/60 cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
+                  {(Object.keys(COMMENT_SORT_LABELS) as CommentSortKey[]).map((sk) => (
+                    <option key={sk} value={sk}>
+                      {COMMENT_SORT_LABELS[sk]}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
@@ -913,7 +978,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                     ? overrideLike.likeCount
                     : serverLike.likeCount;
                 const likeBusy = Boolean(likeInFlightKeys[likeKey]);
-                const likeErr = likeErrors[likeKey];
+                const commentReactions = resolveCommentReactions(conv);
 
                 const isRepliesExpanded = Boolean(expandedReplyIds[conv.id]);
                 const totalNestedCount = nestedReplies.length;
@@ -923,12 +988,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                 const isHideConfirmOpen = confirmHideId === conv.id && !replyState.isHidden;
                 const hideBusy = hideBusyId === conv.id;
                 const hideErr = hideErrors[conv.id];
-                const relativeTime = formatRelativeBanglaTime(
-                  primaryMsg?.timestamp || conv.updatedAt || conv.createdAt
-                );
-                const fullTime = formatDhakaTime(
-                  primaryMsg?.timestamp || conv.updatedAt || conv.createdAt
-                );
+                // Single source of truth for BOTH comment sort order & displayed time
+                const commentDisplayIso = getCommentDisplayTimestampIso(conv);
+                const relativeTime = formatRelativeBanglaTime(commentDisplayIso);
+                const fullTime = commentDisplayIso ? formatDhakaTime(commentDisplayIso) : '';
 
                 return (
                   <article
@@ -1098,130 +1161,127 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                           )}
                         </div>
 
-                        {/* E7) Facebook-style লাইক · উত্তর · relative time row */}
+                        {/* E7) Facebook-style লাইক · উত্তর · relative time row + Reactions summary (ONLY when synced data present) */}
                         <div
                           data-testid={`comment-fb-actions-${conv.id}`}
-                          className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5"
+                          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5 min-h-[32px]"
                         >
-                          <button
-                            type="button"
-                            data-testid={`comment-like-btn-${conv.id}`}
-                            aria-pressed={effectiveLiked}
-                            aria-label={`${commenterName}-এর কমেন্টে ${
-                              effectiveLiked ? 'লাইক সরান' : 'লাইক দিন'
-                            }${
-                              effectiveLikeCount !== undefined
-                                ? ` (${toBanglaDigits(effectiveLikeCount)})`
-                                : ''
-                            }`}
-                            disabled={likeBusy}
-                            onClick={() =>
-                              void handleToggleLike({
-                                likeKey,
-                                conversationId: conv.id,
-                                commentId,
-                                currentLiked: effectiveLiked,
-                                currentCount: effectiveLikeCount,
-                              })
-                            }
-                            className={`min-h-[32px] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]/40 disabled:opacity-60 disabled:cursor-wait ${
-                              effectiveLiked
-                                ? 'text-[#1877F2] dark:text-sky-400'
-                                : 'text-[#64748B] dark:text-slate-400 hover:text-[#1877F2] dark:hover:text-sky-400'
-                            }`}
-                          >
-                            {likeBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            <button
+                              type="button"
+                              data-testid={`comment-like-btn-${conv.id}`}
+                              aria-pressed={effectiveLiked}
+                              aria-label={`${commenterName}-এর কমেন্টে ${
+                                effectiveLiked ? 'লাইক সরান' : 'লাইক দিন'
+                              }${
+                                effectiveLikeCount !== undefined
+                                  ? ` (${toBanglaDigits(effectiveLikeCount)})`
+                                  : ''
+                              }`}
+                              disabled={likeBusy}
+                              onClick={() =>
+                                void handleToggleLike({
+                                  likeKey,
+                                  conversationId: conv.id,
+                                  commentId,
+                                  currentLiked: effectiveLiked,
+                                  currentCount: effectiveLikeCount,
+                                })
+                              }
+                              className={`min-h-[32px] text-[12.5px] inline-flex items-center gap-1.5 cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1877F2]/40 disabled:cursor-wait ${
+                                likeBusy ? 'opacity-60' : ''
+                              } ${
+                                effectiveLiked
+                                  ? 'text-[#1877F2] dark:text-sky-400 font-bold'
+                                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#1877F2] dark:hover:text-sky-400 font-semibold'
+                              }`}
+                            >
                               <ThumbsUp
                                 className="w-3.5 h-3.5"
                                 fill={effectiveLiked ? 'currentColor' : 'none'}
                                 strokeWidth={2}
                                 aria-hidden="true"
                               />
-                            )}
-                            <span>{effectiveLiked ? 'লাইক দেওয়া হয়েছে' : 'লাইক'}</span>
-                            {effectiveLikeCount !== undefined && (
-                              <span className="tabular-nums opacity-90">
-                                ({toBanglaDigits(effectiveLikeCount)})
-                              </span>
-                            )}
-                          </button>
-
-                          {canReply && (
-                            <button
-                              type="button"
-                              data-testid={`comment-reply-btn-${conv.id}`}
-                              aria-label={`${commenterName}-এর কমেন্টে উত্তর লিখুন`}
-                              onClick={() =>
-                                focusComposerForTarget({
-                                  conversationId: conv.id,
-                                  commentId,
-                                  authorName: commenterName,
-                                  excerpt: commentText.slice(0, 90),
-                                  isNestedReply: false,
-                                })
-                              }
-                              className="min-h-[32px] text-[12.5px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/40"
-                            >
-                              উত্তর
-                            </button>
-                          )}
-
-                          <span
-                            title={fullTime}
-                            className="text-[12px] text-[#94A3B8] tabular-nums"
-                          >
-                            {relativeTime}
-                          </span>
-
-                          {totalNestedCount > 0 && (
-                            <button
-                              type="button"
-                              data-testid={`comment-toggle-replies-${conv.id}`}
-                              aria-expanded={isRepliesExpanded}
-                              onClick={() =>
-                                setExpandedReplyIds((prev) => ({
-                                  ...prev,
-                                  [conv.id]: !isRepliesExpanded,
-                                }))
-                              }
-                              className="min-h-[32px] text-[12px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer tabular-nums"
-                            >
-                              {isRepliesExpanded ? (
-                                <>
-                                  <ChevronUp className="w-3.5 h-3.5" />
-                                  <span>উত্তর লুকান</span>
-                                </>
-                              ) : (
-                                <>
-                                  <ChevronDown className="w-3.5 h-3.5" />
-                                  <span>
-                                    {toBanglaDigits(
-                                      Math.max(
-                                        totalNestedCount,
-                                        conv.commentReplyCount ?? 0
-                                      )
-                                    )}
-                                    টি উত্তর দেখুন
-                                  </span>
-                                </>
+                              <span>লাইক</span>
+                              {effectiveLikeCount !== undefined && !commentReactions && (
+                                <span className="tabular-nums opacity-90">
+                                  ({toBanglaDigits(effectiveLikeCount)})
+                                </span>
                               )}
                             </button>
-                          )}
-                        </div>
 
-                        {/* Honest Like Error */}
-                        {likeErr && (
-                          <div
-                            role="alert"
-                            data-testid={`comment-like-error-${conv.id}`}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 text-[11.5px] font-medium text-rose-700 dark:text-rose-300 inline-flex items-center gap-1.5"
-                          >
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            <span>{likeErr}</span>
+                            {canReply && (
+                              <button
+                                type="button"
+                                data-testid={`comment-reply-btn-${conv.id}`}
+                                aria-label={`${commenterName}-এর কমেন্টে উত্তর লিখুন`}
+                                onClick={() =>
+                                  focusComposerForTarget({
+                                    conversationId: conv.id,
+                                    commentId,
+                                    authorName: commenterName,
+                                    excerpt: commentText.slice(0, 90),
+                                    isNestedReply: false,
+                                  })
+                                }
+                                className="min-h-[32px] text-[12.5px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white cursor-pointer rounded-md px-1 -mx-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/40"
+                              >
+                                উত্তর
+                              </button>
+                            )}
+
+                            {relativeTime && (
+                              <span
+                                title={fullTime}
+                                className="text-[12px] text-[#94A3B8] tabular-nums"
+                              >
+                                {relativeTime}
+                              </span>
+                            )}
+
+                            {totalNestedCount > 0 && (
+                              <button
+                                type="button"
+                                data-testid={`comment-toggle-replies-${conv.id}`}
+                                aria-expanded={isRepliesExpanded}
+                                onClick={() =>
+                                  setExpandedReplyIds((prev) => ({
+                                    ...prev,
+                                    [conv.id]: !isRepliesExpanded,
+                                  }))
+                                }
+                                className="min-h-[32px] text-[12px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                              >
+                                {isRepliesExpanded ? (
+                                  <>
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                    <span>উত্তর লুকান</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                    <span>
+                                      {toBanglaDigits(
+                                        Math.max(
+                                          totalNestedCount,
+                                          conv.commentReplyCount ?? 0
+                                        )
+                                      )}
+                                      টি উত্তর দেখুন
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            )}
                           </div>
-                        )}
+
+                          {/* Facebook-style reaction summary (renders NOTHING when data absent) */}
+                          <CommentReactionSummary
+                            reactions={commentReactions}
+                            testId={`comment-reaction-summary-${conv.id}`}
+                            compact
+                          />
+                        </div>
 
                         {/* Hidden metadata line */}
                         {replyState.isHidden && (conv.hiddenBy || conv.hiddenAt) && (
@@ -1326,10 +1386,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                           </div>
                         )}
 
-                        {/* E5) 111 Staff Management Action Row (exact order: প্রাইভেট রিপ্লাই · অর্ডার তৈরি করুন · লুকান/আবার দেখান · Facebook-এ দেখুন) */}
+                        {/* D) Redesigned Staff Management Action Pills — clear 3-tier hierarchy, 2×2 grid on 360px mobile, even row on desktop */}
                         <div
                           data-testid={`comment-card-actions-${conv.id}`}
-                          className="flex flex-wrap items-center gap-1.5 pt-1"
+                          className="border-t border-[#F1F5F9] dark:border-slate-800/80 pt-2.5 mt-1 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2"
                         >
                           {canReply && (
                             <button
@@ -1344,17 +1404,13 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   60
                                 );
                               }}
-                              className={`h-8 px-2.5 rounded-full border text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              className={`h-10 sm:h-[34px] px-3.5 rounded-full border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/40 ${
                                 isPrivateOpen
-                                  ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                                  : 'bg-[#FAFBFD] dark:bg-slate-800/70 border-[#E5EAF1] dark:border-slate-700 text-[#334155] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-slate-800'
+                                  ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white shadow-sm'
+                                  : 'bg-[#EFF6FF] dark:bg-sky-950/55 border-[#BFDBFE] dark:border-sky-800/80 text-[#1D4ED8] dark:text-sky-200 hover:bg-[#DBEAFE] dark:hover:bg-sky-900/60 hover:border-[#93C5FD] shadow-[0_1px_2px_rgba(29,78,216,0.08)]'
                               }`}
                             >
-                              <ChannelBadgeIcon
-                                channel="messenger"
-                                className="w-3.5 h-3.5 shrink-0"
-                                monochrome={isPrivateOpen}
-                              />
+                              <MessageCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
                               <span>প্রাইভেট রিপ্লাই</span>
                             </button>
                           )}
@@ -1364,12 +1420,12 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                             data-testid="comment-action-create-order"
                             disabled={creatingOrderId === conv.id}
                             onClick={() => onCreateOrderFromComment(conv)}
-                            className="h-8 px-2.5 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-800/70 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[11.5px] font-semibold text-[#334155] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                            className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#CBD5E1] dark:border-slate-700 bg-white dark:bg-slate-800/90 hover:bg-[#FFF5F7] dark:hover:bg-slate-800 hover:border-[#E5B8C4] dark:hover:border-[#B23A55]/50 text-[12px] font-semibold text-[#0F172A] dark:text-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] shadow-[0_1px_2px_rgba(15,23,42,0.04)] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 disabled:opacity-60 disabled:cursor-wait"
                           >
                             {creatingOrderId === conv.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B23A55]" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B23A55] shrink-0" />
                             ) : (
-                              <ShoppingBag className="w-3.5 h-3.5 text-[#B23A55] shrink-0" />
+                              <ShoppingBag className="w-3.5 h-3.5 text-[#B23A55] dark:text-[#F48AA4] shrink-0" strokeWidth={1.9} />
                             )}
                             <span>অর্ডার তৈরি করুন</span>
                           </button>
@@ -1380,12 +1436,12 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               data-testid="comment-action-unhide"
                               disabled={hideBusy}
                               onClick={() => void handleUnhide(conv)}
-                              className="h-8 px-2.5 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-800/70 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[11.5px] font-semibold text-[#0F766E] dark:text-teal-300 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                              className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#99F6E4] dark:border-teal-800 bg-[#F0FDFA]/70 dark:bg-teal-950/35 hover:bg-[#CCFBF1]/70 dark:hover:bg-teal-900/40 text-[12px] font-semibold text-[#0F766E] dark:text-teal-300 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 disabled:opacity-60 disabled:cursor-wait"
                             >
                               {hideBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                               ) : (
-                                <Eye className="w-3.5 h-3.5 shrink-0" />
+                                <Eye className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
                               )}
                               <span>আবার দেখান</span>
                             </button>
@@ -1399,12 +1455,12 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                   prev === conv.id ? null : conv.id
                                 )
                               }
-                              className="h-8 px-2.5 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-800/70 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[11.5px] font-semibold text-[#64748B] dark:text-slate-300 inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                              className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#E2E8F0] dark:border-slate-700/80 bg-transparent hover:bg-slate-100/90 dark:hover:bg-slate-800/80 hover:border-[#CBD5E1] dark:hover:border-slate-600 text-[12px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#334155] dark:hover:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/40 disabled:opacity-60 disabled:cursor-wait"
                             >
                               {hideBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                               ) : (
-                                <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                                <EyeOff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
                               )}
                               <span>লুকান</span>
                             </button>
@@ -1416,10 +1472,10 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                               target="_blank"
                               rel="noopener noreferrer"
                               data-testid="comment-action-facebook-link"
-                              className="h-8 px-2.5 rounded-full border border-[#E5EAF1] dark:border-slate-700 bg-[#FAFBFD] dark:bg-slate-800/70 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[11.5px] font-semibold text-[#1D4ED8] dark:text-sky-400 inline-flex items-center gap-1.5 transition-colors"
+                              className="h-10 sm:h-[34px] px-3.5 rounded-full border border-[#E2E8F0] dark:border-slate-700/80 bg-transparent hover:bg-[#F8FAFC] dark:hover:bg-slate-800/80 hover:border-[#BFDBFE] dark:hover:border-sky-800 text-[12px] font-semibold text-[#475569] dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-sky-300 inline-flex items-center justify-center gap-1.5 transition-all duration-150 active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/35"
                             >
+                              <ExternalLink className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
                               <span>Facebook-এ দেখুন</span>
-                              <ExternalLink className="w-3 h-3 shrink-0" />
                             </a>
                           )}
                         </div>
@@ -1706,9 +1762,7 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                 const replyLikeBusy = replyLikeKey
                                   ? Boolean(likeInFlightKeys[replyLikeKey])
                                   : false;
-                                const replyLikeErr = replyLikeKey
-                                  ? likeErrors[replyLikeKey]
-                                  : undefined;
+                                const replyReactions = resolveCommentReactions(reply);
 
                                 return (
                                   <div key={reply.id} className="space-y-1">
@@ -1780,83 +1834,81 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                           )}
                                         </div>
 
-                                        {/* Nested reply own লাইক · উত্তর · time row when it has a real comment id */}
-                                        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 pl-1 text-[11.5px]">
-                                          {realReplyCommentId && (
-                                            <button
-                                              type="button"
-                                              aria-pressed={replyLiked}
-                                              aria-label={`${authorLabel}-এর উত্তরে ${
-                                                replyLiked ? 'লাইক সরান' : 'লাইক দিন'
-                                              }`}
-                                              disabled={replyLikeBusy}
-                                              onClick={() =>
-                                                void handleToggleLike({
-                                                  likeKey: replyLikeKey,
-                                                  conversationId: conv.id,
-                                                  commentId: realReplyCommentId,
-                                                  messageId: reply.id,
-                                                  currentLiked: replyLiked,
-                                                  currentCount: replyLikeCount,
-                                                })
-                                              }
-                                              className={`min-h-[28px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-60 ${
-                                                replyLiked
-                                                  ? 'text-[#1877F2] dark:text-sky-400'
-                                                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#1877F2] dark:hover:text-sky-400'
-                                              }`}
-                                            >
-                                              {replyLikeBusy ? (
-                                                <Loader2 className="w-3 h-3 animate-spin" />
-                                              ) : (
+                                        {/* Nested reply own লাইক · উত্তর · time + Reactions summary */}
+                                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 pl-1 text-[11.5px]">
+                                          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
+                                            {realReplyCommentId && (
+                                              <button
+                                                type="button"
+                                                aria-pressed={replyLiked}
+                                                aria-label={`${authorLabel}-এর উত্তরে ${
+                                                  replyLiked ? 'লাইক সরান' : 'লাইক দিন'
+                                                }`}
+                                                disabled={replyLikeBusy}
+                                                onClick={() =>
+                                                  void handleToggleLike({
+                                                    likeKey: replyLikeKey,
+                                                    conversationId: conv.id,
+                                                    commentId: realReplyCommentId,
+                                                    messageId: reply.id,
+                                                    currentLiked: replyLiked,
+                                                    currentCount: replyLikeCount,
+                                                  })
+                                                }
+                                                className={`min-h-[28px] inline-flex items-center gap-1 cursor-pointer transition-colors disabled:cursor-wait ${
+                                                  replyLikeBusy ? 'opacity-60' : ''
+                                                } ${
+                                                  replyLiked
+                                                    ? 'text-[#1877F2] dark:text-sky-400 font-bold'
+                                                    : 'text-[#64748B] dark:text-slate-400 hover:text-[#1877F2] dark:hover:text-sky-400 font-semibold'
+                                                }`}
+                                              >
                                                 <ThumbsUp
                                                   className="w-3 h-3"
                                                   fill={replyLiked ? 'currentColor' : 'none'}
                                                 />
-                                              )}
-                                              <span>
-                                                {replyLiked ? 'লাইক দেওয়া হয়েছে' : 'লাইক'}
-                                              </span>
-                                              {replyLikeCount !== undefined && (
-                                                <span className="tabular-nums">
-                                                  ({toBanglaDigits(replyLikeCount)})
-                                                </span>
-                                              )}
-                                            </button>
-                                          )}
+                                                <span>লাইক</span>
+                                                {replyLikeCount !== undefined && !replyReactions && (
+                                                  <span className="tabular-nums">
+                                                    ({toBanglaDigits(replyLikeCount)})
+                                                  </span>
+                                                )}
+                                              </button>
+                                            )}
 
-                                          {canReply && !isPrivate && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                focusComposerForTarget({
-                                                  conversationId: conv.id,
-                                                  commentId: realReplyCommentId || commentId,
-                                                  parentCommentId: commentId,
-                                                  authorName: authorLabel,
-                                                  excerpt: (reply.text || '').slice(0, 90),
-                                                  isNestedReply: true,
-                                                })
-                                              }
-                                              className="min-h-[28px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
+                                            {canReply && !isPrivate && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  focusComposerForTarget({
+                                                    conversationId: conv.id,
+                                                    commentId: realReplyCommentId || commentId,
+                                                    parentCommentId: commentId,
+                                                    authorName: authorLabel,
+                                                    excerpt: (reply.text || '').slice(0, 90),
+                                                    isNestedReply: true,
+                                                  })
+                                                }
+                                                className="min-h-[28px] font-semibold text-[#64748B] dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-white cursor-pointer"
+                                              >
+                                                উত্তর
+                                              </button>
+                                            )}
+
+                                            <span
+                                              title={formatDhakaTime(reply.timestamp)}
+                                              className="text-[#94A3B8] tabular-nums"
                                             >
-                                              উত্তর
-                                            </button>
-                                          )}
+                                              {formatRelativeBanglaTime(reply.timestamp)}
+                                            </span>
+                                          </div>
 
-                                          <span
-                                            title={formatDhakaTime(reply.timestamp)}
-                                            className="text-[#94A3B8] tabular-nums"
-                                          >
-                                            {formatRelativeBanglaTime(reply.timestamp)}
-                                          </span>
+                                          <CommentReactionSummary
+                                            reactions={replyReactions}
+                                            testId={`reply-reaction-summary-${reply.id}`}
+                                            compact
+                                          />
                                         </div>
-
-                                        {replyLikeErr && (
-                                          <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 pl-1">
-                                            {replyLikeErr}
-                                          </p>
-                                        )}
                                       </div>
                                     </div>
                                   </div>
@@ -1887,10 +1939,32 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
         </div>
       </div>
 
-      {/* 4) Post-Level Public Reply Composer Pill (E5 + E7) */}
+      {/* Auto-dismissing non-layout-shifting Bangla Like error toast */}
+      {likeToast && (
+        <div
+          role="status"
+          data-testid="comment-like-toast"
+          className="pointer-events-none absolute left-0 right-0 bottom-20 z-30 px-4 sm:px-6 lg:px-7 max-w-[880px] flex justify-center sm:justify-start"
+        >
+          <div className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[12px] font-medium shadow-lg">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 dark:text-amber-600 shrink-0" />
+            <span>{likeToast.text}</span>
+            <button
+              type="button"
+              aria-label="বন্ধ করুন"
+              onClick={() => setLikeToast(null)}
+              className="opacity-75 hover:opacity-100 cursor-pointer ml-0.5"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 4) Post-Level Public Reply Composer Pill (aligned pixel-flush with max-w-[880px] comment column) */}
       {canReply && (
-        <div className="relative shrink-0 bg-white dark:bg-slate-900 border-t border-[#EEF2F7] dark:border-slate-800 px-3 sm:px-5 py-3">
-          <div className="max-w-3xl mx-auto space-y-2">
+        <div className="relative shrink-0 bg-white dark:bg-slate-900 border-t border-[#EEF2F7] dark:border-slate-800 py-3">
+          <div className="w-full max-w-[880px] px-3.5 sm:px-6 lg:px-7 space-y-2">
             {/* Target Quoted Strip */}
             {replyTarget && (
               <div

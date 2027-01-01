@@ -33,8 +33,6 @@ import {
   Zap,
   ChevronRight,
   MessageSquareText,
-  Eye,
-  EyeOff,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
@@ -321,7 +319,12 @@ function resolveValidChannelKey(raw?: string | null): InboxChannelKey {
   return CHANNEL_ORDER.includes(clean) ? clean : 'all';
 }
 
-const CommentPostThumbnail: React.FC<{ url?: string; title: string }> = ({ url, title }) => {
+const CommentPostThumbnail: React.FC<{
+  url?: string;
+  title: string;
+  authorName?: string;
+  isUnknownPost?: boolean;
+}> = ({ url, title, authorName, isUnknownPost }) => {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
@@ -338,12 +341,21 @@ const CommentPostThumbnail: React.FC<{ url?: string; title: string }> = ({ url, 
       />
     );
   }
+  const monogram = (String(authorName || title || 'পো').trim()[0] || 'পো').toUpperCase();
   return (
     <div
       aria-hidden="true"
-      className="w-12 h-12 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/40 flex items-center justify-center text-amber-600/80 dark:text-amber-400 shrink-0"
+      className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 select-none ${
+        isUnknownPost
+          ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+          : 'bg-amber-50 dark:bg-amber-950/45 border-amber-200/80 dark:border-amber-800/60 text-amber-800 dark:text-amber-300'
+      }`}
     >
-      <ImageIcon className="w-5 h-5" strokeWidth={1.6} />
+      {isUnknownPost ? (
+        <MessageSquareText className="w-5 h-5" strokeWidth={1.7} />
+      ) : (
+        <span className="text-[16px] font-bold leading-none">{monogram}</span>
+      )}
     </div>
   );
 };
@@ -505,7 +517,6 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   );
 
   // Prompt 112: Independent post-first comment workspace state (preserved when switching channels)
-  const [showHiddenComments, setShowHiddenComments] = useState(false);
   const [selectedCommentPostKey, setSelectedCommentPostKey] = useState<string | null>(null);
   const [commentStatusFilter, setCommentStatusFilter] = useState<CommentStatusFilterKey>('all');
   const [commentSortKey, setCommentSortKey] = useState<CommentSortKey>('newest');
@@ -517,11 +528,6 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const allCommentConversations = useMemo(
     () => allConversations.filter((c) => isCommentConversation(c)),
     [allConversations]
-  );
-
-  const totalHiddenCommentsCount = useMemo(
-    () => allCommentConversations.filter((c) => Boolean(c.isHidden)).length,
-    [allCommentConversations]
   );
 
   const commentPostGroupsAll = useMemo(
@@ -894,6 +900,33 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   : {}),
                 ...(c.commentLikeCount === undefined && prevEntry?.commentLikeCount !== undefined
                   ? { commentLikeCount: prevEntry.commentLikeCount }
+                  : {}),
+                ...(c.commentCreatedAt === undefined && prevEntry?.commentCreatedAt !== undefined
+                  ? { commentCreatedAt: prevEntry.commentCreatedAt }
+                  : {}),
+                ...(c.created_time === undefined && prevEntry?.created_time !== undefined
+                  ? { created_time: prevEntry.created_time }
+                  : {}),
+                ...(c.reactions === undefined && prevEntry?.reactions !== undefined
+                  ? { reactions: prevEntry.reactions }
+                  : {}),
+                ...(c.reactionSummary === undefined && prevEntry?.reactionSummary !== undefined
+                  ? { reactionSummary: prevEntry.reactionSummary }
+                  : {}),
+                ...(c.commentReactions === undefined && prevEntry?.commentReactions !== undefined
+                  ? { commentReactions: prevEntry.commentReactions }
+                  : {}),
+                ...(c.reactionCounts === undefined && prevEntry?.reactionCounts !== undefined
+                  ? { reactionCounts: prevEntry.reactionCounts }
+                  : {}),
+                ...(c.reactors === undefined && prevEntry?.reactors !== undefined
+                  ? { reactors: prevEntry.reactors }
+                  : {}),
+                ...(c.postReactions === undefined && prevEntry?.postReactions !== undefined
+                  ? { postReactions: prevEntry.postReactions }
+                  : {}),
+                ...(c.postMessage === undefined && prevEntry?.postMessage !== undefined
+                  ? { postMessage: prevEntry.postMessage }
                   : {}),
                 ...(c.replyStatus === undefined && prevEntry?.replyStatus !== undefined
                   ? { replyStatus: prevEntry.replyStatus }
@@ -2613,36 +2646,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             })()}
           </div>
 
-          {/* Filter Pills (Messages) OR Subtle Hidden-Toggle Bar (Comments) */}
-          <div className="px-4 pb-3 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0">
-            {isCommentsView ? (
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <button
-                  type="button"
-                  data-testid="comments-toggle-hidden-btn"
-                  aria-pressed={showHiddenComments}
-                  onClick={() => setShowHiddenComments((prev) => !prev)}
-                  className={`h-7 px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    showHiddenComments
-                      ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                      : 'bg-[#FAFBFD] dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#475569] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {showHiddenComments ? (
-                    <Eye className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>লুকানো দেখান</span>
-                </button>
-                <span
-                  data-testid="comments-hidden-count"
-                  className="text-[11.5px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums"
-                >
-                  লুকানো {toBanglaDigits(totalHiddenCommentsCount)}টি
-                </span>
-              </div>
-            ) : (
+          {/* Filter Pills (Messages only — comments use single লুকানো (N) chip inside CommentPostView) */}
+          {!isCommentsView && (
+            <div className="px-4 pb-3 border-b border-[#EEF2F7] dark:border-slate-800 shrink-0">
               <div className="overflow-x-auto scrollbar-none">
                 <div className="flex items-center gap-1.5 min-w-max">
                   {filterTabs.map((tab) => {
@@ -2674,8 +2680,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   })}
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
+          {isCommentsView && (
+            <div className="border-b border-[#EEF2F7] dark:border-slate-800 shrink-0" />
+          )}
 
           {/* Independently Scrollable List: Post-first list for কমেন্ট, Conversation rows for messages */}
           <div className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll p-2.5 space-y-2 bg-[#FAFBFD] dark:bg-slate-950/30">
@@ -2701,9 +2710,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   const latestTimeLabel = group.latestActivityMs
                     ? formatRelativeBanglaTime(new Date(group.latestActivityMs).toISOString())
                     : '';
-                  const displayCount = showHiddenComments
-                    ? group.comments.length
-                    : group.visibleCommentCount;
+                  const displayCount = group.visibleCommentCount;
                   return (
                     <button
                       key={group.groupKey}
@@ -2721,7 +2728,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-800 hover:border-amber-300/70 hover:bg-amber-50/20 dark:hover:bg-slate-800/70'
                       }`}
                     >
-                      <CommentPostThumbnail url={group.postImageUrl} title={group.postTitle} />
+                      <CommentPostThumbnail
+                        url={group.postImageUrl}
+                        title={group.postTitle}
+                        authorName={group.postAuthorName || siteSettings?.siteName}
+                        isUnknownPost={group.isUnknownPost}
+                      />
 
                       <div className="flex-1 min-w-0 space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
@@ -2899,7 +2911,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 currentStaff={currentStaff}
                 quickReplies={effectiveQuickReplies}
                 canReply={canReplyToComments}
-                showHiddenInAll={showHiddenComments}
+                showHiddenInAll={false}
                 statusFilter={commentStatusFilter}
                 onChangeStatusFilter={setCommentStatusFilter}
                 sortKey={commentSortKey}
