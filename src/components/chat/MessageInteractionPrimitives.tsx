@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, Check, CheckCheck, Clock, CornerUpLeft, Mic, Package, SmilePlus, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, Clock, CornerUpLeft, Loader2, Mic, Package, RotateCcw, SmilePlus, X } from 'lucide-react';
 import type {
   MessageQuoteSnapshot,
   MessageReactionEmoji,
@@ -51,8 +51,11 @@ function computeFloatingPosition(
 
 export const MessageStatusRow: React.FC<{
   receipt: ResolvedOutgoingReceipt;
+  isBotMessage?: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
   className?: string;
-}> = ({ receipt, className = '' }) => {
+}> = ({ receipt, isBotMessage = false, onRetry, retrying = false, className = '' }) => {
   const seenTimeLabel = (() => {
     if (receipt.state !== 'seen' || !receipt.seenAt) return '';
     const parsedMs = Date.parse(receipt.seenAt);
@@ -75,14 +78,54 @@ export const MessageStatusRow: React.FC<{
   }
 
   if (receipt.state === 'failed') {
+    if (isBotMessage) {
+      return (
+        <span
+          data-testid="message-status-row"
+          data-status-state="failed"
+          className={`${FONT_BN} inline-flex items-center gap-1 min-h-[16px] text-[11px] font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap ${className}`}
+        >
+          <AlertCircle className="w-3 h-3 shrink-0" strokeWidth={2.1} />
+          <span>Messenger-এ পৌঁছায়নি</span>
+        </span>
+      );
+    }
     return (
       <span
         data-testid="message-status-row"
         data-status-state="failed"
-        className={`${FONT_BN} inline-flex items-center gap-1 min-h-[16px] text-[11px] font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap ${className}`}
+        data-no-swipe-reply="true"
+        className={`${FONT_BN} inline-flex items-center flex-wrap gap-1.5 min-h-[20px] text-[11px] font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap ${className}`}
       >
-        <AlertCircle className="w-3 h-3 shrink-0" strokeWidth={2.2} />
-        <span>পাঠানো যায়নি</span>
+        <span className="inline-flex items-center gap-1">
+          <AlertCircle className="w-3 h-3 shrink-0" strokeWidth={2.2} />
+          <span>পাঠানো যায়নি</span>
+        </span>
+        {onRetry && (
+          <button
+            type="button"
+            data-testid="message-retry-btn"
+            data-no-swipe-reply="true"
+            disabled={retrying}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!retrying) onRetry();
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-[10.5px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer transition-colors motion-reduce:transition-none"
+          >
+            {retrying ? (
+              <>
+                <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" strokeWidth={2.2} />
+                <span>পাঠানো হচ্ছে…</span>
+              </>
+            ) : (
+              <>
+                <RotateCcw className="w-2.5 h-2.5 shrink-0" strokeWidth={2.2} />
+                <span>আবার পাঠান</span>
+              </>
+            )}
+          </button>
+        )}
       </span>
     );
   }

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
+  Bot,
   Check,
   ChevronDown,
   ExternalLink,
@@ -14,10 +16,12 @@ import {
 } from 'lucide-react';
 import type {
   AiBrainConfig,
+  AiRotationEngineKey,
   ChatBotAutoHandoverConfig,
   ChatBotProfileConfig,
   ChatBotProfileTemplateTabs,
   ChatBotWorkingHoursConfig,
+  EngineEnabledMap,
   Product,
   SiteSettings,
 } from '../../../types';
@@ -40,10 +44,23 @@ import {
   getEngineMeta,
 } from '../../../lib/aiEngineRegistry';
 import {
+  formatCooldownRemainingBn,
+  getRotationKeyForEngine,
+  isEngineTruthfullyConnected,
+  normalizeEngineEnabled,
+  QUOTA_ROTATION_HELPER_BN,
+  resolveEffectiveActiveEngineKey,
+  resolveEngineCooldownRemainingMs,
+  ROTATION_ENGINE_META,
+  ROTATION_ENGINE_ORDER,
+  toBnDigits,
+} from '../../../lib/aiEngineRotation';
+import {
   saveAiAssistantProviderKey,
   type AiProviderKeyStatus,
 } from '../../../lib/chatBotApiClient';
 import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
+import { IntegrationLogo } from '../integrations/IntegrationLogo';
 
 export interface ChatBotSettingsDraft {
   aiBotEnabled: boolean;
@@ -56,11 +73,13 @@ export interface ChatBotSettingsDraft {
   aiBotAutoHandover: ChatBotAutoHandoverConfig;
   aiBotActiveBrainId: string;
   aiBotProfiles: Record<string, ChatBotProfileConfig>;
+  engineEnabled: EngineEnabledMap;
 }
 
 interface ChatBotSettingsPanelProps {
   brains: AiBrainConfig[];
   aiKeyStatuses?: Record<string, AiProviderKeyStatus>;
+  engineCooldowns?: Record<string, number | string>;
   siteSettings: SiteSettings;
   products?: Product[];
   currentStaff?: { id?: string; name?: string; email?: string; role?: string } | null;
@@ -88,6 +107,14 @@ interface ChatBotSettingsPanelProps {
     model: string
   ) => Promise<{ ok: boolean; message?: string } | void>;
   activatingEngineId?: string | null;
+  onToggleEngineEnabled?: (
+    targetKey: AiRotationEngineKey,
+    nextEnabled: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+  togglingEngineKey?: AiRotationEngineKey | null;
+  onDeleteEngineConnection?: (
+    providerKey: string
+  ) => Promise<{ ok: boolean; error?: string; message?: string }>;
 }
 
 type InstructionTabKey = keyof ChatBotProfileTemplateTabs;
@@ -100,19 +127,18 @@ const INSTRUCTION_TABS: Array<{ key: InstructionTabKey; label: string }> = [
 ];
 
 const ENGINE_ROW_NAME: Record<string, string> = {
-  kenax_default: 'KenaX Built-in AI',
+  kenax: 'KenaX Built-in',
+  kenax_default: 'KenaX Built-in',
   gemini: 'Google Gemini',
   openai: 'OpenAI',
+  grok: 'xAI Grok',
   xai: 'xAI Grok',
+  claude: 'Anthropic Claude',
   anthropic: 'Anthropic Claude',
   custom: 'Muse AI',
   xadik_ai: 'XADIK AI',
   off: 'OFF',
 };
-
-function toBnDigits(value: number | string): string {
-  return String(value).replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)] || d);
-}
 
 function normalizeForDedupe(text: string): string {
   return text
@@ -168,7 +194,7 @@ const CleanSwitch: React.FC<{
   <div className="flex items-center justify-between gap-4 py-3.5 min-h-[52px]">
     <label
       htmlFor={id}
-      className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
+      className="text-[14px] font-medium text-slate-800 dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
     >
       {label}
     </label>
@@ -183,7 +209,55 @@ const CleanSwitch: React.FC<{
       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#111827] ${
         checked
           ? 'bg-[#0F766E] border-[#0F766E]'
-          : 'bg-[#D1D5DB] dark:bg-slate-700 border-[#C5CBD3] dark:border-slate-600'
+          : 'bg-slate-300 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 motion-reduce:transition-none ${
+          checked ? 'translate-x-6' : 'translate-x-1'
+        }`}
+      />
+    </button>
+  </div>
+);
+
+interface EngineOnOffSwitchProps {
+  id: string;
+  testId?: string;
+  ariaLabel: string;
+  checked: boolean;
+  busy?: boolean;
+  onToggle: (next: boolean) => void;
+}
+
+const EngineOnOffSwitch: React.FC<EngineOnOffSwitchProps> = ({
+  id,
+  testId,
+  ariaLabel,
+  checked,
+  busy = false,
+  onToggle,
+}) => (
+  <div className="inline-flex items-center gap-2 shrink-0">
+    <span className="text-[12.5px] font-medium text-slate-600 dark:text-slate-300 select-none">
+      চালু
+    </span>
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      disabled={busy}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle(!checked);
+      }}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer disabled:opacity-55 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#111827] ${
+        checked
+          ? 'bg-[#0F766E] border-[#0F766E]'
+          : 'bg-slate-300 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
       }`}
     >
       <span
@@ -226,6 +300,7 @@ const CollapsiblePanel: React.FC<CollapsiblePanelProps> = ({
 export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   brains,
   aiKeyStatuses = {},
+  engineCooldowns,
   siteSettings,
   products = [],
   currentStaff,
@@ -245,6 +320,9 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   onPurgeAllTestData,
   onActivateEngine,
   activatingEngineId,
+  onToggleEngineEnabled,
+  togglingEngineKey = null,
+  onDeleteEngineConnection,
 }) => {
   const storeChannels = useMemo(() => resolveStoreProfileChannels(siteSettings), [siteSettings]);
 
@@ -288,11 +366,12 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
     }
   };
 
-  // SINGLE open accordion state across the entire tab — ALL closed by default!
-  // Values: null | `engine:<brainId>` | 'handover' | 'store' | 'danger'
-  const [openAccordion, setOpenAccordion] = useState<string | null>(null);
+  const engineEnabled = useMemo(
+    () => normalizeEngineEnabled(draft.engineEnabled),
+    [draft.engineEnabled]
+  );
 
-  // Per-engine drafts kept safely in state until Save / Cancel (never lost when switching rows)
+  // Per-engine drafts kept safely in state until Save / Cancel
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
   const [endpointDrafts, setEndpointDrafts] = useState<Record<string, string>>({});
@@ -304,13 +383,19 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
 
   const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
   const [confirmResetTabOpen, setConfirmResetTabOpen] = useState(false);
+  const [confirmDisconnectEngine, setConfirmDisconnectEngine] = useState<AiBrainConfig | null>(null);
+  const [disconnectingConnection, setDisconnectingConnection] = useState(false);
 
   const [savingUnified, setSavingUnified] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const [activateError, setActivateError] = useState<string | null>(null);
+  const [toggleNotice, setToggleNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
 
   const savedTimerRef = useRef<number | null>(null);
+  const toggleNoticeTimerRef = useRef<number | null>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
@@ -318,13 +403,26 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
       if (savedTimerRef.current) {
         window.clearTimeout(savedTimerRef.current);
       }
+      if (toggleNoticeTimerRef.current) {
+        window.clearTimeout(toggleNoticeTimerRef.current);
+      }
     };
   }, []);
 
-  // Merge exact 8-engine list with live backend status + key statuses
-  const allEightEngines: AiBrainConfig[] = useMemo(() => {
-    const hasServerActive = brains.some((b) => b.isActive);
+  const flashToggleNotice = (type: 'ok' | 'err', text: string) => {
+    setToggleNotice({ type, text });
+    if (toggleNoticeTimerRef.current) {
+      window.clearTimeout(toggleNoticeTimerRef.current);
+    }
+    toggleNoticeTimerRef.current = window.setTimeout(() => {
+      setToggleNotice((cur) => (cur?.text === text ? null : cur));
+    }, 3500);
+  };
+
+  // Merge exact 8-engine list with live backend status + key statuses + cooldowns
+  const baseEightEngines = useMemo(() => {
     const xadikSnap = readXadikHandshakeSnapshot();
+    const nowMs = Date.now();
     return AI_ENGINE_LIST.map((spec) => {
       const found = brains.find(
         (b) =>
@@ -336,50 +434,57 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
         aiKeyStatuses[spec.frontendKey] ||
         aiKeyStatuses[spec.brainId];
 
-      const isActive = hasServerActive
-        ? Boolean(found?.isActive)
-        : draft.aiBotActiveBrainId === spec.brainId;
-
       if (spec.isOff) {
         return {
-          id: spec.brainId,
-          name: spec.labelBn,
-          shortLabel: spec.shortLabel,
-          provider: 'off',
-          providerKey: 'off',
-          connectionMethod: 'none',
-          model: 'bubble_hidden',
-          models: ['bubble_hidden'],
-          isConnected: true,
-          isOff: true,
-          isActive:
-            isActive ||
-            (draft.aiBotEnabled === false && !brains.some((b) => b.isActive && !b.isOff)),
-          canActivate: true,
-          hasKey: false,
-          configured: true,
-          keyStatus: 'off',
-          maskedKey: '',
-          isBuiltIn: false,
-          lastTestedAt: found?.lastTestedAt,
-          lastTestOk: true,
-          lastTestMessage: '',
-          createdAt: found?.createdAt || '',
-          updatedAt: found?.updatedAt || '',
+          spec,
+          rotationKey: null as AiRotationEngineKey | null,
+          cooldownRemainingMs: 0,
+          brain: {
+            id: spec.brainId,
+            name: spec.labelBn,
+            shortLabel: spec.shortLabel,
+            provider: 'off' as const,
+            providerKey: 'off' as const,
+            connectionMethod: 'none' as const,
+            model: 'bubble_hidden',
+            models: ['bubble_hidden'],
+            isConnected: true,
+            isOff: true,
+            isActive: false,
+            canActivate: true,
+            hasKey: false,
+            configured: true,
+            keyStatus: 'off' as const,
+            maskedKey: '',
+            isBuiltIn: false,
+            lastTestedAt: found?.lastTestedAt,
+            lastTestOk: true,
+            lastTestMessage: '',
+            createdAt: found?.createdAt || '',
+            updatedAt: found?.updatedAt || '',
+          } satisfies AiBrainConfig,
         };
       }
 
-      const hasKey = Boolean(found?.hasKey || ks?.configured);
-      const xadikSnapConnected = Boolean(spec.isWidget && xadikSnap?.connected);
-      const isConnected = spec.isWidget
-        ? Boolean(found?.isConnected || xadikSnapConnected)
-        : spec.isBuiltIn
-          ? true
-          : hasKey;
+      const isConnected = isEngineTruthfullyConnected(spec.key, {
+        brain: found,
+        keyStatus: ks,
+        xadikSnapConnected: Boolean(spec.isWidget && xadikSnap?.connected),
+      });
+      const masked = String(found?.maskedKey || ks?.maskedKey || '').trim();
+      const hasKey = spec.isWidget
+        ? false
+        : isConnected || Boolean(found?.hasKey || (ks?.hasKey ?? false));
+      const cooldownRemainingMs = resolveEngineCooldownRemainingMs(spec.key, {
+        brain: found,
+        keyStatus: ks,
+        cooldownsMap: engineCooldowns,
+        nowMs,
+      });
 
-      return {
+      const brain: AiBrainConfig = {
         id: spec.brainId,
-        name: spec.labelBn,
+        name: ENGINE_ROW_NAME[spec.key] || spec.labelBn,
         shortLabel: spec.shortLabel,
         provider: spec.key,
         providerKey: spec.frontendKey,
@@ -389,7 +494,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
         baseUrl: String(found?.baseUrl || ks?.baseUrl || ''),
         isConnected,
         isOff: false,
-        isActive,
+        isActive: false,
         canActivate: isConnected,
         hasKey,
         configured: isConnected,
@@ -401,12 +506,15 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
               : 'not_connected'
             : hasKey
               ? 'saved'
-              : spec.isBuiltIn
-                ? 'builtin'
-                : 'missing'),
-        maskedKey: String(found?.maskedKey || ks?.maskedKey || ''),
+              : 'missing'),
+        maskedKey: masked === 'Built-in KenaX engine' ? '' : masked,
         widgetId: found?.widgetId,
         botOnline: found?.botOnline ?? (spec.isWidget ? Boolean(xadikSnap?.botOnline) : undefined),
+        cooldownUntil: found?.cooldownUntil ?? ks?.cooldownUntil,
+        quotaCooldownUntil: found?.quotaCooldownUntil ?? ks?.quotaCooldownUntil,
+        quotaExhausted: Boolean(
+          found?.quotaExhausted || ks?.quotaExhausted || cooldownRemainingMs > 0
+        ),
         isBuiltIn: spec.isBuiltIn,
         lastTestedAt: found?.lastTestedAt || ks?.lastTestedAt || undefined,
         lastTestOk:
@@ -419,16 +527,93 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
         createdAt: found?.createdAt || '',
         updatedAt: found?.updatedAt || ks?.updatedAt || '',
       };
+
+      return {
+        spec,
+        rotationKey: getRotationKeyForEngine(spec.key),
+        cooldownRemainingMs,
+        brain,
+      };
     });
-  }, [brains, aiKeyStatuses, draft.aiBotActiveBrainId, draft.aiBotEnabled]);
+  }, [brains, aiKeyStatuses, engineCooldowns]);
+
+  const isGlobalOffMode = useMemo(() => {
+    const serverOff = brains.some((b) => b.isOff && b.isActive);
+    return (
+      serverOff ||
+      draft.aiBotEnabled === false ||
+      draft.aiBotActiveBrainId === 'brain-off'
+    );
+  }, [brains, draft.aiBotEnabled, draft.aiBotActiveBrainId]);
+
+  const preferredActiveKey = useMemo(() => {
+    const serverActive = brains.find((b) => b.isActive);
+    if (serverActive) {
+      return getEngineMeta(serverActive.provider || serverActive.id).key;
+    }
+    if (draft.aiBotActiveBrainId) {
+      return getEngineMeta(draft.aiBotActiveBrainId).key;
+    }
+    return null;
+  }, [brains, draft.aiBotActiveBrainId]);
+
+  const effectiveActiveKey = useMemo(
+    () =>
+      resolveEffectiveActiveEngineKey({
+        engines: baseEightEngines.map((item) => ({
+          registryKey: item.spec.key,
+          brainId: item.brain.id,
+          isConnected: item.brain.isConnected,
+          isOff: item.brain.isOff,
+          cooldownRemainingMs: item.cooldownRemainingMs,
+          quotaExhausted: item.brain.quotaExhausted,
+        })),
+        engineEnabled,
+        isGlobalOffMode,
+        preferredActiveKey,
+      }),
+    [baseEightEngines, engineEnabled, isGlobalOffMode, preferredActiveKey]
+  );
+
+  const DISPLAY_ENGINE_ORDER = ['xadik_ai', 'gemini', 'kenax', 'openai', 'grok', 'claude', 'custom', 'off'];
+
+  const allEightEngines: AiBrainConfig[] = useMemo(
+    () =>
+      [...baseEightEngines]
+        .sort((a, b) => {
+          const ia = DISPLAY_ENGINE_ORDER.indexOf(a.spec.key);
+          const ib = DISPLAY_ENGINE_ORDER.indexOf(b.spec.key);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        })
+        .map((item) => ({
+          ...item.brain,
+          isActive: effectiveActiveKey === item.spec.key,
+        })),
+    [baseEightEngines, effectiveActiveKey]
+  );
 
   const activeEngine = useMemo(
     () =>
       allEightEngines.find((e) => e.isActive) ||
       allEightEngines.find((e) => e.id === draft.aiBotActiveBrainId) ||
-      allEightEngines[0],
+      null,
     [allEightEngines, draft.aiBotActiveBrainId]
   );
+
+  // Accordion state: collapsed by default EXCEPT the active engine!
+  const userToggledAccordionRef = useRef(false);
+  const [openAccordion, setOpenAccordion] = useState<string | null>(() =>
+    activeEngine && !activeEngine.isOff ? `engine:${activeEngine.id}` : null
+  );
+
+  useEffect(() => {
+    if (userToggledAccordionRef.current) return;
+    if (activeEngine && !activeEngine.isOff) {
+      setOpenAccordion(`engine:${activeEngine.id}`);
+    } else if (isGlobalOffMode) {
+      setOpenAccordion('engine:brain-off');
+    }
+  }, [activeEngine?.id, activeEngine?.isOff, isGlobalOffMode]);
 
   const openEngineId = openAccordion?.startsWith('engine:')
     ? openAccordion.slice('engine:'.length)
@@ -551,6 +736,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   const isSaving = saving || savingUnified;
 
   const toggleAccordion = (key: string) => {
+    userToggledAccordionRef.current = true;
     setActivateError(null);
     setOpenAccordion((prev) => {
       const next = prev === key ? null : key;
@@ -615,7 +801,10 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           provider: spec.frontendKey,
           model: chosenModel,
           apiKey: rawKey || undefined,
-          customApiEndpoint: spec.key === 'custom' ? (rawUrl ?? engine.baseUrl ?? '').trim() || undefined : undefined,
+          customApiEndpoint:
+            spec.key === 'custom'
+              ? (rawUrl ?? engine.baseUrl ?? '').trim() || undefined
+              : undefined,
         });
         if (!keyRes.ok) {
           throw new Error(keyRes.error || 'API কী সংরক্ষণ ব্যর্থ হয়েছে।');
@@ -673,24 +862,80 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
     }
   };
 
-  // Active engine display values for the SINGLE compact status header
-  const activeSpec = getEngineMeta(activeEngine?.provider || activeEngine?.id);
-  const activeDisplayName = ENGINE_ROW_NAME[activeSpec.key] || activeSpec.shortLabel;
-  const isActiveOff = Boolean(activeSpec.isOff || activeEngine?.isOff);
-  const isActiveConnected = Boolean(activeEngine?.isConnected);
+  const handleToggleRotation = async (
+    targetKey: AiRotationEngineKey,
+    nextEnabled: boolean
+  ) => {
+    if (!onToggleEngineEnabled) return;
+    const res = await onToggleEngineEnabled(targetKey, nextEnabled);
+    if (!res.ok) {
+      flashToggleNotice('err', res.error || 'ইঞ্জিন টগল করা যায়নি');
+    } else {
+      flashToggleNotice(
+        'ok',
+        `${ROTATION_ENGINE_META[targetKey].displayName} ${nextEnabled ? 'চালু করা হয়েছে' : 'বন্ধ করা হয়েছে'}`
+      );
+    }
+  };
+
+  const handleConfirmDisconnect = async () => {
+    if (!confirmDisconnectEngine || !onDeleteEngineConnection) return;
+    setDisconnectingConnection(true);
+    try {
+      const spec = getEngineMeta(confirmDisconnectEngine.provider || confirmDisconnectEngine.id);
+      const res = await onDeleteEngineConnection(spec.key);
+      if (!res.ok) {
+        setSaveError(res.error || 'সংযোগ মুছে ফেলা যায়নি');
+      } else {
+        setKeyInputs((prev) => {
+          const next = { ...prev };
+          delete next[confirmDisconnectEngine.id];
+          return next;
+        });
+        flashToggleNotice('ok', res.message || 'সংযোগ মুছে ফেলা হয়েছে');
+      }
+      setConfirmDisconnectEngine(null);
+    } finally {
+      setDisconnectingConnection(false);
+    }
+  };
+
+  // Three rotation engine summaries for Header Strip & Quota Rotation Strip
+  const rotationSummaries = useMemo(
+    () =>
+      ROTATION_ENGINE_ORDER.map((rotKey) => {
+        const meta = ROTATION_ENGINE_META[rotKey];
+        const row = baseEightEngines.find((item) => item.spec.key === meta.registryKey);
+        const isConnected = Boolean(row?.brain.isConnected);
+        const isEnabled = engineEnabled[rotKey];
+        const cooldownRemainingMs = row?.cooldownRemainingMs ?? 0;
+        const isActiveNow = effectiveActiveKey === meta.registryKey;
+        return {
+          rotKey,
+          meta,
+          isConnected,
+          isEnabled,
+          cooldownRemainingMs,
+          isActiveNow,
+          brain: row?.brain,
+        };
+      }),
+    [baseEightEngines, engineEnabled, effectiveActiveKey]
+  );
+
+  // Header status text
   const hasRealBrainData = brains.length > 0 || Object.keys(aiKeyStatuses).length > 0;
   const isHydratingInitial = loadingOverview && !hasRealBrainData;
+  const headerBotName =
+    draft.aiBotName?.trim() ||
+    readXadikHandshakeSnapshot()?.botName ||
+    'KenaX AI Assistant';
 
-  const headerDotCls = isActiveOff
-    ? 'bg-slate-400'
-    : isActiveConnected
-      ? 'bg-emerald-500'
-      : 'bg-[#F2A007]';
-  const headerStatusText = isActiveOff
-    ? 'বন্ধ'
-    : isActiveConnected
-      ? 'সক্রিয় · সংযুক্ত'
-      : 'সক্রিয় · সংযুক্ত নয়';
+  const activeSpec = effectiveActiveKey ? getEngineMeta(effectiveActiveKey) : null;
+  const activeDisplayName = activeSpec
+    ? ENGINE_ROW_NAME[activeSpec.key] || activeSpec.shortLabel
+    : null;
+  const isActiveOff = effectiveActiveKey === 'off' || isGlobalOffMode;
 
   // Read-only live store info values
   const liveProductsCount = useMemo(
@@ -706,21 +951,20 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   const totalBotTestItems =
     testDataCounts.conversations + testDataCounts.memories + testDataCounts.unanswered;
 
-  // Shared typography & control styles
+  // Clean SaaS tokens — zero beige/cream, dual-theme compliant
   const cardCls =
-    'rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden';
+    'rounded-[14px] bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden';
   const labelCls =
-    'block text-[14px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] mb-2';
+    'block text-[13.5px] font-medium text-slate-800 dark:text-slate-100 leading-[1.5] mb-1.5';
   const inputCls =
-    'w-full min-h-[44px] px-3.5 py-2.5 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[15px] text-[#1F2937] dark:text-slate-100 leading-[1.5] placeholder:text-[#6B7280] dark:placeholder:text-slate-400 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 disabled:bg-[#F3F4F6] disabled:text-[#374151] dark:disabled:bg-slate-800/70 dark:disabled:text-slate-300 disabled:cursor-default';
+    'w-full min-h-[44px] px-3.5 py-2.5 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[14.5px] text-slate-900 dark:text-slate-100 leading-[1.5] placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 disabled:bg-slate-100 disabled:text-slate-500 dark:disabled:bg-slate-800/70 dark:disabled:text-slate-400 disabled:cursor-default';
   const textareaCls =
-    'w-full p-3.5 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[15px] text-[#1F2937] dark:text-slate-100 leading-[1.6] placeholder:text-[#6B7280] dark:placeholder:text-slate-400 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 resize-y';
+    'w-full p-3.5 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] text-[14.5px] text-slate-900 dark:text-slate-100 leading-[1.6] placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/15 resize-y';
 
   const currentTabText =
     selectedProfile?.templateTabs?.[activeInstructionTab] ??
     DEFAULT_ENGINE_TEMPLATE_TABS[activeInstructionTab];
 
-  // Safe bot name for XADIK (never blank-looking, no badges)
   const xadikDisplayBotName =
     readXadikHandshakeSnapshot()?.botName ||
     selectedProfile?.botNameOverride ||
@@ -736,31 +980,105 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
       }`}
     >
       <div className="space-y-4">
-        {/* 1. ONE COMPACT STATUS HEADER */}
+        {/* 1. COMPACT HEADER STRIP: Bot Identity + 3-Engine Connected States + Active Engine + Actions */}
         <header
           data-testid="chatbot-settings-status-header"
-          className={`${cardCls} px-4 py-4 flex flex-wrap items-center justify-between gap-3`}
+          className={`${cardCls} px-4 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              aria-hidden="true"
-              className={`w-2 h-2 rounded-full shrink-0 ${isHydratingInitial ? 'bg-slate-300' : headerDotCls}`}
-            />
-            <span className="text-[16px] font-semibold text-[#1F2937] dark:text-white leading-[1.4] whitespace-nowrap">
-              {activeDisplayName}
-            </span>
-            <span className="text-[13px] font-medium text-[#6B7280] dark:text-slate-400 leading-[1.4] truncate">
-              {isHydratingInitial ? 'লোড হচ্ছে...' : headerStatusText}
-            </span>
+          <div className="min-w-0 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-x-4 gap-y-2">
+            {/* Bot Identity + Current Active Engine */}
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200/80 dark:border-teal-800/80 flex items-center justify-center text-[#0F766E] dark:text-teal-400 shrink-0">
+                <Bot className="w-4 h-4" />
+              </span>
+              <span className="text-[15px] font-semibold text-slate-900 dark:text-white truncate">
+                {headerBotName}
+              </span>
+              <span
+                data-testid="chatbot-header-active-engine"
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[12px] font-semibold border whitespace-nowrap shrink-0 ${
+                  isHydratingInitial
+                    ? 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                    : isActiveOff
+                      ? 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                      : activeDisplayName
+                        ? 'bg-teal-50 text-[#0F766E] border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800'
+                        : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isHydratingInitial
+                      ? 'bg-slate-400'
+                      : isActiveOff
+                        ? 'bg-slate-400'
+                        : activeDisplayName
+                          ? 'bg-emerald-500'
+                          : 'bg-amber-500'
+                  }`}
+                />
+                <span>
+                  {isHydratingInitial
+                    ? 'লোড হচ্ছে...'
+                    : isActiveOff
+                      ? 'বন্ধ মোড (OFF)'
+                      : activeDisplayName
+                        ? `সক্রিয়: ${activeDisplayName}`
+                        : 'সক্রিয়: প্রস্তুত নয়'}
+                </span>
+              </span>
+            </div>
+
+            {/* 3-Engine Truthful Connection Strip */}
+            <div
+              data-testid="chatbot-header-three-status"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-slate-600 dark:text-slate-300"
+            >
+              {rotationSummaries.map((item, idx) => (
+                <React.Fragment key={item.rotKey}>
+                  {idx > 0 && (
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700 hidden sm:inline">
+                      ·
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <span
+                      aria-hidden="true"
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        isHydratingInitial
+                          ? 'bg-slate-300 dark:bg-slate-700'
+                          : !item.isConnected
+                            ? 'bg-amber-400'
+                            : !item.isEnabled
+                              ? 'bg-slate-400'
+                              : 'bg-emerald-500'
+                      }`}
+                    />
+                    <span className={!item.isEnabled ? 'text-slate-400 dark:text-slate-500' : ''}>
+                      {item.meta.displayName}{' '}
+                      <strong className="font-medium text-slate-800 dark:text-slate-200">
+                        {isHydratingInitial
+                          ? '—'
+                          : item.isConnected
+                            ? 'সংযুক্ত'
+                            : 'সংযুক্ত নয়'}
+                      </strong>
+                      {!item.isEnabled ? ' (বন্ধ)' : ''}
+                    </span>
+                  </span>
+                </React.Fragment>
+              ))}
+            </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 shrink-0 pt-1 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-slate-800">
             {onRunConnectionTest && (
               <button
                 type="button"
                 disabled={testingConnection || isActiveOff}
                 onClick={() => void onRunConnectionTest()}
-                className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:no-underline whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 rounded"
+                className="min-h-[36px] px-3 rounded-[9px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-slate-50 dark:hover:bg-slate-800 text-[13px] font-medium text-[#0F766E] dark:text-teal-400 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35"
               >
                 {testingConnection && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>কানেকশন টেস্ট</span>
@@ -770,7 +1088,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
               <button
                 type="button"
                 onClick={onNavigateToIntegration}
-                className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 rounded"
+                className="min-h-[36px] px-2.5 rounded-[9px] text-[13px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35"
               >
                 ইন্টিগ্রেশন
               </button>
@@ -778,617 +1096,873 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           </div>
         </header>
 
-        {/* Inline save error (only on failed save) */}
+        {/* Inline alerts (toggle guard / save error / toggle confirmation) */}
+        {toggleNotice && (
+          <div
+            role={toggleNotice.type === 'err' ? 'alert' : 'status'}
+            data-testid="chatbot-toggle-notice"
+            className={`rounded-[12px] border px-4 py-3 text-[13.5px] font-medium flex items-center gap-2 ${
+              toggleNotice.type === 'err'
+                ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                : 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+            }`}
+          >
+            {toggleNotice.type === 'err' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            ) : (
+              <Check className="w-4 h-4 shrink-0" />
+            )}
+            <span className="break-words">{toggleNotice.text}</span>
+          </div>
+        )}
+
         {saveError && (
           <div
             role="alert"
-            className="rounded-[12px] bg-white dark:bg-[#111827] border border-rose-300 dark:border-rose-800 px-4 py-3 text-[13.5px] font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2"
+            className="rounded-[12px] bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800 px-4 py-3 text-[13.5px] font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2"
           >
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span className="break-words">{saveError}</span>
           </div>
         )}
 
-        {/* 2. ENGINE SELECTOR — Clean rows, no big tiles, no pill badges */}
-        <section className="space-y-2.5">
-          <h2 className="text-[15px] font-semibold text-[#1F2937] dark:text-white px-0.5 leading-[1.4]">
+        {/* 2. QUOTA ROTATION STRIP DIRECTLY ABOVE THE ENGINE LIST */}
+        <section
+          data-testid="chatbot-quota-rotation-strip"
+          aria-label="কোটা রোটেশন"
+          className={`${cardCls} px-4 py-3.5 space-y-2.5`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[14px] font-semibold text-slate-900 dark:text-white leading-[1.4]">
+              কোটা রোটেশন
+            </h2>
+            {isActiveOff && (
+              <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
+                চ্যাটবট বন্ধ মোডে আছে
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {rotationSummaries.map((item, idx) => {
+              const cooldownText = formatCooldownRemainingBn(item.cooldownRemainingMs);
+              const isCooldown = item.cooldownRemainingMs > 0;
+              const isOff = !item.isEnabled;
+
+              return (
+                <React.Fragment key={item.rotKey}>
+                  {idx > 0 && (
+                    <ArrowRight
+                      aria-hidden="true"
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isOff
+                          ? 'text-slate-300 dark:text-slate-700'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    />
+                  )}
+                  <div
+                    data-testid={`chatbot-rotation-chip-${item.rotKey}`}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-[10px] border text-[13px] transition-colors ${
+                      isOff
+                        ? 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 opacity-75'
+                        : isCooldown
+                          ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/80 text-amber-900 dark:text-amber-200'
+                          : item.isActiveNow
+                            ? 'bg-teal-50/70 dark:bg-teal-950/40 border-teal-200 dark:border-teal-800 text-slate-900 dark:text-white'
+                            : 'bg-slate-50/60 dark:bg-[#0B1120] border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        isOff
+                          ? 'bg-slate-400'
+                          : isCooldown
+                            ? 'bg-amber-500'
+                            : item.isConnected
+                              ? 'bg-emerald-500'
+                              : 'bg-amber-400'
+                      }`}
+                    />
+                    <span className={`font-medium ${isOff ? 'line-through decoration-slate-400/70' : ''}`}>
+                      {item.meta.displayName}
+                    </span>
+                    <span
+                      className={`text-[11.5px] font-medium ${
+                        isOff
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : isCooldown
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : item.isActiveNow
+                              ? 'text-[#0F766E] dark:text-teal-400 font-semibold'
+                              : item.isConnected
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {isOff
+                        ? 'বন্ধ'
+                        : isCooldown
+                          ? `কোটা শেষ${cooldownText ? ` · ${cooldownText}` : ''}`
+                          : item.isActiveNow
+                            ? 'সক্রিয়'
+                            : item.isConnected
+                              ? 'সংযুক্ত'
+                              : 'সংযুক্ত নয়'}
+                    </span>
+                  </div>
+                </React.Fragment>
+              );
+            })}
+          </div>
+
+          <p className="text-[12.5px] text-slate-500 dark:text-slate-400 leading-[1.5]">
+            {QUOTA_ROTATION_HELPER_BN}
+          </p>
+        </section>
+
+        {/* 3. ENGINE LIST AS ONE ORGANIZED SURFACE (8 rows, one expanded at a time) */}
+        <section className="space-y-2">
+          <h2 className="text-[14.5px] font-semibold text-slate-900 dark:text-white px-0.5 leading-[1.4]">
             ইঞ্জিন
           </h2>
 
           <div
             role="list"
             aria-label="ইঞ্জিন তালিকা"
-            className={`${cardCls} grid grid-cols-1 md:grid-cols-2`}
+            className={`${cardCls} divide-y divide-slate-200 dark:divide-slate-800`}
           >
-            {allEightEngines.map((engine, index) => {
+            {allEightEngines.map((engine) => {
               const spec = getEngineMeta(engine.provider || engine.id);
-              const isRowActive = Boolean(activeEngine?.id === engine.id);
+              const rotKey = getRotationKeyForEngine(spec.key);
+              const isRotationEngine = rotKey !== null;
+              const isRowOn = rotKey ? engineEnabled[rotKey] : true;
+              const isRowActive = Boolean(engine.isActive);
               const isRowOpen = openAccordion === `engine:${engine.id}`;
               const displayName = ENGINE_ROW_NAME[spec.key] || spec.shortLabel;
-
-              let statusText = '';
-              if (isHydratingInitial) {
-                statusText = isRowActive ? 'সক্রিয়' : '—';
-              } else if (isRowActive) {
-                statusText = 'সক্রিয়';
-              } else if (spec.isOff) {
-                statusText = 'বন্ধ মোড';
-              } else if (spec.isWidget) {
-                statusText = engine.isConnected ? 'সংযুক্ত' : 'সংযুক্ত নয়';
-              } else if (engine.hasKey) {
-                statusText = 'কী সেভ করা';
-              } else if (spec.isBuiltIn) {
-                statusText = 'কী সেভ করা';
-              } else {
-                statusText = 'সংযুক্ত নয়';
-              }
-
-              // Clean hairline divider classes for 1-col mobile & 2-col desktop
-              const isLastMobile = index === allEightEngines.length - 1;
-              const isBottomRowDesktop = index >= allEightEngines.length - 2;
-              const isLeftColDesktop = index % 2 === 0;
+              const cooldownRemainingMs = isRotationEngine
+                ? rotationSummaries.find((r) => r.rotKey === rotKey)?.cooldownRemainingMs ?? 0
+                : 0;
+              const cooldownLabel = formatCooldownRemainingBn(cooldownRemainingMs);
 
               return (
-                <button
+                <div
                   key={engine.id}
                   id={`chatbot-engine-row-${engine.id}`}
-                  type="button"
                   role="listitem"
-                  aria-expanded={isRowOpen}
-                  aria-controls={`chatbot-engine-detail-${engine.id}`}
-                  data-testid={`chatbot-engine-row-${spec.key}`}
-                  onClick={() => toggleAccordion(`engine:${engine.id}`)}
-                  className={`group w-full min-h-[54px] px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer bg-white dark:bg-[#111827] hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40 ${
-                    !isLastMobile ? 'border-b border-[#E7E2D9] dark:border-slate-800' : ''
-                  } ${
-                    isBottomRowDesktop ? 'md:border-b-0' : 'md:border-b md:border-[#E7E2D9] md:dark:border-slate-800'
-                  } ${
-                    isLeftColDesktop ? 'md:border-r md:border-[#E7E2D9] md:dark:border-slate-800' : ''
-                  } ${
+                  ref={(el) => {
+                    sectionRefs.current[`engine:${engine.id}`] = el;
+                  }}
+                  className={
                     isRowActive
-                      ? 'border-l-[3px] border-l-[#0F766E] pl-[13px]'
-                      : 'border-l-[3px] border-l-transparent pl-[13px]'
-                  }`}
+                      ? 'bg-teal-50/40 dark:bg-teal-950/20'
+                      : 'bg-white dark:bg-[#111827]'
+                  }
                 >
-                  <span
-                    className={`text-[15px] leading-[1.4] truncate ${
-                      isRowActive
-                        ? 'font-semibold text-[#1F2937] dark:text-white'
-                        : 'font-medium text-[#1F2937] dark:text-slate-100'
-                    }`}
-                  >
-                    {displayName}
-                  </span>
-
-                  <span className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`text-[13px] whitespace-nowrap ${
-                        isRowActive
-                          ? 'font-semibold text-[#0F766E] dark:text-teal-400'
-                          : 'font-normal text-[#6B7280] dark:text-slate-400'
-                      }`}
+                  {/* Row Header: Sibling Expand Button + Optional "চালু" Switch (zero nested buttons) */}
+                  <div className="flex items-center justify-between gap-2 px-3 sm:px-4 min-h-[58px]">
+                    <button
+                      id={`chatbot-engine-trigger-${engine.id}`}
+                      type="button"
+                      aria-expanded={isRowOpen}
+                      aria-controls={`chatbot-engine-detail-${engine.id}`}
+                      data-testid={`chatbot-engine-row-${spec.key}`}
+                      onClick={() => toggleAccordion(`engine:${engine.id}`)}
+                      className="flex-1 min-w-0 py-3 flex items-center justify-between gap-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 rounded-lg"
                     >
-                      {statusText}
-                    </span>
-                    <ChevronDown
-                      aria-hidden="true"
-                      className={`w-4 h-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
-                        isRowOpen
-                          ? 'rotate-180 text-[#0F766E] dark:text-teal-400'
-                          : 'text-[#6B7280] dark:text-slate-400 group-hover:text-[#1F2937] dark:group-hover:text-slate-200'
-                      }`}
-                    />
-                  </span>
-                </button>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <IntegrationLogo
+                          id={spec.logoId}
+                          name={displayName}
+                          size="xs"
+                          className="shrink-0"
+                        />
+                        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span
+                            className={`text-[14.5px] leading-[1.4] truncate ${
+                              isRowActive
+                                ? 'font-semibold text-slate-900 dark:text-white'
+                                : 'font-medium text-slate-800 dark:text-slate-100'
+                            } ${isRotationEngine && !isRowOn ? 'text-slate-400 dark:text-slate-500' : ''}`}
+                          >
+                            {displayName}
+                          </span>
+
+                          {/* Status Indicators: NEVER collapse সংযুক্ত & সক্রিয় */}
+                          {isHydratingInitial ? (
+                            <span className="text-[12.5px] text-slate-400">—</span>
+                          ) : isRotationEngine ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {/* Truthful Connection State */}
+                              <span
+                                data-testid={`chatbot-engine-conn-${spec.key}`}
+                                className={`inline-flex items-center gap-1 text-[12px] font-medium whitespace-nowrap ${
+                                  engine.isConnected
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                                }`}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    engine.isConnected ? 'bg-emerald-500' : 'bg-amber-400'
+                                  }`}
+                                />
+                                <span>{engine.isConnected ? 'সংযুক্ত' : 'সংযুক্ত নয়'}</span>
+                              </span>
+
+                              {/* Separate Active Badge */}
+                              {isRowActive && (
+                                <span
+                                  data-testid={`chatbot-engine-active-${spec.key}`}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-teal-50 text-[#0F766E] border border-teal-200 dark:bg-teal-950/70 dark:text-teal-300 dark:border-teal-800 whitespace-nowrap"
+                                >
+                                  সক্রিয়
+                                </span>
+                              )}
+
+                              {/* Turned-OFF Badge (preserves সংযুক্ত status!) */}
+                              {!isRowOn && (
+                                <span
+                                  data-testid={`chatbot-engine-offbadge-${spec.key}`}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 whitespace-nowrap"
+                                >
+                                  বন্ধ
+                                </span>
+                              )}
+
+                              {/* Real Cooldown Badge */}
+                              {cooldownRemainingMs > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 whitespace-nowrap tabular-nums">
+                                  কোটা শেষ{cooldownLabel ? ` · ${cooldownLabel}` : ''}
+                                </span>
+                              )}
+                            </div>
+                          ) : spec.isOff ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[12.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                বন্ধ মোড
+                              </span>
+                              {isRowActive && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100 whitespace-nowrap">
+                                  সক্রিয়
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 text-[12px] font-medium whitespace-nowrap ${
+                                  engine.hasKey
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    engine.hasKey ? 'bg-emerald-500' : 'bg-slate-400'
+                                  }`}
+                                />
+                                <span>{engine.hasKey ? 'কী সেভ করা' : 'সংযুক্ত নয়'}</span>
+                              </span>
+                              {isRowActive && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-teal-50 text-[#0F766E] border border-teal-200 dark:bg-teal-950/70 dark:text-teal-300 dark:border-teal-800 whitespace-nowrap">
+                                  সক্রিয়
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <ChevronDown
+                        aria-hidden="true"
+                        className={`w-4 h-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
+                          isRowOpen
+                            ? 'rotate-180 text-[#0F766E] dark:text-teal-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      />
+                    </button>
+
+                    {/* Per-Engine ON/OFF ("চালু") Toggle ONLY for the 3 rotation engines */}
+                    {isRotationEngine && rotKey && (
+                      <div className="pl-2 border-l border-slate-200/80 dark:border-slate-800 flex items-center min-h-[44px]">
+                        <EngineOnOffSwitch
+                          id={`chatbot-engine-switch-${spec.key}`}
+                          testId={`chatbot-engine-switch-${spec.key}`}
+                          ariaLabel={`${displayName} চালু`}
+                          checked={isRowOn}
+                          busy={togglingEngineKey === rotKey}
+                          onToggle={(next) => void handleToggleRotation(rotKey, next)}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Inline Accordion Detail Panel */}
+                  <CollapsiblePanel
+                    open={Boolean(isRowOpen && selectedEngine?.id === engine.id && selectedSpec && selectedProfile)}
+                    panelId={`chatbot-engine-detail-${engine.id}`}
+                    labelledBy={`chatbot-engine-trigger-${engine.id}`}
+                  >
+                    {isRowOpen &&
+                      selectedEngine?.id === engine.id &&
+                      selectedSpec &&
+                      selectedProfile && (
+                        <div
+                          data-testid="chatbot-engine-detail-card"
+                          className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/55 dark:bg-[#0B1120]/50 p-4 sm:p-5 space-y-4"
+                        >
+                          {activateError && (
+                            <div
+                              role="alert"
+                              className="rounded-[10px] border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/35 px-3.5 py-2.5 text-[13px] font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2"
+                            >
+                              <AlertTriangle className="w-4 h-4 shrink-0" />
+                              <span>{activateError}</span>
+                            </div>
+                          )}
+
+                          {/* Synced ON/OFF bar inside expanded panel for the 3 rotation engines */}
+                          {isRotationEngine && rotKey && (
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3.5 py-2.5">
+                              <span className="text-[13.5px] font-medium text-slate-800 dark:text-slate-100">
+                                কোটা রোটেশনে অংশগ্রহণ ({displayName})
+                              </span>
+                              <EngineOnOffSwitch
+                                id={`chatbot-engine-detail-switch-${spec.key}`}
+                                testId={`chatbot-engine-detail-switch-${spec.key}`}
+                                ariaLabel={`${displayName} চালু (বিস্তারিত)`}
+                                checked={isRowOn}
+                                busy={togglingEngineKey === rotKey}
+                                onToggle={(next) => void handleToggleRotation(rotKey, next)}
+                              />
+                            </div>
+                          )}
+
+                          {selectedSpec.isOff ? (
+                            <div className="space-y-4">
+                              <div>
+                                <label htmlFor="engine-model-input" className={labelCls}>
+                                  মডেল
+                                </label>
+                                <input
+                                  id="engine-model-input"
+                                  type="text"
+                                  disabled
+                                  value="bubble_hidden"
+                                  className={`${inputCls} font-mono`}
+                                />
+                              </div>
+
+                              {!selectedEngine.isActive && (
+                                <div className="pt-1">
+                                  <button
+                                    type="button"
+                                    disabled={activatingEngineId === selectedEngine.id}
+                                    onClick={() => void handleActivate(selectedEngine)}
+                                    className="min-h-[44px] px-5 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                                  >
+                                    {activatingEngineId === selectedEngine.id && (
+                                      <Loader2 className="w-4 h-4 animate-spin" />
+                                    )}
+                                    <span>এই ইঞ্জিন সক্রিয় করুন</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <>
+                              {/* Core fields */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                {/* a. Model */}
+                                <div>
+                                  <label htmlFor="engine-model-input" className={labelCls}>
+                                    মডেল
+                                  </label>
+                                  <input
+                                    id="engine-model-input"
+                                    type="text"
+                                    data-testid="engine-model-input"
+                                    value={
+                                      modelDrafts[selectedEngine.id] ??
+                                      selectedProfile.model ??
+                                      selectedEngine.model ??
+                                      selectedSpec.defaultModel
+                                    }
+                                    onChange={(e) => {
+                                      const nextModel = e.target.value;
+                                      setModelDrafts((prev) => ({
+                                        ...prev,
+                                        [selectedEngine.id]: nextModel,
+                                      }));
+                                      updateSelectedProfile({ model: nextModel });
+                                    }}
+                                    className={`${inputCls} font-mono`}
+                                  />
+                                  {(selectedSpec.key === 'kenax' ||
+                                    selectedSpec.key === 'gemini') &&
+                                    selectedSpec.models.length > 0 && (
+                                      <div
+                                        className="flex flex-wrap items-center gap-1.5 mt-2"
+                                        data-testid="chatbot-engine-model-chips"
+                                      >
+                                        {selectedSpec.models.map((chip) => {
+                                          const activeModel =
+                                            modelDrafts[selectedEngine.id] ??
+                                            selectedProfile.model ??
+                                            selectedEngine.model ??
+                                            selectedSpec.defaultModel;
+                                          const isSelected = activeModel === chip;
+                                          return (
+                                            <button
+                                              key={chip}
+                                              type="button"
+                                              data-testid={`chatbot-model-chip-${chip}`}
+                                              onClick={() => {
+                                                setModelDrafts((prev) => ({
+                                                  ...prev,
+                                                  [selectedEngine.id]: chip,
+                                                }));
+                                                updateSelectedProfile({ model: chip });
+                                              }}
+                                              className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[12px] font-mono border transition-colors cursor-pointer max-w-full break-all sm:whitespace-nowrap shrink-0 ${
+                                                isSelected
+                                                  ? 'bg-[#0F766E] border-[#0F766E] text-white'
+                                                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-[#0F766E]/50'
+                                              }`}
+                                            >
+                                              {chip}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                </div>
+
+                                {/* b. Masked API Key — NEVER plain text */}
+                                {!selectedSpec.isWidget && (
+                                  <div>
+                                    <label htmlFor="engine-api-key-input" className={labelCls}>
+                                      API কী
+                                    </label>
+                                    <div className="relative">
+                                      <input
+                                        id="engine-api-key-input"
+                                        type={showKeys[selectedEngine.id] ? 'text' : 'password'}
+                                        autoComplete="new-password"
+                                        data-testid="engine-api-key-input"
+                                        value={keyInputs[selectedEngine.id] || ''}
+                                        onChange={(e) => {
+                                          const nextVal = e.target.value;
+                                          setKeyInputs((prev) => ({
+                                            ...prev,
+                                            [selectedEngine.id]: nextVal,
+                                          }));
+                                          setJustSaved(false);
+                                          setSaveError(null);
+                                        }}
+                                        placeholder={
+                                          selectedEngine.hasKey
+                                            ? `সংরক্ষিত ${selectedEngine.maskedKey || '••••'}`
+                                            : 'API কী দিন'
+                                        }
+                                        className={`${inputCls} pr-11`}
+                                      />
+                                      <button
+                                        type="button"
+                                        aria-label={
+                                          showKeys[selectedEngine.id]
+                                            ? 'API কী লুকান'
+                                            : 'API কী দেখুন'
+                                        }
+                                        onClick={() =>
+                                          setShowKeys((prev) => ({
+                                            ...prev,
+                                            [selectedEngine.id]: !prev[selectedEngine.id],
+                                          }))
+                                        }
+                                        className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                                      >
+                                        {showKeys[selectedEngine.id] ? (
+                                          <EyeOff className="w-4 h-4" />
+                                        ) : (
+                                          <Eye className="w-4 h-4" />
+                                        )}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* c. Bot Display Name */}
+                                <div>
+                                  <label htmlFor="engine-bot-name-input" className={labelCls}>
+                                    বটের নাম
+                                  </label>
+                                  {selectedSpec.isWidget ? (
+                                    <input
+                                      id="engine-bot-name-input"
+                                      type="text"
+                                      disabled
+                                      data-testid="engine-bot-name-input"
+                                      value={xadikDisplayBotName}
+                                      placeholder="বটের নাম"
+                                      className={inputCls}
+                                    />
+                                  ) : (
+                                    <input
+                                      id="engine-bot-name-input"
+                                      type="text"
+                                      data-testid="engine-bot-name-input"
+                                      value={
+                                        selectedProfile.botNameOverride ||
+                                        (selectedEngine.id === activeEngine?.id
+                                          ? draft.aiBotName
+                                          : '')
+                                      }
+                                      onChange={(e) =>
+                                        updateSelectedProfile({
+                                          botNameOverride: e.target.value,
+                                        })
+                                      }
+                                      placeholder="বটের নাম"
+                                      className={inputCls}
+                                    />
+                                  )}
+                                </div>
+
+                                {/* d. Language */}
+                                <div>
+                                  <span className={labelCls}>ভাষা</span>
+                                  <div
+                                    role="radiogroup"
+                                    aria-label="ভাষা"
+                                    className="grid grid-cols-3 rounded-[10px] border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-[#0B1120] min-h-[44px]"
+                                  >
+                                    {(
+                                      [
+                                        { id: 'bn', label: 'বাংলা' },
+                                        { id: 'en', label: 'English' },
+                                        { id: 'both', label: 'উভয়' },
+                                      ] as const
+                                    ).map((opt, idx) => {
+                                      const active = (selectedProfile.language || 'bn') === opt.id;
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          role="radio"
+                                          aria-checked={active}
+                                          onClick={() =>
+                                            updateSelectedProfile({ language: opt.id })
+                                          }
+                                          className={`min-h-[42px] text-[13.5px] font-medium cursor-pointer transition-colors ${
+                                            idx > 0
+                                              ? 'border-l border-slate-200 dark:border-slate-700'
+                                              : ''
+                                          } ${
+                                            active
+                                              ? 'bg-[#0F766E] text-white'
+                                              : 'bg-white dark:bg-[#0B1120] text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Custom Endpoint (Muse AI only) */}
+                              {selectedSpec.key === 'custom' && (
+                                <div>
+                                  <label
+                                    htmlFor="engine-custom-endpoint-input"
+                                    className={labelCls}
+                                  >
+                                    কাস্টম Endpoint
+                                  </label>
+                                  <input
+                                    id="engine-custom-endpoint-input"
+                                    type="url"
+                                    value={
+                                      endpointDrafts[selectedEngine.id] ??
+                                      selectedEngine.baseUrl ??
+                                      ''
+                                    }
+                                    onChange={(e) => {
+                                      const nextUrl = e.target.value;
+                                      setEndpointDrafts((prev) => ({
+                                        ...prev,
+                                        [selectedEngine.id]: nextUrl,
+                                      }));
+                                      setJustSaved(false);
+                                      setSaveError(null);
+                                    }}
+                                    placeholder="https://api.example.com/v1"
+                                    className={`${inputCls} font-mono`}
+                                  />
+                                </div>
+                              )}
+
+                              {/* e. Pending & Exact Stock Switches */}
+                              <div className="rounded-[10px] border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3.5 divide-y divide-slate-200 dark:divide-slate-800">
+                                <CleanSwitch
+                                  id="engine-toggle-pending"
+                                  label="Pending"
+                                  accessibleName="চ্যাটে অর্ডার নেবে (Pending)"
+                                  checked={selectedProfile.allowOrdering}
+                                  onChange={(allowOrdering) =>
+                                    updateSelectedProfile({ allowOrdering })
+                                  }
+                                />
+                                <CleanSwitch
+                                  id="engine-toggle-exact-stock"
+                                  label="সঠিক স্টক সংখ্যা দেখাবে"
+                                  checked={Boolean(selectedProfile.showExactStock)}
+                                  onChange={(showExactStock) =>
+                                    updateSelectedProfile({ showExactStock })
+                                  }
+                                />
+                              </div>
+
+                              {/* f. Welcome Message */}
+                              <div>
+                                <label htmlFor="engine-welcome-input" className={labelCls}>
+                                  স্বাগত মেসেজ
+                                </label>
+                                <textarea
+                                  id="engine-welcome-input"
+                                  rows={3}
+                                  value={selectedProfile.greeting ?? ''}
+                                  onChange={(e) =>
+                                    updateSelectedProfile({ greeting: e.target.value })
+                                  }
+                                  className={textareaCls}
+                                />
+                              </div>
+
+                              {/* g. Instruction Template (4 tabs) */}
+                              <div className="space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <label
+                                    htmlFor="engine-instruction-textarea"
+                                    className="text-[13.5px] font-medium text-slate-800 dark:text-slate-100 leading-[1.5]"
+                                  >
+                                    নির্দেশনা
+                                  </label>
+                                  <div className="flex items-center gap-4 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewTemplateOpen((v) => !v)}
+                                      className="text-[13px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                                    >
+                                      {previewTemplateOpen ? 'প্রিভিউ লুকান' : 'প্রিভিউ'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="template-reset-btn"
+                                      onClick={() => setConfirmResetTabOpen(true)}
+                                      className="text-[13px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                                    >
+                                      ডিফল্ট রিসেট
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div
+                                  role="tablist"
+                                  aria-label="নির্দেশনা ট্যাব"
+                                  className="grid grid-cols-2 sm:grid-cols-4 rounded-[10px] border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-[#0B1120]"
+                                >
+                                  {INSTRUCTION_TABS.map((tab, idx) => {
+                                    const active = activeInstructionTab === tab.key;
+                                    return (
+                                      <button
+                                        key={tab.key}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        onClick={() => setActiveInstructionTab(tab.key)}
+                                        className={`min-h-[42px] px-2 text-[13.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                                          idx % 2 === 1
+                                            ? 'border-l border-slate-200 dark:border-slate-700'
+                                            : ''
+                                        } ${
+                                          idx >= 2
+                                            ? 'border-t sm:border-t-0 sm:border-l border-slate-200 dark:border-slate-700'
+                                            : ''
+                                        } ${
+                                          active
+                                            ? 'bg-[#0F766E] text-white'
+                                            : 'bg-white dark:bg-[#0B1120] text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                        }`}
+                                      >
+                                        {tab.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                <textarea
+                                  id="engine-instruction-textarea"
+                                  rows={4}
+                                  value={currentTabText}
+                                  onChange={(e) =>
+                                    updateSelectedProfile({
+                                      templateTabs: {
+                                        ...(selectedProfile.templateTabs ||
+                                          DEFAULT_ENGINE_TEMPLATE_TABS),
+                                        [activeInstructionTab]: e.target.value,
+                                      },
+                                      customised: true,
+                                    })
+                                  }
+                                  className={textareaCls}
+                                />
+
+                                {previewTemplateOpen && (
+                                  <div className="rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] p-3.5 text-[14px] leading-[1.6] text-slate-800 dark:text-slate-200 whitespace-pre-line">
+                                    {currentTabText
+                                      .replace(
+                                        /\{botName\}/g,
+                                        selectedSpec.isWidget
+                                          ? xadikDisplayBotName
+                                          : selectedProfile.botNameOverride ||
+                                              draft.aiBotName ||
+                                              'KenaX AI'
+                                      )
+                                      .replace(
+                                        /\{shopName\}/g,
+                                        siteSettings.siteName || 'KenaX BD'
+                                      )
+                                      .trim() || 'কোনো লেখা নেই'}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* h. Persona Instruction */}
+                              <div>
+                                <label htmlFor="engine-persona-textarea" className={labelCls}>
+                                  অতিরিক্ত নির্দেশনা
+                                </label>
+                                <textarea
+                                  id="engine-persona-textarea"
+                                  rows={5}
+                                  value={selectedProfile.personaPrompt ?? ''}
+                                  onChange={(e) =>
+                                    updateSelectedProfile({
+                                      personaPrompt: e.target.value,
+                                      customised: true,
+                                    })
+                                  }
+                                  className={textareaCls}
+                                />
+                              </div>
+
+                              {/* i. XADIK status & dashboard links */}
+                              {selectedSpec.isWidget && (
+                                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                                  <div className="inline-flex items-center gap-2 text-[13.5px] font-medium text-slate-800 dark:text-slate-100">
+                                    <span
+                                      aria-hidden="true"
+                                      className={`w-2 h-2 rounded-full shrink-0 ${
+                                        selectedEngine.isConnected
+                                          ? 'bg-emerald-500'
+                                          : 'bg-amber-400'
+                                      }`}
+                                    />
+                                    <span>
+                                      {selectedEngine.isConnected
+                                        ? selectedEngine.botOnline
+                                          ? 'সংযুক্ত · অনলাইন'
+                                          : 'সংযুক্ত'
+                                        : 'সংযুক্ত নয়'}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-4">
+                                    <a
+                                      href="https://xadik-ai.web.app"
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-[13px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 inline-flex items-center gap-1 whitespace-nowrap"
+                                    >
+                                      <span>XADIK Dashboard</span>
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                    {onNavigateToIntegration && (
+                                      <button
+                                        type="button"
+                                        onClick={onNavigateToIntegration}
+                                        className="text-[13px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                                      >
+                                        ইন্টিগ্রেশনে ম্যানেজ করুন
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* j. Actions footer: সেভ করুন, এই ইঞ্জিন সক্রিয় করুন, সংযোগ মুছুন */}
+                              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex flex-wrap items-center gap-2.5">
+                                  <button
+                                    type="button"
+                                    disabled={!isDirty || isSaving}
+                                    data-testid="engine-inline-save-btn"
+                                    onClick={() => void handleUnifiedSave()}
+                                    className="min-h-[44px] px-4 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                                  >
+                                    {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+                                    <span>সেভ করুন</span>
+                                  </button>
+
+                                  {!selectedEngine.isActive && (
+                                    <button
+                                      type="button"
+                                      disabled={activatingEngineId === selectedEngine.id}
+                                      data-testid="engine-activate-btn"
+                                      onClick={() => void handleActivate(selectedEngine)}
+                                      className="min-h-[44px] px-4 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-slate-100 text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      {activatingEngineId === selectedEngine.id && (
+                                        <Loader2 className="w-4 h-4 animate-spin" />
+                                      )}
+                                      <span>এই ইঞ্জিন সক্রিয় করুন</span>
+                                    </button>
+                                  )}
+                                </div>
+
+                                {(selectedEngine.isConnected || selectedEngine.hasKey) &&
+                                  onDeleteEngineConnection && (
+                                    <button
+                                      type="button"
+                                      data-testid={`engine-disconnect-btn-${spec.key}`}
+                                      onClick={() => setConfirmDisconnectEngine(selectedEngine)}
+                                      className="min-h-[44px] px-3.5 rounded-[10px] border border-rose-200 dark:border-rose-800/80 bg-white dark:bg-[#111827] hover:bg-rose-50 dark:hover:bg-rose-950/35 text-rose-700 dark:text-rose-400 text-[13.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                      <span>সংযোগ মুছুন</span>
+                                    </button>
+                                  )}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                  </CollapsiblePanel>
+                </div>
               );
             })}
           </div>
         </section>
 
-        {/* 3. ENGINE DETAIL ACCORDION — CLOSED by default, opens ONLY when a row is tapped */}
-        <section
-          ref={(el) => {
-            if (openEngineId) {
-              sectionRefs.current[`engine:${openEngineId}`] = el;
-            }
-          }}
-        >
-          <CollapsiblePanel
-            open={Boolean(selectedEngine && selectedSpec && selectedProfile)}
-            panelId={selectedEngine ? `chatbot-engine-detail-${selectedEngine.id}` : 'chatbot-engine-detail-closed'}
-            labelledBy={selectedEngine ? `chatbot-engine-row-${selectedEngine.id}` : undefined}
-          >
-            {selectedEngine && selectedSpec && selectedProfile && (
-              <div
-                data-testid="chatbot-engine-detail-card"
-                className={`${cardCls} divide-y divide-[#E7E2D9] dark:divide-slate-800`}
-              >
-                {/* Detail title bar */}
-                <div className="px-4 sm:px-5 py-3.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <span className="text-[15px] font-semibold text-[#1F2937] dark:text-white truncate">
-                    {ENGINE_ROW_NAME[selectedSpec.key] || selectedSpec.shortLabel}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="বন্ধ করুন"
-                    onClick={() => setOpenAccordion(null)}
-                    className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white hover:bg-[#F3F0EA] dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <ChevronDown className="w-4 h-4 rotate-180 transition-transform duration-200" />
-                  </button>
-                </div>
-
-                {/* Detail body */}
-                <div className="p-4 sm:p-5 space-y-[18px]">
-                  {activateError && (
-                    <div
-                      role="alert"
-                      className="rounded-[10px] border border-rose-300 dark:border-rose-800 px-3.5 py-2.5 text-[13.5px] font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2"
-                    >
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>{activateError}</span>
-                    </div>
-                  )}
-
-                  {selectedSpec.isOff ? (
-                    <div className="space-y-[18px]">
-                      <div>
-                        <label htmlFor="engine-model-input" className={labelCls}>
-                          মডেল
-                        </label>
-                        <input
-                          id="engine-model-input"
-                          type="text"
-                          disabled
-                          value="bubble_hidden"
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-
-                      {!selectedEngine.isActive && (
-                        <div className="pt-1">
-                          <button
-                            type="button"
-                            disabled={activatingEngineId === selectedEngine.id}
-                            onClick={() => void handleActivate(selectedEngine)}
-                            className="min-h-[44px] px-5 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                          >
-                            {activatingEngineId === selectedEngine.id && (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            )}
-                            <span>এই ইঞ্জিন সক্রিয় করুন</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      {/* Short fields: 2-col on desktop, 1-col on mobile */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-[18px]">
-                        {/* a. Model */}
-                        <div>
-                          <label htmlFor="engine-model-input" className={labelCls}>
-                            মডেল
-                          </label>
-                          <input
-                            id="engine-model-input"
-                            type="text"
-                            data-testid="engine-model-input"
-                            value={
-                              modelDrafts[selectedEngine.id] ??
-                              selectedProfile.model ??
-                              selectedEngine.model ??
-                              selectedSpec.defaultModel
-                            }
-                            onChange={(e) => {
-                              const nextModel = e.target.value;
-                              setModelDrafts((prev) => ({
-                                ...prev,
-                                [selectedEngine.id]: nextModel,
-                              }));
-                              updateSelectedProfile({ model: nextModel });
-                            }}
-                            className={`${inputCls} font-mono`}
-                          />
-                          {(selectedSpec.key === 'kenax' || selectedSpec.key === 'gemini') &&
-                            selectedSpec.models.length > 0 && (
-                              <div
-                                className="flex flex-wrap items-center gap-1.5 mt-2"
-                                data-testid="chatbot-engine-model-chips"
-                              >
-                                {selectedSpec.models.map((chip) => {
-                                  const activeModel =
-                                    modelDrafts[selectedEngine.id] ??
-                                    selectedProfile.model ??
-                                    selectedEngine.model ??
-                                    selectedSpec.defaultModel;
-                                  const isSelected = activeModel === chip;
-                                  return (
-                                    <button
-                                      key={chip}
-                                      type="button"
-                                      data-testid={`chatbot-model-chip-${chip}`}
-                                      onClick={() => {
-                                        setModelDrafts((prev) => ({
-                                          ...prev,
-                                          [selectedEngine.id]: chip,
-                                        }));
-                                        updateSelectedProfile({ model: chip });
-                                      }}
-                                      className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[12px] font-mono border transition-colors cursor-pointer max-w-full break-all sm:whitespace-nowrap shrink-0 ${
-                                        isSelected
-                                          ? 'bg-[#0F766E] border-[#0F766E] text-white'
-                                          : 'bg-[#FAF6ED] dark:bg-slate-800 border-[#DDD6C9] dark:border-slate-700 text-[#1F2937] dark:text-slate-200 hover:border-[#0F766E]/50'
-                                      }`}
-                                    >
-                                      {chip}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                        </div>
-
-                        {/* b. API Key — ONLY for engines that use a key (ABSENT for XADIK & OFF) */}
-                        {!selectedSpec.isWidget && (
-                          <div>
-                            <label htmlFor="engine-api-key-input" className={labelCls}>
-                              API কী
-                            </label>
-                            <div className="relative">
-                              <input
-                                id="engine-api-key-input"
-                                type={showKeys[selectedEngine.id] ? 'text' : 'password'}
-                                autoComplete="new-password"
-                                data-testid="engine-api-key-input"
-                                value={keyInputs[selectedEngine.id] || ''}
-                                onChange={(e) => {
-                                  const nextVal = e.target.value;
-                                  setKeyInputs((prev) => ({
-                                    ...prev,
-                                    [selectedEngine.id]: nextVal,
-                                  }));
-                                  setJustSaved(false);
-                                  setSaveError(null);
-                                }}
-                                placeholder={
-                                  selectedEngine.hasKey
-                                    ? `সংরক্ষিত ${selectedEngine.maskedKey || '••••'}`
-                                    : 'API কী দিন'
-                                }
-                                className={`${inputCls} pr-11`}
-                              />
-                              <button
-                                type="button"
-                                aria-label={
-                                  showKeys[selectedEngine.id]
-                                    ? 'API কী লুকান'
-                                    : 'API কী দেখুন'
-                                }
-                                onClick={() =>
-                                  setShowKeys((prev) => ({
-                                    ...prev,
-                                    [selectedEngine.id]: !prev[selectedEngine.id],
-                                  }))
-                                }
-                                className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white cursor-pointer"
-                              >
-                                {showKeys[selectedEngine.id] ? (
-                                  <EyeOff className="w-4 h-4" />
-                                ) : (
-                                  <Eye className="w-4 h-4" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* c. Bot Display Name (real saved name shown, NO badges!) */}
-                        <div>
-                          <label htmlFor="engine-bot-name-input" className={labelCls}>
-                            বটের নাম
-                          </label>
-                          {selectedSpec.isWidget ? (
-                            <input
-                              id="engine-bot-name-input"
-                              type="text"
-                              disabled
-                              data-testid="engine-bot-name-input"
-                              value={xadikDisplayBotName}
-                              placeholder="বটের নাম"
-                              className={inputCls}
-                            />
-                          ) : (
-                            <input
-                              id="engine-bot-name-input"
-                              type="text"
-                              data-testid="engine-bot-name-input"
-                              value={
-                                selectedProfile.botNameOverride ||
-                                (selectedEngine.id === activeEngine?.id ? draft.aiBotName : '')
-                              }
-                              onChange={(e) =>
-                                updateSelectedProfile({ botNameOverride: e.target.value })
-                              }
-                              placeholder="বটের নাম"
-                              className={inputCls}
-                            />
-                          )}
-                        </div>
-
-                        {/* d. Language */}
-                        <div>
-                          <span className={labelCls}>ভাষা</span>
-                          <div
-                            role="radiogroup"
-                            aria-label="ভাষা"
-                            className="grid grid-cols-3 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 overflow-hidden bg-white dark:bg-[#0B1120] min-h-[44px]"
-                          >
-                            {(
-                              [
-                                { id: 'bn', label: 'বাংলা' },
-                                { id: 'en', label: 'English' },
-                                { id: 'both', label: 'উভয়' },
-                              ] as const
-                            ).map((opt, idx) => {
-                              const active = (selectedProfile.language || 'bn') === opt.id;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  role="radio"
-                                  aria-checked={active}
-                                  onClick={() => updateSelectedProfile({ language: opt.id })}
-                                  className={`min-h-[42px] text-[14px] font-medium cursor-pointer transition-colors ${
-                                    idx > 0 ? 'border-l border-[#DDD6C9] dark:border-slate-700' : ''
-                                  } ${
-                                    active
-                                      ? 'bg-[#0F766E] text-white'
-                                      : 'bg-white dark:bg-[#0B1120] text-[#1F2937] dark:text-slate-200 hover:bg-[#FAF8F4] dark:hover:bg-slate-800'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Custom Endpoint (Muse AI only) */}
-                      {selectedSpec.key === 'custom' && (
-                        <div>
-                          <label htmlFor="engine-custom-endpoint-input" className={labelCls}>
-                            কাস্টম Endpoint
-                          </label>
-                          <input
-                            id="engine-custom-endpoint-input"
-                            type="url"
-                            value={endpointDrafts[selectedEngine.id] ?? selectedEngine.baseUrl ?? ''}
-                            onChange={(e) => {
-                              const nextUrl = e.target.value;
-                              setEndpointDrafts((prev) => ({
-                                ...prev,
-                                [selectedEngine.id]: nextUrl,
-                              }));
-                              setJustSaved(false);
-                              setSaveError(null);
-                            }}
-                            placeholder="https://api.example.com/v1"
-                            className={`${inputCls} font-mono`}
-                          />
-                        </div>
-                      )}
-
-                      {/* e. Toggles (clean white rows, hairline divider, NO tinted row bg) */}
-                      <div className="border-y border-[#E7E2D9] dark:border-slate-800 divide-y divide-[#E7E2D9] dark:divide-slate-800">
-                        <CleanSwitch
-                          id="engine-toggle-pending"
-                          label="Pending"
-                          accessibleName="চ্যাটে অর্ডার নেবে (Pending)"
-                          checked={selectedProfile.allowOrdering}
-                          onChange={(allowOrdering) =>
-                            updateSelectedProfile({ allowOrdering })
-                          }
-                        />
-                        <CleanSwitch
-                          id="engine-toggle-exact-stock"
-                          label="সঠিক স্টক সংখ্যা দেখাবে"
-                          checked={Boolean(selectedProfile.showExactStock)}
-                          onChange={(showExactStock) =>
-                            updateSelectedProfile({ showExactStock })
-                          }
-                        />
-                      </div>
-
-                      {/* f. Welcome Message */}
-                      <div>
-                        <label htmlFor="engine-welcome-input" className={labelCls}>
-                          স্বাগত মেসেজ
-                        </label>
-                        <textarea
-                          id="engine-welcome-input"
-                          rows={3}
-                          value={selectedProfile.greeting ?? ''}
-                          onChange={(e) => updateSelectedProfile({ greeting: e.target.value })}
-                          className={textareaCls}
-                        />
-                      </div>
-
-                      {/* g. Instruction Template (4 tabs, 'পেমেন্ট' not 'Payments') */}
-                      <div className="space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label htmlFor="engine-instruction-textarea" className="text-[14px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5]">
-                            নির্দেশনা
-                          </label>
-                          <div className="flex items-center gap-4 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewTemplateOpen((v) => !v)}
-                              className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
-                            >
-                              {previewTemplateOpen ? 'প্রিভিউ লুকান' : 'প্রিভিউ'}
-                            </button>
-                            <button
-                              type="button"
-                              data-testid="template-reset-btn"
-                              onClick={() => setConfirmResetTabOpen(true)}
-                              className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
-                            >
-                              ডিফল্ট রিসেট
-                            </button>
-                          </div>
-                        </div>
-
-                        <div
-                          role="tablist"
-                          aria-label="নির্দেশনা ট্যাব"
-                          className="grid grid-cols-2 sm:grid-cols-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 overflow-hidden bg-white dark:bg-[#0B1120]"
-                        >
-                          {INSTRUCTION_TABS.map((tab, idx) => {
-                            const active = activeInstructionTab === tab.key;
-                            return (
-                              <button
-                                key={tab.key}
-                                type="button"
-                                role="tab"
-                                aria-selected={active}
-                                onClick={() => setActiveInstructionTab(tab.key)}
-                                className={`min-h-[42px] px-2 text-[14px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                                  idx % 2 === 1 ? 'border-l border-[#DDD6C9] dark:border-slate-700' : ''
-                                } ${
-                                  idx >= 2
-                                    ? 'border-t sm:border-t-0 sm:border-l border-[#DDD6C9] dark:border-slate-700'
-                                    : ''
-                                } ${
-                                  active
-                                    ? 'bg-[#0F766E] text-white'
-                                    : 'bg-white dark:bg-[#0B1120] text-[#1F2937] dark:text-slate-200 hover:bg-[#FAF8F4] dark:hover:bg-slate-800'
-                                }`}
-                              >
-                                {tab.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <textarea
-                          id="engine-instruction-textarea"
-                          rows={4}
-                          value={currentTabText}
-                          onChange={(e) =>
-                            updateSelectedProfile({
-                              templateTabs: {
-                                ...(selectedProfile.templateTabs || DEFAULT_ENGINE_TEMPLATE_TABS),
-                                [activeInstructionTab]: e.target.value,
-                              },
-                              customised: true,
-                            })
-                          }
-                          className={textareaCls}
-                        />
-
-                        {previewTemplateOpen && (
-                          <div className="rounded-[10px] border border-[#E7E2D9] dark:border-slate-700 bg-white dark:bg-[#0B1120] p-3.5 text-[14.5px] leading-[1.6] text-[#1F2937] dark:text-slate-200 whitespace-pre-line">
-                            {currentTabText
-                              .replace(
-                                /\{botName\}/g,
-                                selectedSpec.isWidget
-                                  ? xadikDisplayBotName
-                                  : selectedProfile.botNameOverride || draft.aiBotName || 'KenaX AI'
-                              )
-                              .replace(/\{shopName\}/g, siteSettings.siteName || 'KenaX BD')
-                              .trim() || 'কোনো লেখা নেই'}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* h. Persona Instruction (no guardrail note, no beige box) */}
-                      <div>
-                        <label htmlFor="engine-persona-textarea" className={labelCls}>
-                          অতিরিক্ত নির্দেশনা
-                        </label>
-                        <textarea
-                          id="engine-persona-textarea"
-                          rows={5}
-                          value={selectedProfile.personaPrompt ?? ''}
-                          onChange={(e) =>
-                            updateSelectedProfile({
-                              personaPrompt: e.target.value,
-                              customised: true,
-                            })
-                          }
-                          className={textareaCls}
-                        />
-                      </div>
-
-                      {/* i. XADIK only quiet bottom status line + 2 quiet links (NO wgt_ ID, NO sync sentence) */}
-                      {selectedSpec.isWidget && (
-                        <div className="pt-3 border-t border-[#E7E2D9] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                          <div className="inline-flex items-center gap-2 text-[14px] font-medium text-[#1F2937] dark:text-slate-100">
-                            <span
-                              aria-hidden="true"
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                selectedEngine.isConnected ? 'bg-emerald-500' : 'bg-[#F2A007]'
-                              }`}
-                            />
-                            <span>
-                              {selectedEngine.isConnected
-                                ? selectedEngine.botOnline
-                                  ? 'সংযুক্ত · অনলাইন'
-                                  : 'সংযুক্ত'
-                                : 'সংযুক্ত নয়'}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-4">
-                            <a
-                              href="https://xadik-ai.web.app"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 inline-flex items-center gap-1 whitespace-nowrap"
-                            >
-                              <span>XADIK Dashboard</span>
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
-                            {onNavigateToIntegration && (
-                              <button
-                                type="button"
-                                onClick={onNavigateToIntegration}
-                                className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
-                              >
-                                ইন্টিগ্রেশনে ম্যানেজ করুন
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* j. Activation button — ONLY when selected engine is NOT active */}
-                      {!selectedEngine.isActive && (
-                        <div className="pt-3 border-t border-[#E7E2D9] dark:border-slate-800">
-                          <button
-                            type="button"
-                            disabled={activatingEngineId === selectedEngine.id}
-                            onClick={() => void handleActivate(selectedEngine)}
-                            className="min-h-[44px] px-5 rounded-[10px] bg-[#0F766E] hover:bg-[#0D625B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                          >
-                            {activatingEngineId === selectedEngine.id && (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            )}
-                            <span>এই ইঞ্জিন সক্রিয় করুন</span>
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-          </CollapsiblePanel>
-        </section>
-
-        {/* 4. শব্দ ও AI হ্যান্ডওভার — Collapsed by default, clean Bangla label + controls */}
+        {/* 4. শব্দ ও AI হ্যান্ডওভার */}
         <section
           ref={(el) => {
             sectionRefs.current.handover = el;
@@ -1402,14 +1976,14 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
             aria-controls="chatbot-handover-panel"
             data-testid="chatbot-handover-trigger"
             onClick={() => toggleAccordion('handover')}
-            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
+            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
           >
-            <span className="text-[15px] font-medium text-[#1F2937] dark:text-white leading-[1.4]">
+            <span className="text-[14.5px] font-medium text-slate-900 dark:text-white leading-[1.4]">
               শব্দ ও AI হ্যান্ডওভার
             </span>
             <ChevronDown
-              className={`w-4 h-4 text-[#6B7280] shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
-                openAccordion === 'handover' ? 'rotate-180 text-[#0F766E]' : ''
+              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
+                openAccordion === 'handover' ? 'rotate-180 text-[#0F766E] dark:text-teal-400' : ''
               }`}
             />
           </button>
@@ -1433,11 +2007,11 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 }));
               };
               return (
-                <div className="border-t border-[#E7E2D9] dark:border-slate-800 px-4 sm:px-5 divide-y divide-[#E7E2D9] dark:divide-slate-800">
+                <div className="border-t border-slate-200 dark:border-slate-800 px-4 sm:px-5 divide-y divide-slate-200 dark:divide-slate-800">
                   <div className="flex flex-wrap items-center justify-between gap-3 py-3.5 min-h-[52px]">
                     <label
                       htmlFor="chatbot-staff-sound-switch"
-                      className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
+                      className="text-[14px] font-medium text-slate-800 dark:text-slate-100 leading-[1.5] cursor-pointer select-none"
                     >
                       নতুন মেসেজের শব্দ
                     </label>
@@ -1446,7 +2020,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                         type="button"
                         data-testid="chatbot-test-sound-btn"
                         onClick={() => playMessengerNotificationSound('admin')}
-                        className="min-h-[36px] px-3 rounded-[9px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-[#FAF8F4] dark:hover:bg-slate-800 text-[13px] font-medium text-[#0F766E] dark:text-teal-400 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                        className="min-h-[36px] px-3 rounded-[9px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-slate-50 dark:hover:bg-slate-800 text-[13px] font-medium text-[#0F766E] dark:text-teal-400 inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                       >
                         <Volume2 className="w-3.5 h-3.5 shrink-0" />
                         <span>শব্দ পরীক্ষা</span>
@@ -1462,7 +2036,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                         className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#111827] ${
                           staffSoundEnabled
                             ? 'bg-[#0F766E] border-[#0F766E]'
-                            : 'bg-[#D1D5DB] dark:bg-slate-700 border-[#C5CBD3] dark:border-slate-600'
+                            : 'bg-slate-300 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
                         }`}
                       >
                         <span
@@ -1484,7 +2058,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                   <div className="py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                     <label
                       htmlFor="chatbot-handover-minutes"
-                      className="text-[14.5px] font-medium text-[#1F2937] dark:text-slate-100 leading-[1.5]"
+                      className="text-[14px] font-medium text-slate-800 dark:text-slate-100 leading-[1.5]"
                     >
                       AI-তে ফেরত যাওয়ার সময় (মিনিট)
                     </label>
@@ -1513,7 +2087,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           </CollapsiblePanel>
         </section>
 
-        {/* 5. দোকানের তথ্য — Closed accordion row, plain definition list */}
+        {/* 5. দোকানের তথ্য */}
         <section
           ref={(el) => {
             sectionRefs.current.store = el;
@@ -1527,18 +2101,18 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
             aria-controls="chatbot-store-info-panel"
             data-testid="chatbot-store-info-trigger"
             onClick={() => toggleAccordion('store')}
-            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
+            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40"
           >
-            <span className="text-[15px] font-medium text-[#1F2937] dark:text-white leading-[1.4]">
+            <span className="text-[14.5px] font-medium text-slate-900 dark:text-white leading-[1.4]">
               দোকানের তথ্য
             </span>
             <div className="flex items-center gap-2.5 shrink-0">
-              <span className="text-[13px] text-[#6B7280] dark:text-slate-400 tabular-nums">
+              <span className="text-[13px] text-slate-500 dark:text-slate-400 tabular-nums">
                 {toBnDigits(liveProductsCount)}টি পণ্য
               </span>
               <ChevronDown
-                className={`w-4 h-4 text-[#6B7280] transition-transform duration-200 motion-reduce:transition-none ${
-                  openAccordion === 'store' ? 'rotate-180 text-[#0F766E]' : ''
+                className={`w-4 h-4 text-slate-400 transition-transform duration-200 motion-reduce:transition-none ${
+                  openAccordion === 'store' ? 'rotate-180 text-[#0F766E] dark:text-teal-400' : ''
                 }`}
               />
             </div>
@@ -1549,36 +2123,36 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
             panelId="chatbot-store-info-panel"
             labelledBy="chatbot-store-info-trigger"
           >
-            <dl className="border-t border-[#E7E2D9] dark:border-slate-800 divide-y divide-[#E7E2D9] dark:divide-slate-800 px-4 sm:px-5">
+            <dl className="border-t border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800 px-4 sm:px-5">
               <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                <dt className="text-[13.5px] font-medium text-slate-500 dark:text-slate-400">
                   লাইভ পণ্য
                 </dt>
-                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums">
+                <dd className="text-[14.5px] text-slate-900 dark:text-slate-100 tabular-nums">
                   {toBnDigits(liveProductsCount)}টি
                 </dd>
               </div>
               <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                <dt className="text-[13.5px] font-medium text-slate-500 dark:text-slate-400">
                   ডেলিভারি চার্জ
                 </dt>
-                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums">
+                <dd className="text-[14.5px] text-slate-900 dark:text-slate-100 tabular-nums">
                   ঢাকা ৳{toBnDigits(insideFee)} · বাইরে ৳{toBnDigits(outsideFee)}
                 </dd>
               </div>
               <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                <dt className="text-[13.5px] font-medium text-slate-500 dark:text-slate-400">
                   ফ্রি ডেলিভারি ও COD
                 </dt>
-                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums">
+                <dd className="text-[14.5px] text-slate-900 dark:text-slate-100 tabular-nums">
                   {freeThreshold > 0 ? `৳${toBnDigits(freeThreshold)}+ ফ্রি · ` : ''}COD চালু
                 </dd>
               </div>
               <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                <dt className="text-[14px] font-medium text-[#6B7280] dark:text-slate-400">
+                <dt className="text-[13.5px] font-medium text-slate-500 dark:text-slate-400">
                   সাপোর্ট
                 </dt>
-                <dd className="text-[15px] text-[#1F2937] dark:text-slate-100 tabular-nums break-all">
+                <dd className="text-[14.5px] text-slate-900 dark:text-slate-100 tabular-nums break-all">
                   {storeChannels.whatsappNumber}
                 </dd>
               </div>
@@ -1586,7 +2160,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           </CollapsiblePanel>
         </section>
 
-        {/* 5. Danger Zone — Closed row at the very bottom, quiet red text, NO pink box */}
+        {/* 6. টেস্ট ডেটা মুছুন */}
         <section
           ref={(el) => {
             sectionRefs.current.danger = el;
@@ -1600,13 +2174,13 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
             aria-controls="chatbot-danger-panel"
             data-testid="chatbot-danger-trigger"
             onClick={() => toggleAccordion('danger')}
-            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF8F4] dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-500/35"
+            className="w-full min-h-[52px] px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-500/35"
           >
-            <span className="text-[15px] font-medium text-rose-700 dark:text-rose-400 leading-[1.4]">
+            <span className="text-[14.5px] font-medium text-rose-700 dark:text-rose-400 leading-[1.4]">
               টেস্ট ডেটা মুছুন
             </span>
             <ChevronDown
-              className={`w-4 h-4 text-[#6B7280] transition-transform duration-200 motion-reduce:transition-none ${
+              className={`w-4 h-4 text-slate-400 transition-transform duration-200 motion-reduce:transition-none ${
                 openAccordion === 'danger' ? 'rotate-180 text-rose-600' : ''
               }`}
             />
@@ -1617,8 +2191,8 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
             panelId="chatbot-danger-panel"
             labelledBy="chatbot-danger-trigger"
           >
-            <div className="border-t border-[#E7E2D9] dark:border-slate-800 px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-[14px] text-[#1F2937] dark:text-slate-200 tabular-nums leading-[1.5]">
+            <div className="border-t border-slate-200 dark:border-slate-800 px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-[13.5px] text-slate-700 dark:text-slate-200 tabular-nums leading-[1.5]">
                 কথোপকথন {toBnDigits(testDataCounts.conversations)}টি · মেমরি{' '}
                 {toBnDigits(testDataCounts.memories)}টি · উত্তর হয়নি{' '}
                 {toBnDigits(testDataCounts.unanswered)}টি
@@ -1628,7 +2202,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 disabled={totalBotTestItems === 0 || purgingTestData}
                 data-testid="chatbot-purge-btn"
                 onClick={() => setConfirmPurgeOpen(true)}
-                className="min-h-[44px] px-4 rounded-[10px] bg-rose-600 hover:bg-rose-700 text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-45 tabular-nums"
+                className="min-h-[44px] px-4 rounded-[10px] bg-rose-600 hover:bg-rose-700 text-white text-[13.5px] font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-45 tabular-nums"
               >
                 <Trash2 className="w-4 h-4" />
                 <span>সব টেস্ট ডেটা মুছুন ({toBnDigits(totalBotTestItems)})</span>
@@ -1638,18 +2212,20 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
         </section>
       </div>
 
-      {/* 6. ONE STICKY SAVE BAR (only appears when dirty, saving, or brief success state) */}
+      {/* 7. STICKY SAVE BAR */}
       {showSaveBar && (
         <div
           data-testid="chatbot-sticky-save-bar"
-          className="sticky bottom-0 z-20 mt-4 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-[12px] border border-[#E5E7EB] dark:border-slate-800 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-xs shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
+          className="sticky bottom-0 z-20 mt-4 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-[12px] border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-xs shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 text-[13.5px] font-medium flex items-center gap-2 truncate">
               {isSaving ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin text-[#0F766E] shrink-0" />
-                  <span className="text-[#1F2937] dark:text-slate-100 truncate">সংরক্ষণ হচ্ছে...</span>
+                  <span className="text-slate-900 dark:text-slate-100 truncate">
+                    সংরক্ষণ হচ্ছে...
+                  </span>
                 </>
               ) : justSaved && !isDirty ? (
                 <>
@@ -1658,8 +2234,10 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 </>
               ) : (
                 <>
-                  <span aria-hidden="true" className="w-2 h-2 rounded-full bg-[#F2A007] shrink-0" />
-                  <span className="text-[#1F2937] dark:text-slate-100 truncate">পরিবর্তন আছে</span>
+                  <span aria-hidden="true" className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                  <span className="text-slate-900 dark:text-slate-100 truncate">
+                    পরিবর্তন আছে
+                  </span>
                 </>
               )}
             </div>
@@ -1671,7 +2249,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                   disabled={isSaving}
                   data-testid="chatbot-cancel-changes-btn"
                   onClick={handleCancelAll}
-                  className="min-h-[44px] sm:min-h-[40px] px-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#FAF8F4] dark:hover:bg-slate-700 text-[#1F2937] dark:text-slate-100 text-[14px] font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                  className="min-h-[44px] sm:min-h-[40px] px-4 rounded-[10px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-[14px] font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap"
                 >
                   বাতিল
                 </button>
@@ -1691,6 +2269,62 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
         </div>
       )}
 
+      {/* Confirm Disconnect / Delete Connection Modal */}
+      {confirmDisconnectEngine && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+          onClick={() => !disconnectingConnection && setConfirmDisconnectEngine(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-[14px] bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-semibold text-slate-900 dark:text-white">
+                সংযোগ মুছবেন?
+              </h3>
+              <button
+                type="button"
+                aria-label="বন্ধ করুন"
+                disabled={disconnectingConnection}
+                onClick={() => setConfirmDisconnectEngine(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-[14px] text-slate-700 dark:text-slate-200 leading-[1.55]">
+              <p>
+                <strong>{confirmDisconnectEngine.name}</strong> এর সংযোগ ও সংরক্ষিত কী মুছে যাবে। পরে
+                আবার নতুন কী বা ইন্টিগ্রেশন থেকে সংযোগ করতে পারবেন।
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={disconnectingConnection}
+                  onClick={() => setConfirmDisconnectEngine(null)}
+                  className="min-h-[42px] px-4 rounded-[10px] border border-slate-200 dark:border-slate-700 text-[14px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={disconnectingConnection}
+                  data-testid="confirm-disconnect-engine-btn"
+                  onClick={() => void handleConfirmDisconnect()}
+                  className="min-h-[42px] px-4 rounded-[10px] bg-rose-600 hover:bg-rose-700 text-white text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {disconnectingConnection && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>সংযোগ মুছুন</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Confirm Purge Modal */}
       {confirmPurgeOpen && (
         <div
@@ -1700,34 +2334,34 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           onClick={() => setConfirmPurgeOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-xl overflow-hidden"
+            className="w-full max-w-md rounded-[14px] bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-[#E7E2D9] dark:border-slate-800 flex items-center justify-between gap-2">
-              <h3 className="text-[15px] font-semibold text-[#1F2937] dark:text-white">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-semibold text-slate-900 dark:text-white">
                 টেস্ট ডেটা মুছবেন?
               </h3>
               <button
                 type="button"
                 aria-label="বন্ধ করুন"
                 onClick={() => setConfirmPurgeOpen(false)}
-                className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4 text-[14px] text-[#1F2937] dark:text-slate-200 leading-[1.5]">
-              <dl className="divide-y divide-[#E7E2D9] dark:divide-slate-800 border-y border-[#E7E2D9] dark:border-slate-800 tabular-nums">
+            <div className="p-5 space-y-4 text-[14px] text-slate-800 dark:text-slate-200 leading-[1.5]">
+              <dl className="divide-y divide-slate-200 dark:divide-slate-800 border-y border-slate-200 dark:border-slate-800 tabular-nums">
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="text-[#6B7280] dark:text-slate-400">কথোপকথন</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">কথোপকথন</dt>
                   <dd className="font-medium">{toBnDigits(testDataCounts.conversations)}টি</dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="text-[#6B7280] dark:text-slate-400">মেমরি</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">মেমরি</dt>
                   <dd className="font-medium">{toBnDigits(testDataCounts.memories)}টি</dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between">
-                  <dt className="text-[#6B7280] dark:text-slate-400">উত্তর হয়নি</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">উত্তর হয়নি</dt>
                   <dd className="font-medium">{toBnDigits(testDataCounts.unanswered)}টি</dd>
                 </div>
               </dl>
@@ -1735,7 +2369,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmPurgeOpen(false)}
-                  className="min-h-[42px] px-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 text-[14px] font-medium text-[#1F2937] dark:text-slate-200 cursor-pointer"
+                  className="min-h-[42px] px-4 rounded-[10px] border border-slate-200 dark:border-slate-700 text-[14px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
                 >
                   বাতিল
                 </button>
@@ -1766,29 +2400,29 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
           onClick={() => setConfirmResetTabOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-[14px] bg-white dark:bg-[#111827] border border-[#E7E2D9] dark:border-slate-800 shadow-xl overflow-hidden"
+            className="w-full max-w-md rounded-[14px] bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-[#E7E2D9] dark:border-slate-800 flex items-center justify-between gap-2">
-              <h3 className="text-[15px] font-semibold text-[#1F2937] dark:text-white">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-semibold text-slate-900 dark:text-white">
                 ডিফল্টে রিসেট করবেন?
               </h3>
               <button
                 type="button"
                 aria-label="বন্ধ করুন"
                 onClick={() => setConfirmResetTabOpen(false)}
-                className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#1F2937] dark:hover:text-white cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4 text-[14px] text-[#1F2937] dark:text-slate-200 leading-[1.5]">
+            <div className="p-5 space-y-4 text-[14px] text-slate-800 dark:text-slate-200 leading-[1.5]">
               <p>এই ট্যাবের লেখা ডিফল্ট টেমপ্লেটে ফিরে যাবে।</p>
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmResetTabOpen(false)}
-                  className="min-h-[42px] px-4 rounded-[10px] border border-[#DDD6C9] dark:border-slate-700 text-[14px] font-medium text-[#1F2937] dark:text-slate-200 cursor-pointer"
+                  className="min-h-[42px] px-4 rounded-[10px] border border-slate-200 dark:border-slate-700 text-[14px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
                 >
                   বাতিল
                 </button>

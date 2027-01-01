@@ -220,6 +220,20 @@ function normalizeIncomingMessage(raw: unknown, convId: string, idx: number, fal
       ? { answerSourceLabel: asTrimmedString(obj.answerSourceLabel) }
       : {}),
     ...(asTrimmedString(obj.channel) ? { channel: asTrimmedString(obj.channel) } : {}),
+    ...(asTrimmedString(obj.deliveryStatus)
+      ? { deliveryStatus: asTrimmedString(obj.deliveryStatus) as ChatBotMessage['deliveryStatus'] }
+      : {}),
+    ...(asTrimmedString(obj.deliveryError || obj.messengerError)
+      ? {
+          deliveryError: asTrimmedString(obj.deliveryError || obj.messengerError),
+          ...(asTrimmedString(obj.messengerError)
+            ? { messengerError: asTrimmedString(obj.messengerError) }
+            : {}),
+        }
+      : {}),
+    ...(typeof obj.messengerDelivered === 'boolean'
+      ? { messengerDelivered: obj.messengerDelivered }
+      : {}),
     ...(imageUrl ? { imageUrl } : {}),
     ...(audioUrl ? { audioUrl } : {}),
     ...(mediaUrl ? { mediaUrl } : {}),
@@ -358,6 +372,10 @@ function normalizeIncomingThread(raw: unknown): ChatBotConversation | null {
     createdAt,
     updatedAt,
     messages,
+    ...(obj.aiResumeAt !== undefined ? { aiResumeAt: obj.aiResumeAt as ChatBotConversation['aiResumeAt'] } : {}),
+    ...(obj.lastStaffReplyAt !== undefined
+      ? { lastStaffReplyAt: obj.lastStaffReplyAt as ChatBotConversation['lastStaffReplyAt'] }
+      : {}),
     ...(unreadCount !== undefined ? { unreadCount } : {}),
   };
 
@@ -718,6 +736,23 @@ function mergeConversationPair(
       incoming.humanTakeover !== undefined && newerIsIncoming
         ? incoming.humanTakeover
         : existing.humanTakeover,
+    aiResumeAt: (() => {
+      const effectiveHuman =
+        incoming.humanTakeover !== undefined && newerIsIncoming
+          ? Boolean(incoming.humanTakeover)
+          : Boolean(existing.humanTakeover);
+      if (!effectiveHuman) return null;
+      if (incoming.aiResumeAt !== undefined && incoming.aiResumeAt !== null && incoming.aiResumeAt !== '') {
+        return incoming.aiResumeAt;
+      }
+      if ('aiResumeAt' in incoming && incoming.aiResumeAt === null && newerIsIncoming) {
+        return null;
+      }
+      return existing.aiResumeAt ?? incoming.aiResumeAt;
+    })(),
+    ...(preferred.lastStaffReplyAt || fallback.lastStaffReplyAt
+      ? { lastStaffReplyAt: preferred.lastStaffReplyAt || fallback.lastStaffReplyAt }
+      : {}),
     ...(preferred.sourceBot || fallback.sourceBot
       ? { sourceBot: preferred.sourceBot || fallback.sourceBot }
       : {}),

@@ -54,6 +54,12 @@ export function sanitizeProviderKeyStatus(raw: Partial<AiProviderKeyStatus> | nu
     lastTestOk: typeof raw?.lastTestOk === 'boolean' ? raw.lastTestOk : undefined,
     lastTestMessage: typeof raw?.lastTestMessage === 'string' ? raw.lastTestMessage : undefined,
     updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
+    ...(typeof raw?.connected === 'boolean' ? { connected: raw.connected } : {}),
+    ...(typeof raw?.hasKey === 'boolean' ? { hasKey: raw.hasKey } : {}),
+    ...(typeof raw?.keyStatus === 'string' ? { keyStatus: raw.keyStatus } : {}),
+    ...(raw?.cooldownUntil !== undefined ? { cooldownUntil: raw.cooldownUntil } : {}),
+    ...(raw?.quotaCooldownUntil !== undefined ? { quotaCooldownUntil: raw.quotaCooldownUntil } : {}),
+    ...(typeof raw?.quotaExhausted === 'boolean' ? { quotaExhausted: raw.quotaExhausted } : {}),
     ...(typeof raw?.isActive === 'boolean' ? { isActive: raw.isActive } : {}),
     ...(typeof raw?.isOff === 'boolean' ? { isOff: raw.isOff } : {}),
   };

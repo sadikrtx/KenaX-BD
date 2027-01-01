@@ -1847,7 +1847,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     }
   });
 
-  // Update chatbot settings (incl. Auto AI Handover timeout)
+  // Update chatbot settings (incl. Auto AI Handover timeout + engineEnabled rotation flags)
   app.put('/api/admin/chatbot/settings', requireAuthenticatedStaff, (req, res) => {
     try {
       const body = req.body || {};
@@ -1859,6 +1859,9 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         settings: {
           ...body,
           aiBotAutoHandover: autoHandover,
+          ...(body.engineEnabled && typeof body.engineEnabled === 'object'
+            ? { engineEnabled: body.engineEnabled }
+            : {}),
         },
       });
     } catch (err: any) {
@@ -2267,32 +2270,56 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   app.get('/api/admin/ai-assistant/key-status', requireAuthenticatedStaff, (_req, res) => {
     try {
       const brains = store.listBrains();
-      const providers: Record<string, { provider: string; configured: boolean; maskedKey: string; updatedAt?: string }> = {};
+      const providers: Record<string, { provider: string; configured: boolean; hasKey?: boolean; maskedKey: string; updatedAt?: string }> = {};
       for (const [key, meta] of Object.entries(PROVIDER_BRAIN_IDS)) {
-        const match =
-          brains.find((b) => b.id === meta.id) ||
-          (key === 'gemini' || key === 'kenax_default'
-            ? brains.find((b) => b.provider === 'gemini_builtin')
-            : undefined);
+        const directMatch = brains.find((b) => b.id === meta.id);
+        const geminiFallback =
+          key === 'kenax_default' && (!directMatch || !directMatch.hasKey)
+            ? brains.find((b) => b.id === 'ai-setup-gemini' || b.provider === 'gemini_api')
+            : undefined;
+        const match = directMatch?.hasKey ? directMatch : geminiFallback || directMatch;
         const envVal = meta.envKey ? String(process.env[meta.envKey] || '').trim() : '';
         const hasEnv = envVal.length > 5;
-        const configured = key === 'kenax_default' ? true : Boolean(match?.hasKey || hasEnv);
+        const hasRealKey = Boolean(match?.hasKey || hasEnv);
         providers[key] = {
           provider: key,
-          configured,
+          configured: hasRealKey,
+          hasKey: hasRealKey,
           maskedKey:
             match?.maskedKey ||
-            (hasEnv
-              ? 'Server env configured'
-              : key === 'kenax_default'
-                ? 'Built-in KenaX engine'
-                : ''),
+            (hasEnv ? 'Server env configured' : ''),
           updatedAt: match?.updatedAt,
         };
       }
       res.json({ ok: true, providers });
     } catch (err: any) {
       res.status(500).json({ error: 'কী স্ট্যাটাস লোড ব্যর্থ', details: err.message });
+    }
+  });
+
+  app.delete('/api/admin/ai-assistant/key/:provider', requireSuperAdminStaff, (req: any, res) => {
+    try {
+      const providerKey = String(req.params?.provider || '').trim();
+      const meta = PROVIDER_BRAIN_IDS[providerKey];
+      if (!meta) return res.status(400).json({ ok: false, error: 'অবৈধ AI প্রোভাইডার' });
+      store.clearBrainSecretKey(meta.id);
+      recordServerActivityLog(
+        {
+          staffId: req.verifiedStaff?.staffId,
+          staffName: req.verifiedStaff?.name || 'Admin',
+          staffEmail: req.verifiedStaff?.email,
+          staffRole: req.verifiedStaff?.role || 'super_admin',
+          action: 'AI Assistant API Key Removed',
+          module: 'Integrations',
+          targetId: meta.id,
+          details: `${meta.label} এর সংযোগ ও API কী মুছে ফেলা হয়েছে`,
+          ipAddress: getRequestClientIp(req),
+        },
+        checkIsEnvPreview(req)
+      );
+      res.json({ ok: true, provider: providerKey, message: `${meta.label} সংযোগ মুছে ফেলা হয়েছে` });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: 'সংযোগ মুছতে ব্যর্থ', details: err.message });
     }
   });
 

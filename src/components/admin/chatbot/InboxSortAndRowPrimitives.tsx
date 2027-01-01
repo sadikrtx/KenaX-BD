@@ -71,16 +71,16 @@ export const InboxSortControl: React.FC<InboxSortControlProps> = ({ value, onCha
         aria-label={`চ্যাট সাজানোর ধরন: ${activeMeta.labelBn}`}
         title={`সাজানো: ${activeMeta.labelBn}`}
         onClick={() => setOpen((prev) => !prev)}
-        className={`h-10 sm:h-9 min-h-[40px] sm:min-h-[36px] px-2.5 rounded-xl border inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 ${
+        className={`h-10 sm:h-8 min-h-[40px] sm:min-h-[32px] px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-[12px] font-semibold whitespace-nowrap transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 ${
           value !== 'newest'
             ? 'bg-[#FDF2F5] dark:bg-[#B23A55]/15 border-[#F3C5D1] dark:border-[#B23A55]/45 text-[#9F1239] dark:text-[#F48AA4]'
-            : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#475569] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-slate-800'
+            : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#334155] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
         }`}
       >
-        <ArrowUpDown className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} aria-hidden="true" />
-        <span className="max-w-[92px] truncate">{activeMeta.labelBn}</span>
+        <ArrowUpDown className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.9} aria-hidden="true" />
+        <span className="truncate">{activeMeta.labelBn}</span>
         <ChevronDown
-          className={`w-3.5 h-3.5 opacity-70 shrink-0 transition-transform motion-reduce:transition-none ${
+          className={`w-3.5 h-3.5 opacity-65 shrink-0 transition-transform motion-reduce:transition-none ${
             open ? 'rotate-180' : ''
           }`}
           strokeWidth={1.9}
@@ -239,11 +239,11 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
         onClick={() => onSelect(conv)}
         className={`group w-full min-h-[68px] text-left px-3 py-2.5 rounded-xl border flex items-start gap-3 transition-colors duration-150 motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/40 ${
           isSelected
-            ? 'bg-[#FDF2F5] dark:bg-[#B23A55]/15 border-[#F3C5D1] dark:border-[#B23A55]/45 shadow-[0_1px_4px_rgba(15,23,42,0.05)]'
+            ? 'bg-[#FDF2F5] dark:bg-[#B23A55]/18 border-[#F3C5D1] dark:border-[#B23A55]/50 shadow-[0_1px_4px_rgba(15,23,42,0.06)]'
             : isRecentlyUpdated
               ? 'bg-amber-50/75 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-800/50'
               : isUnread
-                ? 'bg-[#FFF9FA] dark:bg-slate-900/95 border-[#F4E1E7] dark:border-slate-800 hover:bg-[#FDF2F5]/65 dark:hover:bg-slate-800/80'
+                ? 'bg-[#FFF5F7] dark:bg-[#B23A55]/10 border-[#F2D5DD] dark:border-[#B23A55]/35 border-l-[3px] border-l-[#B23A55] dark:border-l-[#F48AA4] hover:bg-[#FDF0F3] dark:hover:bg-[#B23A55]/16 shadow-[0_1px_3px_rgba(178,58,85,0.06)]'
                 : 'bg-white dark:bg-slate-900/80 border-transparent hover:bg-white dark:hover:bg-slate-900 hover:border-[#E5EAF1] dark:hover:border-slate-800'
         }`}
       >
@@ -299,7 +299,7 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
             <div
               className={`flex items-center gap-1 min-w-0 text-[12px] leading-snug ${
                 isUnread
-                  ? 'font-semibold text-[#0F172A] dark:text-slate-100'
+                  ? 'font-bold text-[#0F172A] dark:text-white'
                   : 'font-normal text-[#475569] dark:text-slate-400'
               }`}
             >

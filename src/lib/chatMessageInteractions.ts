@@ -463,7 +463,13 @@ type ReceiptMessageLike = Pick<
 export function mergeMessageReceiptFields(
   existing?: ReceiptMessageLike | null,
   incoming?: ReceiptMessageLike | null
-): Pick<ChatBotMessage, 'deliveryStatus' | 'deliveredAt' | 'readAt' | 'seenAt' | 'readStatus'> {
+): {
+  deliveryStatus?: OutgoingReceiptState;
+  deliveredAt?: string;
+  readAt?: string;
+  seenAt?: string;
+  readStatus?: ChatBotMessage['readStatus'];
+} {
   const deliveredAt = pickEarliestIso(existing?.deliveredAt, incoming?.deliveredAt);
   const seenAt = pickEarliestIso(
     existing?.seenAt || existing?.readAt,
@@ -476,7 +482,14 @@ export function mergeMessageReceiptFields(
     if (m.deliveryStatus === 'failed' || m.syncStatus === 'failed') return 'failed';
     if (m.seenAt || m.readAt || m.readStatus === 'read' || m.deliveryStatus === 'seen') return 'seen';
     if (m.deliveredAt || m.readStatus === 'delivered' || m.deliveryStatus === 'delivered') return 'delivered';
-    if (m.deliveryStatus === 'sending' || m.syncStatus === 'sending') return 'sending';
+    if (
+      m.deliveryStatus === 'sending' ||
+      m.deliveryStatus === 'pending' ||
+      m.syncStatus === 'sending' ||
+      m.syncStatus === 'pending'
+    ) {
+      return 'sending';
+    }
     if (m.deliveryStatus === 'sent' || m.readStatus === 'sent') return 'sent';
     return undefined;
   };
@@ -487,14 +500,25 @@ export function mergeMessageReceiptFields(
   if (bStatus) {
     if (!bestStatus) {
       bestStatus = bStatus;
+    } else if (bestStatus === 'sending' && bStatus === 'failed') {
+      // Failed backend/send attempt MUST override in-flight optimistic 'sending'
+      bestStatus = 'failed';
+    } else if (bestStatus === 'failed' && bStatus === 'sending') {
+      // Retrying resets 'failed' back to 'sending'
+      bestStatus = 'sending';
     } else if (RECEIPT_RANK[bStatus] > RECEIPT_RANK[bestStatus]) {
       bestStatus = bStatus;
     } else if (bestStatus === 'failed' && bStatus === 'sent') {
       bestStatus = 'sent';
     }
   }
-  if (seenAt) bestStatus = 'seen';
-  else if (deliveredAt && (!bestStatus || RECEIPT_RANK[bestStatus] < RECEIPT_RANK.delivered)) {
+  if (seenAt && bestStatus !== 'failed' && bestStatus !== 'sending') bestStatus = 'seen';
+  else if (
+    deliveredAt &&
+    bestStatus !== 'failed' &&
+    bestStatus !== 'sending' &&
+    (!bestStatus || RECEIPT_RANK[bestStatus] < RECEIPT_RANK.delivered)
+  ) {
     bestStatus = 'delivered';
   }
 
@@ -517,10 +541,10 @@ export function mergeMessageReceiptFields(
 }
 
 /**
- * Strictly honest outgoing message status resolver (Prompt 123 Section E).
+ * Strictly honest outgoing message status resolver (Prompt 123 Section E & 128 Part B).
  *
  * - Failed send NEVER shows Sent.
- * - Sending/in-flight optimistic message shows Sending.
+ * - Sending/pending/in-flight optimistic message shows Sending.
  * - Messenger/WhatsApp: Delivered/Seen ONLY when real stored receipt fields exist
  *   (from Muse's Worker). NEVER inferred from replies, polls, or timers.
  * - Website/storefront: reads real app-side timestamps written when the opposite
@@ -544,7 +568,12 @@ export function resolveOutgoingMessageStatus(
   if (msg.deliveryStatus === 'failed' || msg.syncStatus === 'failed') {
     return { state: 'failed' };
   }
-  if (msg.deliveryStatus === 'sending' || msg.syncStatus === 'sending') {
+  if (
+    msg.deliveryStatus === 'sending' ||
+    msg.deliveryStatus === 'pending' ||
+    msg.syncStatus === 'sending' ||
+    msg.syncStatus === 'pending'
+  ) {
     return { state: 'sending' };
   }
 

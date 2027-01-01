@@ -28,6 +28,7 @@ import {
   reconcileUnifiedConversationFromServer,
   setUnifiedCustomerBlocked,
   setUnifiedHumanTakeover,
+  updateUnifiedStaffMessageDelivery,
   type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
 import { applyPersistentReadState } from './chatReadState';
@@ -42,7 +43,8 @@ import {
   persistMaxLastConfirmedAt,
   XADIK_SYNC_STATUS_EVENT,
 } from './xadikSyncOutbox';
-import { readXadikHandshakeSnapshot } from './aiStatusSnapshot';
+import { readXadikHandshakeSnapshot, writeXadikHandshakeSnapshot } from './aiStatusSnapshot';
+import { disconnectXadikStore } from './integrationsApiClient';
 import { canonicalizeBdPhone } from '../utils/phoneUtils';
 import type {
   AiBrainConfig,
@@ -67,6 +69,29 @@ import type {
 export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated';
 
 export const DEFAULT_CHATBOT_FETCH_TIMEOUT_MS = 10_000;
+export const STAFF_REPLY_TIMEOUT_MS = 25_000;
+export const HANDLER_ACTION_TIMEOUT_MS = 20_000;
+
+export class HttpStatusError extends Error {
+  status?: number;
+  conversation?: ChatBotConversation | null;
+
+  constructor(message: string, status?: number, conversation?: ChatBotConversation | null) {
+    super(message);
+    this.name = 'HttpStatusError';
+    if (typeof status === 'number' && Number.isFinite(status)) this.status = status;
+    if (conversation) this.conversation = conversation;
+    Object.setPrototypeOf(this, HttpStatusError.prototype);
+  }
+}
+
+function createHttpStatusError(
+  message: string,
+  status?: number,
+  conversation?: ChatBotConversation | null
+): HttpStatusError {
+  return new HttpStatusError(message, status, conversation);
+}
 
 let clockCalibrationPromise: Promise<number> | null = null;
 let lastClockCalibrationAt = 0;
@@ -373,6 +398,7 @@ export interface ChatBotOverviewResponse {
   brains: AiBrainConfig[];
   activeEngine?: ActiveEngineInfo;
   settings?: Record<string, any>;
+  cooldowns?: Record<string, number | string>;
   connectedCount: number;
   retention: ChatBotRetentionConfig;
   cleanupJustRan: boolean;
@@ -625,7 +651,10 @@ function refreshProfilePicMapInBackground(opts?: { force?: boolean }): Promise<b
               p: Object.keys(pMap || {}).length,
               pk: Object.keys(pMap || {}).slice(0, 40).join(','),
               po: Object.keys(poMap || {}).length,
-              t: (tList || []).map((t) => `${t.id}:${t.updatedAt}:${t.messages?.length || 0}:${t.unreadCount || 0}`),
+              t: (tList || []).map(
+                (t) =>
+                  `${t.id}:${t.updatedAt}:${t.messages?.length || 0}:${t.unreadCount || 0}:${t.humanTakeover ? 1 : 0}:${t.aiResumeAt || ''}`
+              ),
             });
           const prevFingerprint = profilePicMapCache
             ? makeFingerprint(profilePicMapCache.pics, profilePicMapCache.posts, profilePicMapCache.threads)
@@ -1001,27 +1030,35 @@ export async function sendStaffHumanReply(
     mergedIds?: string[];
     replyTo?: MessageQuoteSnapshot;
     replyToMessageId?: string;
+    isRetry?: boolean;
   }
 ): Promise<ChatBotConversation> {
   const msgId =
     options?.messageId || `staff-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 5)}`;
   const msgTs = options?.timestamp || getCalibratedNowIso();
-  const localUpdated = addUnifiedStaffReply(
-    conversationId,
-    text,
-    options?.staffName || 'Staff',
-    options?.imageUrl,
-    {
-      messageId: msgId,
-      timestamp: msgTs,
-      staffId: options?.staffId,
-      replyTo: options?.replyTo,
-      replyToMessageId: options?.replyToMessageId || options?.replyTo?.messageId,
-    }
+  const existingBefore = getUnifiedConversationById(conversationId);
+  const alreadyHasMsg = Boolean(
+    existingBefore?.messages?.some((m) => m && (m.id === msgId || m.externalMessageId === msgId))
   );
+  const localUpdated = alreadyHasMsg
+    ? updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+        deliveryStatus: 'sending',
+        deliveryError: null,
+        messengerError: null,
+      }) || existingBefore
+    : addUnifiedStaffReply(conversationId, text, options?.staffName || 'Staff', options?.imageUrl, {
+        messageId: msgId,
+        timestamp: msgTs,
+        staffId: options?.staffId,
+        deliveryStatus: 'sending',
+        replyTo: options?.replyTo,
+        replyToMessageId: options?.replyToMessageId || options?.replyTo?.messageId,
+      });
+
   const targetIds = resolveAllServerSiblingIds(conversationId, options?.mergedIds);
   const primaryTargetId = targetIds[0] || conversationId;
   const siblingIds = targetIds.slice(1);
+
   try {
     const headers = await buildStaffAuthHeaders();
     const res = await backendFetch(
@@ -1042,128 +1079,227 @@ export async function sendStaffHumanReply(
             : {}),
         }),
       },
-      5_000
+      STAFF_REPLY_TIMEOUT_MS
     );
-    // Keep all sibling threads paused under humanTakeover on the backend as well
+
+    if (!res.ok || !isJsonContentResponse(res)) {
+      let serverErr = '';
+      if (isJsonContentResponse(res)) {
+        const errData = await res.json().catch(() => ({}));
+        serverErr = String(errData?.message || errData?.error || '').trim();
+      }
+      const errMsg = serverErr || `রিপ্লাই পাঠানো যায়নি (HTTP ${res.status})`;
+      const failedConv = updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+        deliveryStatus: 'failed',
+        deliveryError: errMsg,
+      });
+      throw createHttpStatusError(errMsg, res.status, failedConv);
+    }
+
+    const data = await res.json().catch(() => ({}));
+    calibrateFromResponse(res, data);
+
+    const serverConv = (data?.conversation as ChatBotConversation | undefined) || null;
+    const returnedMsg = serverConv?.messages?.find(
+      (m: any) => m && (m.id === msgId || m.externalMessageId === msgId)
+    );
+    const backendFailed =
+      data?.messengerSend?.ok === false || returnedMsg?.deliveryStatus === 'failed';
+    const backendPending =
+      !backendFailed &&
+      (returnedMsg?.deliveryStatus === 'pending' || returnedMsg?.deliveryStatus === 'sending');
+
+    if (backendFailed) {
+      const failErr = String(
+        data?.messengerSend?.error ||
+          returnedMsg?.messengerError ||
+          'Messenger-এ মেসেজ পাঠানো যায়নি'
+      ).trim();
+      const failedConv = updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+        deliveryStatus: 'failed',
+        deliveryError: failErr,
+        messengerDelivered: false,
+        messengerError: failErr,
+      });
+      const reconciledFail = serverConv
+        ? reconcileUnifiedConversationFromServer(serverConv) || failedConv || serverConv
+        : failedConv;
+      throw createHttpStatusError(failErr, 502, reconciledFail);
+    }
+
+    // Only keep siblings paused & sync XADIK after server confirmed primary staff reply
     if (siblingIds.length > 0) {
       void Promise.allSettled(
         siblingIds.map((sid) =>
           backendFetch(
             `/api/admin/chatbot/conversations/${encodeURIComponent(sid)}/takeover`,
             { method: 'POST', headers },
-            4_000
+            6_000
           )
         )
       );
     }
     void syncXadikStateToBackend({
       conversationId: primaryTargetId,
-      customerPhone: localUpdated?.customerPhone,
-      customerName: localUpdated?.customerName,
+      customerPhone: localUpdated?.customerPhone || serverConv?.customerPhone,
+      customerName: localUpdated?.customerName || serverConv?.customerName,
       humanTakeover: true,
       staffName: options?.staffName || 'Staff',
       timestamp: msgTs,
       authHeaders: headers,
     });
-    if (res.ok && isJsonContentResponse(res)) {
-      const data = await res.json().catch(() => ({}));
-      calibrateFromResponse(res, data);
-      const snap = readXadikHandshakeSnapshot();
-      const confirmedIso = maxIsoTimestamp(
-        data?.serverTime,
-        data?.xadikSync?.syncedAt,
-        getCalibratedNowIso()
-      );
-      if (snap?.widgetId || data?.xadikSync?.synced) {
-        persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
-        }
+
+    const snap = readXadikHandshakeSnapshot();
+    const confirmedIso = maxIsoTimestamp(
+      data?.serverTime,
+      data?.xadikSync?.syncedAt,
+      getCalibratedNowIso()
+    );
+    if (snap?.widgetId || data?.xadikSync?.synced) {
+      persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
       }
-      if (data?.conversation) {
-        const reconciled = reconcileUnifiedConversationFromServer(data.conversation);
-        const target = reconciled || localUpdated || data.conversation;
-        if (options?.staffName && target) {
-          return {
-            ...target,
-            takenOverBy: pickPreferredStaffName(options.staffName, target.takenOverBy) || options.staffName,
-            messages: (target.messages || []).map((m: any) =>
-              m?.id === msgId || m?.externalMessageId === msgId
-                ? {
-                    ...m,
-                    staffName: pickPreferredStaffName(m.staffName, options.staffName) || options.staffName,
-                    staffId: m.staffId || options.staffId,
-                  }
-                : m
-            ),
-          };
-        }
-        return target;
-      }
-    } else if (!localUpdated) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'রিপ্লাই পাঠানো ব্যর্থ');
     }
-  } catch (err) {
-    if (!localUpdated) throw err;
+
+    const baseReplyMs = Date.parse(returnedMsg?.timestamp || msgTs) || getCalibratedNowMs();
+    const lagFallbackResumeIso = new Date(baseReplyMs + 6 * 60_000).toISOString();
+    const confirmedAiResumeAt = serverConv?.aiResumeAt ?? lagFallbackResumeIso;
+
+    if (!backendPending) {
+      updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+        deliveryStatus:
+          returnedMsg?.deliveryStatus && returnedMsg.deliveryStatus !== 'pending'
+            ? returnedMsg.deliveryStatus
+            : 'sent',
+        deliveryError: null,
+        messengerDelivered: returnedMsg?.messengerDelivered ?? (data?.messengerSend?.ok ? true : undefined),
+        messengerError: null,
+        lastStaffReplyAt: returnedMsg?.timestamp || msgTs,
+        aiResumeAt: confirmedAiResumeAt,
+      });
+    }
+
+    const patchedServerConv: ChatBotConversation | null = serverConv
+      ? {
+          ...serverConv,
+          aiResumeAt: confirmedAiResumeAt,
+          lastStaffReplyAt: returnedMsg?.timestamp || msgTs,
+          messages: (serverConv.messages || []).map((m: any) =>
+            m?.id === msgId || m?.externalMessageId === msgId
+              ? {
+                  ...m,
+                  deliveryStatus: backendPending
+                    ? 'sending'
+                    : m.deliveryStatus && m.deliveryStatus !== 'pending'
+                      ? m.deliveryStatus
+                      : 'sent',
+                  ...(options?.staffName
+                    ? {
+                        staffName:
+                          pickPreferredStaffName(m.staffName, options.staffName) || options.staffName,
+                      }
+                    : {}),
+                  ...(options?.staffId && !m.staffId ? { staffId: options.staffId } : {}),
+                }
+              : m
+          ),
+        }
+      : null;
+
+    if (patchedServerConv) {
+      const reconciled = reconcileUnifiedConversationFromServer(patchedServerConv);
+      return reconciled || patchedServerConv;
+    }
+
+    const refreshedLocal = getUnifiedConversationById(conversationId);
+    if (refreshedLocal) {
+      return {
+        ...refreshedLocal,
+        aiResumeAt: confirmedAiResumeAt,
+        lastStaffReplyAt: msgTs,
+      };
+    }
+    throw createHttpStatusError('কথোপকথন পাওয়া যায়নি');
+  } catch (err: any) {
+    if (err?.conversation || typeof err?.status === 'number') {
+      throw err;
+    }
+    const errMsg = String(err?.message || 'নেটওয়ার্ক ত্রুটি — রিপ্লাই পাঠানো যায়নি');
+    const failedConv = updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+      deliveryStatus: 'failed',
+      deliveryError: errMsg,
+    });
+    throw createHttpStatusError(errMsg, undefined, failedConv);
   }
-  if (!localUpdated) throw new Error('কথোপকথন পাওয়া যায়নি');
-  return localUpdated;
 }
 
 export async function takeoverConversation(
   conversationId: string,
   staffName = 'Staff',
   mergedIds?: string[]
-): Promise<ChatBotConversation | null> {
+): Promise<ChatBotConversation> {
   const preConv = getUnifiedConversationById(conversationId);
-  const localUpdated = setUnifiedHumanTakeover(
-    conversationId,
-    true,
-    staffName,
-    preConv?.customerPhone
-  );
   const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
-  try {
-    const headers = await buildStaffAuthHeaders();
-    const results = await Promise.allSettled(
-      targetIds.map(async (tid) => {
-        const res = await backendFetch(
-          `/api/admin/chatbot/conversations/${encodeURIComponent(tid)}/takeover`,
-          { method: 'POST', headers }
-        );
-        if (res.ok && isJsonContentResponse(res)) {
-          const data = await res.json().catch(() => ({}));
-          calibrateFromResponse(res, data);
-          if (data?.conversation) return data.conversation as ChatBotConversation;
-        }
-        return null;
-      })
+  const primaryTargetId = targetIds[0] || conversationId;
+  const headers = await buildStaffAuthHeaders();
+  const res = await backendFetch(
+    `/api/admin/chatbot/conversations/${encodeURIComponent(primaryTargetId)}/takeover`,
+    { method: 'POST', headers },
+    HANDLER_ACTION_TIMEOUT_MS
+  );
+  if (!res.ok || !isJsonContentResponse(res)) {
+    let serverErr = '';
+    if (isJsonContentResponse(res)) {
+      const j = await res.json().catch(() => ({}));
+      serverErr = String(j?.message || j?.error || '').trim();
+    }
+    throw createHttpStatusError(
+      serverErr || `কথোপকথন নেওয়া যায়নি (HTTP ${res.status})`,
+      res.status
     );
-    void syncXadikStateToBackend({
-      conversationId: targetIds[0] || conversationId,
-      customerPhone: localUpdated?.customerPhone || preConv?.customerPhone,
-      customerName: localUpdated?.customerName || preConv?.customerName,
-      humanTakeover: true,
-      staffName,
-      authHeaders: headers,
-    });
-    let latestServerConv: ChatBotConversation | null = null;
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value) {
-        latestServerConv = reconcileUnifiedConversationFromServer(r.value) || r.value;
-      }
+  }
+  const data = await res.json().catch(() => ({}));
+  calibrateFromResponse(res, data);
+  const serverConv = data?.conversation as ChatBotConversation | undefined;
+  if (data?.ok === false || !serverConv || serverConv.humanTakeover !== true) {
+    throw createHttpStatusError('সার্ভার থেকে টেকওভার নিশ্চিত হয়নি', res.status);
+  }
+
+  if (targetIds.length > 1) {
+    void Promise.allSettled(
+      targetIds.slice(1).map((tid) =>
+        backendFetch(
+          `/api/admin/chatbot/conversations/${encodeURIComponent(tid)}/takeover`,
+          { method: 'POST', headers },
+          HANDLER_ACTION_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  setUnifiedHumanTakeover(conversationId, true, staffName, preConv?.customerPhone);
+  const reconciled =
+    reconcileUnifiedConversationFromServer(serverConv, { forceServerHumanState: true }) ||
+    serverConv;
+
+  void syncXadikStateToBackend({
+    conversationId: primaryTargetId,
+    customerPhone: reconciled.customerPhone || preConv?.customerPhone,
+    customerName: reconciled.customerName || preConv?.customerName,
+    humanTakeover: true,
+    staffName,
+    authHeaders: headers,
+  });
+
+  const snap = readXadikHandshakeSnapshot();
+  if (snap?.widgetId) {
+    persistMaxLastConfirmedAt(snap.widgetId, getCalibratedNowIso());
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
     }
-    const snap = readXadikHandshakeSnapshot();
-    if (snap?.widgetId && latestServerConv) {
-      persistMaxLastConfirmedAt(snap.widgetId, getCalibratedNowIso());
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
-      }
-    }
-    if (latestServerConv) return localUpdated || latestServerConv;
-  } catch {}
-  return localUpdated;
+  }
+  return reconciled;
 }
 
 export async function markConversationRead(
@@ -1237,66 +1373,83 @@ export async function releaseConversationToBot(
   mergedIds?: string[]
 ): Promise<ChatBotConversation> {
   const preConv = getUnifiedConversationById(conversationId);
-  const localUpdated = setUnifiedHumanTakeover(
-    conversationId,
-    false,
-    'Admin',
-    preConv?.customerPhone
-  );
   const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
-  try {
-    const headers = await buildStaffAuthHeaders();
-    const results = await Promise.allSettled(
-      targetIds.map(async (tid) => {
-        const res = await backendFetch(
-          `/api/admin/chatbot/conversations/${encodeURIComponent(tid)}/release`,
-          {
-            method: 'POST',
-            headers,
-          },
-          5_000
-        );
-        if (res.ok && isJsonContentResponse(res)) {
-          const data = await res.json().catch(() => ({}));
-          calibrateFromResponse(res, data);
-          return data?.conversation as ChatBotConversation | null;
-        }
-        return null;
-      })
+  const primaryTargetId = targetIds[0] || conversationId;
+  const headers = await buildStaffAuthHeaders();
+
+  const res = await backendFetch(
+    `/api/admin/chatbot/conversations/${encodeURIComponent(primaryTargetId)}/release`,
+    {
+      method: 'POST',
+      headers,
+    },
+    HANDLER_ACTION_TIMEOUT_MS
+  );
+
+  if (!res.ok || !isJsonContentResponse(res)) {
+    let serverErr = '';
+    if (isJsonContentResponse(res)) {
+      const j = await res.json().catch(() => ({}));
+      serverErr = String(j?.message || j?.error || '').trim();
+    }
+    throw createHttpStatusError(
+      serverErr || `AI চালু করা যায়নি (HTTP ${res.status})`,
+      res.status
     );
-    void syncXadikStateToBackend({
-      conversationId: targetIds[0] || conversationId,
-      customerPhone: localUpdated?.customerPhone || preConv?.customerPhone,
-      customerName: localUpdated?.customerName || preConv?.customerName,
-      humanTakeover: false,
-      staffName: 'Admin',
-      authHeaders: headers,
-    });
-    let reconciledConv: ChatBotConversation | null = null;
-    for (const r of results) {
-      if (r.status === 'fulfilled' && r.value) {
-        reconciledConv = reconcileUnifiedConversationFromServer(r.value) || r.value;
-      }
-    }
-    const snap = readXadikHandshakeSnapshot();
-    if (snap?.widgetId && reconciledConv) {
-      persistMaxLastConfirmedAt(snap.widgetId, getCalibratedNowIso());
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
-      }
-    }
-    if (reconciledConv) return reconciledConv;
-    if (!localUpdated) throw new Error('রিলিজ ব্যর্থ');
-  } catch (err) {
-    if (!localUpdated) throw err;
   }
-  if (!localUpdated) throw new Error('কথোপকথন পাওয়া যায়নি');
-  return localUpdated;
+
+  const data = await res.json().catch(() => ({}));
+  calibrateFromResponse(res, data);
+  const serverConv = data?.conversation as ChatBotConversation | undefined;
+  if (data?.ok === false || !serverConv || serverConv.humanTakeover === true) {
+    throw createHttpStatusError('সার্ভার থেকে AI সক্রিয় অবস্থা নিশ্চিত হয়নি', res.status);
+  }
+
+  if (targetIds.length > 1) {
+    void Promise.allSettled(
+      targetIds.slice(1).map((tid) =>
+        backendFetch(
+          `/api/admin/chatbot/conversations/${encodeURIComponent(tid)}/release`,
+          { method: 'POST', headers },
+          HANDLER_ACTION_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  // ONLY persist locally AFTER server 2xx confirms humanTakeover is off
+  setUnifiedHumanTakeover(conversationId, false, 'Admin', preConv?.customerPhone);
+  const reconciled =
+    reconcileUnifiedConversationFromServer(
+      { ...serverConv, humanTakeover: false, aiResumeAt: null, lastStaffReplyAt: null },
+      { forceServerHumanState: true }
+    ) || { ...serverConv, humanTakeover: false, aiResumeAt: null, lastStaffReplyAt: null };
+
+  void syncXadikStateToBackend({
+    conversationId: primaryTargetId,
+    customerPhone: reconciled.customerPhone || preConv?.customerPhone,
+    customerName: reconciled.customerName || preConv?.customerName,
+    humanTakeover: false,
+    staffName: 'Admin',
+    authHeaders: headers,
+  });
+
+  const snap = readXadikHandshakeSnapshot();
+  if (snap?.widgetId) {
+    persistMaxLastConfirmedAt(snap.widgetId, getCalibratedNowIso());
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+    }
+  }
+  return reconciled;
 }
 
 export interface AiProviderKeyStatus {
   provider: string;
   configured: boolean;
+  connected?: boolean;
+  hasKey?: boolean;
+  keyStatus?: string;
   maskedKey: string;
   updatedAt?: string;
   lastTestOk?: boolean | null;
@@ -1306,6 +1459,9 @@ export interface AiProviderKeyStatus {
   model?: string;
   isActive?: boolean;
   isOff?: boolean;
+  cooldownUntil?: number | string | null;
+  quotaCooldownUntil?: number | string | null;
+  quotaExhausted?: boolean;
 }
 
 export type AiAssistantProviderParam =
@@ -1359,6 +1515,67 @@ export async function saveAiAssistantProviderKey(payload: {
     maskedKey: String(data.maskedKey || ''),
     updatedAt: data.updatedAt,
   };
+}
+
+export async function deleteAiEngineConnection(
+  providerKey: string
+): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const key = String(providerKey || '').trim().toLowerCase();
+  if (!key || key === 'off') {
+    return { ok: false, error: 'অবৈধ ইঞ্জিন নির্বাচন' };
+  }
+  if (key === 'xadik_ai' || key === 'xadik') {
+    const res = await disconnectXadikStore();
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || res.message || 'XADIK সংযোগ মুছা যায়নি',
+      };
+    }
+    const prev = readXadikHandshakeSnapshot();
+    writeXadikHandshakeSnapshot({
+      checked: true,
+      enabled: false,
+      connected: false,
+      botOnline: false,
+      widgetId: '',
+      xadikConfirmed: false,
+      remoteStatus: 'disconnected',
+      apiKeyConfigured: Boolean(prev?.apiKeyConfigured),
+      apiKeyLast4: prev?.apiKeyLast4 || '',
+      healthChecked: false,
+      permissionsChecked: false,
+      lastSyncedAt: prev?.lastSyncedAt || null,
+      lastAttemptedUrl: prev?.lastAttemptedUrl || '',
+      lastError: '',
+    });
+    notifyAiBrainsUpdated();
+    return { ok: true, message: 'XADIK সংযোগ মুছে ফেলা হয়েছে' };
+  }
+
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await fetch(
+      buildBackendApiUrl(`/api/admin/ai-assistant/key/${encodeURIComponent(key)}`),
+      { method: 'DELETE', headers }
+    );
+    if (!res.ok || !isJsonContentResponse(res)) {
+      const data = await res.json().catch(() => ({}));
+      const msg =
+        res.status === 404
+          ? 'এই প্রোভাইডারের কী মুছার রুট এখনো সার্ভারে চালু নেই; নতুন কী দিয়ে পরিবর্তন করতে পারবেন।'
+          : data?.message || data?.error || 'সংযোগ মুছতে ব্যর্থ হয়েছে';
+      return { ok: false, error: msg };
+    }
+    const data = await res.json();
+    if (!data?.ok) {
+      return { ok: false, error: data?.message || data?.error || 'সংযোগ মুছতে ব্যর্থ হয়েছে' };
+    }
+    notifyAiBrainsUpdated();
+    return { ok: true, message: data?.message || 'সংযোগ ও API কী মুছে ফেলা হয়েছে' };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'সংযোগ মুছতে ব্যর্থ হয়েছে' };
+  }
 }
 
 export async function testAiAssistantConnection(payload: {

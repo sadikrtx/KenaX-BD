@@ -28,6 +28,7 @@ import type {
 } from '../types';
 import {
   mergeMessageReactions,
+  mergeMessageReceiptFields,
   toggleMessageReactionList,
 } from './chatMessageInteractions';
 
@@ -885,6 +886,8 @@ export function addUnifiedStaffReply(
     staffId?: string;
     replyTo?: MessageQuoteSnapshot;
     replyToMessageId?: string;
+    deliveryStatus?: ChatBotMessage['deliveryStatus'];
+    deliveryError?: string;
   }
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
@@ -901,6 +904,8 @@ export function addUnifiedStaffReply(
     options?.eventType === 'merchant_reply' ||
     options?.sourceBot === 'xadik_human' ||
     String(options?.sourceBotLabel || '').includes('মানুষ · XADIK');
+  const initialDeliveryStatus: ChatBotMessage['deliveryStatus'] =
+    options?.deliveryStatus || 'sending';
   const nextMsg: ChatBotMessage = {
     id: options?.messageId || `staff-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
     externalMessageId: options?.messageId || undefined,
@@ -913,7 +918,17 @@ export function addUnifiedStaffReply(
     staffName: isMerchantXadik ? staffName || 'XADIK' : staffName,
     ...(options?.staffId ? { staffId: options.staffId } : {}),
     imageUrl: imageUrl || undefined,
-    readStatus: 'read' as const,
+    deliveryStatus: initialDeliveryStatus,
+    syncStatus:
+      initialDeliveryStatus === 'sent' ||
+      initialDeliveryStatus === 'delivered' ||
+      initialDeliveryStatus === 'seen'
+        ? 'synced'
+        : initialDeliveryStatus === 'failed'
+          ? 'failed'
+          : 'sending',
+    ...(options?.deliveryError ? { deliveryError: options.deliveryError } : {}),
+    ...(initialDeliveryStatus === 'sent' ? { readStatus: 'sent' as const } : {}),
     timestamp: nowIso,
     ...(options?.replyTo
       ? {
@@ -945,6 +960,10 @@ export function addUnifiedStaffReply(
       { ...c, messages: mergedMessages },
       { staffName: isMerchantXadik ? staffName || 'XADIK' : staffName }
     );
+    const isConfirmedReply =
+      initialDeliveryStatus === 'sent' ||
+      initialDeliveryStatus === 'delivered' ||
+      initialDeliveryStatus === 'seen';
     const nextConv: ChatBotConversation = {
       ...c,
       humanTakeover: true,
@@ -955,6 +974,7 @@ export function addUnifiedStaffReply(
       ...(seenEntry?.lastSeenIso ? { lastSeenAt: seenEntry.lastSeenIso } : {}),
       takenOverBy: preferredTakenOverBy || staffName,
       takenOverAt: c.takenOverAt || nowIso,
+      ...(isConfirmedReply ? { lastStaffReplyAt: nowIso } : {}),
       messages: mergedMessages,
       updatedAt: nowIso,
     };
@@ -962,6 +982,82 @@ export function addUnifiedStaffReply(
     return nextConv;
   });
   saveUnifiedBotConversations(nextList);
+  return updatedPrimary;
+}
+
+/**
+ * Updates persisted delivery status (`sending` | `failed` | `sent`) on a specific staff message
+ * so failed or pending replies survive reloads honestly and retries overwrite cleanly.
+ */
+export function updateUnifiedStaffMessageDelivery(
+  convId: string,
+  messageId: string,
+  patch: {
+    deliveryStatus: ChatBotMessage['deliveryStatus'];
+    deliveryError?: string | null;
+    messengerDelivered?: boolean;
+    messengerError?: string | null;
+    timestamp?: string;
+    aiResumeAt?: string | number | null;
+    lastStaffReplyAt?: string | null;
+  }
+): ChatBotConversation | null {
+  if (!convId || !messageId) return null;
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, convId);
+  const firstIdx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (firstIdx < 0) return null;
+  let updatedPrimary: ChatBotConversation | null = null;
+  let changed = false;
+  const nextList = list.map((c, i) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    let msgChanged = false;
+    const nextMsgs = (c.messages || []).map((m) => {
+      if (m.id !== messageId && m.externalMessageId !== messageId) return m;
+      msgChanged = true;
+      const nextStatus = patch.deliveryStatus;
+      const nextSync =
+        nextStatus === 'failed'
+          ? 'failed'
+          : nextStatus === 'sending' || nextStatus === 'pending'
+            ? 'sending'
+            : 'synced';
+      const nextMsg: ChatBotMessage = {
+        ...m,
+        deliveryStatus: nextStatus,
+        syncStatus: nextSync,
+        ...(nextStatus === 'sent' && !m.readStatus ? { readStatus: 'sent' as const } : {}),
+        ...(typeof patch.messengerDelivered === 'boolean'
+          ? { messengerDelivered: patch.messengerDelivered }
+          : {}),
+        ...(patch.timestamp ? { timestamp: patch.timestamp } : {}),
+      };
+      if (nextStatus !== 'failed') {
+        delete nextMsg.deliveryError;
+        delete nextMsg.messengerError;
+        if (nextStatus === 'sending' || nextStatus === 'pending') {
+          delete nextMsg.readStatus;
+        }
+      } else {
+        if (patch.deliveryError) nextMsg.deliveryError = patch.deliveryError;
+        if (patch.messengerError) nextMsg.messengerError = patch.messengerError;
+      }
+      return nextMsg;
+    });
+    if (!msgChanged && patch.aiResumeAt === undefined && patch.lastStaffReplyAt === undefined) {
+      return c;
+    }
+    changed = true;
+    const nextConv: ChatBotConversation = {
+      ...c,
+      messages: nextMsgs,
+      ...(patch.aiResumeAt !== undefined ? { aiResumeAt: patch.aiResumeAt } : {}),
+      ...(patch.lastStaffReplyAt !== undefined ? { lastStaffReplyAt: patch.lastStaffReplyAt } : {}),
+    };
+    if (i === firstIdx) updatedPrimary = nextConv;
+    return nextConv;
+  });
+  if (changed) saveUnifiedBotConversations(nextList);
   return updatedPrimary;
 }
 
@@ -1072,6 +1168,7 @@ export function recordUnifiedMerchantReply(params: {
     sourceBotLabel: 'মানুষ · XADIK',
     eventType: params.eventType || 'merchant_reply',
     timestamp: params.timestamp,
+    deliveryStatus: 'sent',
   });
 }
 
@@ -1123,6 +1220,7 @@ export function setUnifiedHumanTakeover(
       ...(seenEntry?.lastSeenIso ? { lastSeenAt: seenEntry.lastSeenIso } : {}),
       takenOverBy: nextTakenOverBy,
       takenOverAt: takeover ? (c.humanTakeover && c.takenOverAt ? c.takenOverAt : nowIso) : undefined,
+      ...(!takeover ? { aiResumeAt: null, lastStaffReplyAt: null } : {}),
       updatedAt: nowIso,
     });
     if (i === firstIdx) updatedPrimary = nextConv;
@@ -1470,7 +1568,8 @@ export function setUnifiedCustomerBlocked(
 }
 
 export function reconcileUnifiedConversationFromServer(
-  serverConv: ChatBotConversation
+  serverConv: ChatBotConversation,
+  options?: { forceServerHumanState?: boolean }
 ): ChatBotConversation | null {
   if (!serverConv || !serverConv.id) return null;
   const list = loadUnifiedBotConversations();
@@ -1490,7 +1589,10 @@ export function reconcileUnifiedConversationFromServer(
     if (!isThreadMatchedBySelector(c, selector)) return c;
     found = true;
     const localMs = Date.parse(c.updatedAt || c.createdAt || '') || 0;
-    const preferLocalHumanState = localMs > serverMs;
+    const preferLocalHumanState = !options?.forceServerHumanState && localMs > serverMs;
+    const effectiveHumanTakeover = preferLocalHumanState
+      ? Boolean(c.humanTakeover)
+      : Boolean(serverConv.humanTakeover);
     const mergedMessages = dedupeConversationMessages([
       ...(c.messages || []),
       ...(serverConv.messages || []),
@@ -1506,21 +1608,28 @@ export function reconcileUnifiedConversationFromServer(
           ...serverConv,
           id: c.id === serverConv.id ? serverConv.id : c.id,
           ...(resolvedPic ? { profilePictureUrl: resolvedPic } : {}),
-          humanTakeover: preferLocalHumanState ? Boolean(c.humanTakeover) : Boolean(serverConv.humanTakeover),
+          humanTakeover: effectiveHumanTakeover,
           humanRequested: preferLocalHumanState ? Boolean(c.humanRequested) : Boolean(serverConv.humanRequested),
           aiEnabled: preferLocalHumanState ? c.aiEnabled : serverConv.aiEnabled,
-          takenOverBy:
-            (preferLocalHumanState ? c.humanTakeover : serverConv.humanTakeover)
-              ? pickPreferredStaffName(
-                  c.takenOverBy,
-                  serverConv.takenOverBy,
-                  ...mergedMessages
-                    .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
-                    .map((m) => m.staffName)
-                    .reverse()
-                )
-              : undefined,
-          takenOverAt: preferLocalHumanState ? c.takenOverAt : serverConv.takenOverAt,
+          takenOverBy: effectiveHumanTakeover
+            ? pickPreferredStaffName(
+                c.takenOverBy,
+                serverConv.takenOverBy,
+                ...mergedMessages
+                  .filter((m) => m.sender === 'staff' || m.senderType === 'staff')
+                  .map((m) => m.staffName)
+                  .reverse()
+              )
+            : undefined,
+          takenOverAt: effectiveHumanTakeover
+            ? (preferLocalHumanState ? c.takenOverAt : serverConv.takenOverAt)
+            : undefined,
+          aiResumeAt: effectiveHumanTakeover
+            ? (serverConv.aiResumeAt ?? c.aiResumeAt)
+            : null,
+          lastStaffReplyAt: effectiveHumanTakeover
+            ? (serverConv.lastStaffReplyAt ?? c.lastStaffReplyAt)
+            : null,
           messages: mergedMessages.slice(-80),
           updatedAt:
             serverMs >= localMs && serverConv.updatedAt
@@ -1641,6 +1750,7 @@ function isCanonicalServerMessage(m: ChatBotMessage & { eventId?: string }): boo
 export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBotMessage[] {
   const out: ChatBotMessage[] = [];
   const seenIds = new Set<string>();
+  const outIdxByKey = new Map<string, number>();
   const seenPairs = new Map<string, { custIdx: number; botIdx: number }>();
   const norm = (s?: string) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
 
@@ -1655,7 +1765,37 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
     const m = msgs[i];
     if (!m) continue;
     const keys = getMsgKeys(m);
-    if (keys.some((k) => seenIds.has(k))) continue;
+    const hitKey = keys.find((k) => seenIds.has(k));
+    if (hitKey !== undefined) {
+      const hitIdx = outIdxByKey.get(hitKey);
+      if (hitIdx !== undefined && out[hitIdx]) {
+        const prev = out[hitIdx];
+        const receiptFields = mergeMessageReceiptFields(prev, m);
+        const mergedReactions = mergeMessageReactions(prev.messageReactions, m.messageReactions);
+        const prevErr = prev.deliveryError || prev.messengerError;
+        const nextErr = m.deliveryError || m.messengerError;
+        const nextMerged: ChatBotMessage = {
+          ...prev,
+          ...m,
+          text: norm(m.text).length >= norm(prev.text).length ? m.text : prev.text,
+          staffName: pickPreferredStaffName(m.staffName, prev.staffName),
+          ...receiptFields,
+          ...(mergedReactions.length > 0 ? { messageReactions: mergedReactions } : {}),
+        };
+        if (receiptFields.deliveryStatus === 'failed') {
+          if (nextErr || prevErr) nextMerged.deliveryError = nextErr || prevErr;
+        } else {
+          delete nextMerged.deliveryError;
+          delete nextMerged.messengerError;
+        }
+        out[hitIdx] = nextMerged;
+        keys.forEach((k) => {
+          seenIds.add(k);
+          outIdxByKey.set(k, hitIdx);
+        });
+      }
+      continue;
+    }
 
     const mNorm = norm(m.text);
     const mMs = Date.parse(m.timestamp || '') || 0;
@@ -1860,14 +2000,21 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           String(m.sourceBotLabel || '').includes('মানুষ · XADIK') || m.sourceBot === 'xadik_human'
             ? 'মানুষ · XADIK'
             : m.sourceBotLabel || existing.sourceBotLabel,
+        ...mergeMessageReceiptFields(existing, m),
       };
-      keys.forEach((k) => seenIds.add(k));
+      keys.forEach((k) => {
+        seenIds.add(k);
+        outIdxByKey.set(k, dupIdx);
+      });
       continue;
     }
 
-    keys.forEach((k) => seenIds.add(k));
     out.push(m);
     const pushedIdx = out.length - 1;
+    keys.forEach((k) => {
+      seenIds.add(k);
+      outIdxByKey.set(k, pushedIdx);
+    });
     if (m.sender === 'bot' && mNorm && pushedIdx > 0 && out[pushedIdx - 1]?.sender === 'customer') {
       const prevCustNorm = norm(out[pushedIdx - 1].text);
       if (prevCustNorm) {
@@ -2110,6 +2257,7 @@ function mergeMessagesPreservingFullText(
               : pm.timestamp || nm.timestamp,
           sourceBot: nm.sourceBot || pm.sourceBot,
           sourceBotLabel: nm.sourceBotLabel || pm.sourceBotLabel,
+          ...mergeMessageReceiptFields(pm, nm),
         },
         pm
       );
@@ -2260,7 +2408,17 @@ export function mergeConversationsWithUnified(
                   ...staffMsgNames
                 )
               : undefined,
-            takenOverAt: preferLocalHumanState ? prev.takenOverAt : item.takenOverAt,
+            takenOverAt: effectiveHumanTakeover
+              ? (preferLocalHumanState ? prev.takenOverAt : item.takenOverAt)
+              : undefined,
+            aiResumeAt: effectiveHumanTakeover
+              ? (item.aiResumeAt !== undefined && item.aiResumeAt !== null && item.aiResumeAt !== ''
+                  ? item.aiResumeAt
+                  : prev.aiResumeAt ?? item.aiResumeAt)
+              : null,
+            lastStaffReplyAt: effectiveHumanTakeover
+              ? (item.lastStaffReplyAt ?? prev.lastStaffReplyAt)
+              : null,
             unreadCount: item.unreadCount ?? prev.unreadCount ?? 0,
             customerBlocked: item.customerBlocked ?? prev.customerBlocked ?? false,
             postImageUrl: item.postImageUrl || prev.postImageUrl,

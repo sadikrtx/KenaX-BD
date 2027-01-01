@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type {
   AiBrainConfig,
+  AiRotationEngineKey,
   ChatBotAutoHandoverConfig,
   ChatBotCommentRule,
   ChatBotHumanConversationConfig,
@@ -25,6 +26,7 @@ import type {
   ChatBotToneConfig,
   ChatBotWorkingHoursConfig,
   Coupon,
+  EngineEnabledMap,
   Order,
   OrderStatus,
   Product,
@@ -54,6 +56,7 @@ import {
 import {
   AI_BRAINS_UPDATED_EVENT,
   activateAiEngineApi,
+  deleteAiEngineConnection,
   fetchAiAssistantKeyStatus,
   fetchChatBotOverview,
   purgeAllChatBotTestDataApi,
@@ -69,7 +72,17 @@ import {
   getEngineMeta,
 } from '../../lib/aiEngineRegistry';
 import {
+  canToggleEngineEnabled,
+  getRotationKeyForEngine,
+  isEngineTruthfullyConnected,
+  normalizeEngineEnabled,
+  resolveEffectiveActiveEngineKey,
+  resolveEngineCooldownRemainingMs,
+  ROTATION_ENGINE_META,
+} from '../../lib/aiEngineRotation';
+import {
   readAiKeyStatusSnapshot,
+  readXadikHandshakeSnapshot,
   writeAiKeyStatusSnapshot,
 } from '../../lib/aiStatusSnapshot';
 import {
@@ -177,6 +190,7 @@ interface SettingsDraft {
   aiBotAutoHandover: ChatBotAutoHandoverConfig;
   aiBotActiveBrainId: string;
   aiBotProfiles: Record<string, ChatBotProfileConfig>;
+  engineEnabled: EngineEnabledMap;
 }
 
 function buildSettingsDraft(siteSettings: SiteSettings): SettingsDraft {
@@ -200,6 +214,7 @@ function buildSettingsDraft(siteSettings: SiteSettings): SettingsDraft {
       siteSettings.aiBotActiveBrainId ||
       (siteSettings.aiBotEnabled === false ? 'brain-off' : 'brain-kenax-default'),
     aiBotProfiles: { ...(siteSettings.aiBotProfiles || {}) },
+    engineEnabled: normalizeEngineEnabled(siteSettings.engineEnabled),
   };
 }
 
@@ -289,6 +304,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   const [testingConnection, setTestingConnection] = useState(false);
   const [purgingTestData, setPurgingTestData] = useState(false);
   const [activatingEngineId, setActivatingEngineId] = useState<string | null>(null);
+  const [togglingEngineKey, setTogglingEngineKey] = useState<AiRotationEngineKey | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const activeTabBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -443,8 +459,11 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             {};
           const isBuiltIn = spec.isBuiltIn;
           const isOff = Boolean(spec.isOff);
-          const hasKey = Boolean(st.configured || st.hasKey);
-          const isConnected = isOff ? true : spec.isWidget ? Boolean(st.connected) : isBuiltIn || hasKey;
+          const hasKey = Boolean(
+            (st.hasKey || st.configured) &&
+              String(st.maskedKey || '').trim() !== 'Built-in KenaX engine'
+          );
+          const isConnected = isOff ? true : spec.isWidget ? Boolean(st.connected) : hasKey;
           const isActive = activeEngineProvider === spec.key;
           return {
             id: spec.brainId,
@@ -679,11 +698,16 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       }
       const nextBrainId = res.activeEngine?.activeBrainId || spec.brainId;
       const nextEnabled = spec.key !== 'off';
+      const rotKey = getRotationKeyForEngine(spec.key);
+      const nextEngineEnabled: EngineEnabledMap = rotKey
+        ? { ...normalizeEngineEnabled(draft.engineEnabled), [rotKey]: true }
+        : normalizeEngineEnabled(draft.engineEnabled);
       setDraft((prev) => {
         const synced = {
           ...prev,
           aiBotEnabled: nextEnabled,
           aiBotActiveBrainId: nextBrainId,
+          engineEnabled: nextEngineEnabled,
         };
         setSavedSnapshot(JSON.stringify(synced));
         return synced;
@@ -692,6 +716,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         ...siteSettings,
         aiBotEnabled: nextEnabled,
         aiBotActiveBrainId: nextBrainId,
+        engineEnabled: nextEngineEnabled,
         aiAssistantSettings: {
           enabled: nextEnabled,
           provider: spec.frontendKey,
@@ -711,6 +736,12 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
           customApiEndpoint: siteSettings.aiAssistantSettings?.customApiEndpoint,
         },
       });
+      await saveChatBotSettingsApi({
+        aiBotEnabled: nextEnabled,
+        aiBotActiveBrainId: nextBrainId,
+        engineEnabled: nextEngineEnabled,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
       await loadOverview();
       const okMsg = res.message || `${spec.labelBn} এখন সক্রিয় ইঞ্জিন`;
       flashBanner('ok', okMsg);
@@ -721,6 +752,218 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
       return { ok: false, message: errMsg };
     } finally {
       setActivatingEngineId(null);
+    }
+  };
+
+  const handleToggleEngineEnabled = async (
+    targetKey: AiRotationEngineKey,
+    nextEnabled: boolean
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const currentEnabled = normalizeEngineEnabled(draft.engineEnabled);
+    const isGlobalOffMode =
+      draft.aiBotEnabled === false ||
+      draft.aiBotActiveBrainId === 'brain-off' ||
+      Boolean(overview?.activeEngine?.isOff);
+
+    const guard = canToggleEngineEnabled(currentEnabled, targetKey, nextEnabled, {
+      isGlobalOffMode,
+    });
+    if (!guard.allowed) {
+      const msg = guard.message || 'কমপক্ষে একটি ইঞ্জিন চালু রাখুন';
+      flashBanner('err', msg);
+      return { ok: false, error: msg };
+    }
+
+    const prevDraft = draft;
+    const prevSavedSnapshot = savedSnapshot;
+    const nextEngineEnabled: EngineEnabledMap = {
+      ...currentEnabled,
+      [targetKey]: nextEnabled,
+    };
+
+    const xadikSnap = readXadikHandshakeSnapshot();
+    const candidateEngines = AI_ENGINE_LIST.map((spec) => {
+      const found = brains.find(
+        (b) => b.id === spec.brainId || getEngineMeta(b.provider || b.id).key === spec.key
+      );
+      const ks =
+        aiKeyStatuses[spec.key] ||
+        aiKeyStatuses[spec.frontendKey] ||
+        aiKeyStatuses[spec.brainId];
+      const isConnected = isEngineTruthfullyConnected(spec.key, {
+        brain: found,
+        keyStatus: ks,
+        xadikSnapConnected: Boolean(spec.isWidget && xadikSnap?.connected),
+      });
+      const cooldownRemainingMs = resolveEngineCooldownRemainingMs(spec.key, {
+        brain: found,
+        keyStatus: ks,
+        cooldownsMap: overview?.cooldowns,
+      });
+      return {
+        registryKey: spec.key,
+        brainId: spec.brainId,
+        isConnected,
+        isOff: Boolean(spec.isOff),
+        cooldownRemainingMs,
+        quotaExhausted: Boolean(found?.quotaExhausted || ks?.quotaExhausted),
+      };
+    });
+
+    const currentEffectiveKey = resolveEffectiveActiveEngineKey({
+      engines: candidateEngines,
+      engineEnabled: currentEnabled,
+      isGlobalOffMode,
+      preferredActiveKey: getEngineMeta(
+        overview?.activeEngine?.activeProvider ||
+          activeBrain?.provider ||
+          draft.aiBotActiveBrainId
+      ).key,
+    });
+
+    const nextEffectiveKey = !isGlobalOffMode
+      ? resolveEffectiveActiveEngineKey({
+          engines: candidateEngines,
+          engineEnabled: nextEngineEnabled,
+          isGlobalOffMode: false,
+          preferredActiveKey:
+            currentEffectiveKey && !getRotationKeyForEngine(currentEffectiveKey)
+              ? currentEffectiveKey
+              : undefined,
+        })
+      : 'off';
+
+    const nextActiveSpec =
+      nextEffectiveKey && nextEffectiveKey !== 'off'
+        ? getEngineMeta(nextEffectiveKey)
+        : null;
+    const activeNeedsMove =
+      !isGlobalOffMode &&
+      nextActiveSpec &&
+      nextActiveSpec.key !== currentEffectiveKey;
+    const nextActiveBrainId = activeNeedsMove
+      ? nextActiveSpec.brainId
+      : draft.aiBotActiveBrainId;
+
+    setTogglingEngineKey(targetKey);
+    const optimisticDraft: SettingsDraft = {
+      ...draft,
+      engineEnabled: nextEngineEnabled,
+      aiBotActiveBrainId: nextActiveBrainId,
+    };
+    setDraft(optimisticDraft);
+    setSavedSnapshot((prevSnap) => {
+      try {
+        const parsed = JSON.parse(prevSnap);
+        return JSON.stringify({
+          ...parsed,
+          engineEnabled: nextEngineEnabled,
+          ...(activeNeedsMove ? { aiBotActiveBrainId: nextActiveBrainId } : {}),
+        });
+      } catch {
+        return JSON.stringify(optimisticDraft);
+      }
+    });
+
+    try {
+      const nowIso = new Date().toISOString();
+      const nextSettings: SiteSettings = {
+        ...siteSettings,
+        engineEnabled: nextEngineEnabled,
+        aiBotActiveBrainId: nextActiveBrainId,
+        ...(activeNeedsMove && nextActiveSpec
+          ? {
+              aiAssistantSettings: {
+                enabled: siteSettings.aiAssistantSettings?.enabled ?? true,
+                provider: nextActiveSpec.frontendKey,
+                model:
+                  draft.aiBotProfiles[nextActiveSpec.brainId]?.model ||
+                  nextActiveSpec.defaultModel,
+                assistantName:
+                  siteSettings.aiAssistantSettings?.assistantName || draft.aiBotName,
+                welcomeMessage:
+                  siteSettings.aiAssistantSettings?.welcomeMessage ||
+                  draft.aiBotWelcomeMessage ||
+                  '',
+                systemPrompt:
+                  siteSettings.aiAssistantSettings?.systemPrompt ?? draft.aiBotPrompt,
+                knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase || '',
+                temperature: siteSettings.aiAssistantSettings?.temperature ?? 0.4,
+                maxTokens: siteSettings.aiAssistantSettings?.maxTokens ?? 700,
+                imageUnderstanding:
+                  siteSettings.aiAssistantSettings?.imageUnderstanding ?? false,
+                productRecommendations:
+                  siteSettings.aiAssistantSettings?.productRecommendations ?? true,
+                autoEscalateHuman:
+                  siteSettings.aiAssistantSettings?.autoEscalateHuman ?? true,
+                typingIndicator:
+                  siteSettings.aiAssistantSettings?.typingIndicator ?? true,
+                autoReplyOnStorefront:
+                  siteSettings.aiAssistantSettings?.autoReplyOnStorefront !== false,
+                customApiEndpoint:
+                  siteSettings.aiAssistantSettings?.customApiEndpoint,
+              },
+            }
+          : {}),
+      };
+
+      await onUpdateSettings(nextSettings);
+      await saveChatBotSettingsApi({
+        engineEnabled: nextEngineEnabled,
+        aiBotActiveBrainId: nextActiveBrainId,
+        updatedAt: nowIso,
+      }).catch(() => {});
+
+      if (activeNeedsMove && nextActiveSpec) {
+        const nextModel =
+          draft.aiBotProfiles[nextActiveSpec.brainId]?.model ||
+          nextActiveSpec.defaultModel;
+        await activateAiEngineApi({
+          provider: nextActiveSpec.key,
+          model: nextModel,
+        }).catch(() => {});
+        await loadOverview().catch(() => {});
+      }
+
+      const engineLabel = ROTATION_ENGINE_META[targetKey].displayName;
+      flashBanner(
+        'ok',
+        nextEnabled
+          ? `${engineLabel} চালু করা হয়েছে`
+          : activeNeedsMove && nextActiveSpec
+            ? `${engineLabel} বন্ধ করা হয়েছে · সক্রিয় এখন ${nextActiveSpec.labelBn}`
+            : `${engineLabel} বন্ধ করা হয়েছে`
+      );
+      return { ok: true };
+    } catch (err: any) {
+      setDraft(prevDraft);
+      setSavedSnapshot(prevSavedSnapshot);
+      const errMsg = err?.message || 'ইঞ্জিন টগল সংরক্ষণ করা যায়নি';
+      flashBanner('err', errMsg);
+      return { ok: false, error: errMsg };
+    } finally {
+      setTogglingEngineKey(null);
+    }
+  };
+
+  const handleDeleteEngineConnection = async (
+    providerKey: string
+  ): Promise<{ ok: boolean; error?: string; message?: string }> => {
+    try {
+      const res = await deleteAiEngineConnection(providerKey);
+      if (!res.ok) {
+        const msg = res.error || 'সংযোগ মুছে ফেলা যায়নি';
+        flashBanner('err', msg);
+        return { ok: false, error: msg };
+      }
+      await loadOverview().catch(() => {});
+      const okMsg = res.message || 'সংযোগ মুছে ফেলা হয়েছে';
+      flashBanner('ok', okMsg);
+      return { ok: true, message: okMsg };
+    } catch (err: any) {
+      const msg = err?.message || 'সংযোগ মুছে ফেলা যায়নি';
+      flashBanner('err', msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -767,6 +1010,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         .join('\n\n');
 
       const nextEnabled = activeSpec.key === 'off' ? false : draft.aiBotEnabled;
+      const nextEngineEnabled = normalizeEngineEnabled(draft.engineEnabled);
       const nextSettings: SiteSettings = {
         ...siteSettings,
         aiBotEnabled: nextEnabled,
@@ -779,6 +1023,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         aiBotAutoHandover: normalizeAutoHandoverConfig(draft.aiBotAutoHandover),
         aiBotActiveBrainId: draft.aiBotActiveBrainId,
         aiBotProfiles: draft.aiBotProfiles,
+        engineEnabled: nextEngineEnabled,
         aiBotPromptLastSavedAt: nowIso,
         aiAssistantSettings: {
           enabled: nextEnabled,
@@ -812,6 +1057,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         aiBotAutoHandover: normalizeAutoHandoverConfig(draft.aiBotAutoHandover),
         aiBotActiveBrainId: draft.aiBotActiveBrainId,
         aiBotProfiles: draft.aiBotProfiles,
+        engineEnabled: nextEngineEnabled,
         profileTemplates: nextTemplates,
         knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase || '',
         updatedAt: nowIso,
@@ -1224,6 +1470,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                 <ChatBotSettingsPanel
                   brains={brains}
                   aiKeyStatuses={aiKeyStatuses}
+                  engineCooldowns={overview?.cooldowns}
                   siteSettings={siteSettings}
                   products={products}
                   currentStaff={currentStaff}
@@ -1248,6 +1495,9 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                   onPurgeAllTestData={handlePurgeAllTestData}
                   onActivateEngine={handleActivateEngine}
                   activatingEngineId={activatingEngineId}
+                  onToggleEngineEnabled={handleToggleEngineEnabled}
+                  togglingEngineKey={togglingEngineKey}
+                  onDeleteEngineConnection={handleDeleteEngineConnection}
                 />
               )}
 

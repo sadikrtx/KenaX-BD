@@ -346,6 +346,29 @@ export class ChatBotServerStore {
     return true;
   }
 
+  public clearBrainSecretKey(brainId: string): boolean {
+    const brains = this.listBrains();
+    const idx = brains.findIndex((b) => b.id === brainId);
+    const secrets = this.readSecrets();
+    const hadSecret = Boolean(secrets[brainId]);
+    if (hadSecret) {
+      delete secrets[brainId];
+      this.writeSecrets(secrets);
+    }
+    if (idx >= 0) {
+      const prev = brains[idx];
+      brains[idx] = {
+        ...prev,
+        hasKey: false,
+        maskedKey: undefined,
+        isConnected: false,
+        updatedAt: new Date().toISOString(),
+      };
+      this.writeJsonAtomic(this.brainsFile, brains);
+    }
+    return hadSecret || idx >= 0;
+  }
+
   // --------------------------------------------------------------------------
   // CHAT BOT DATA STATE (Conversations, Memory, Unanswered, Q&A, Rules, Retention)
   // --------------------------------------------------------------------------

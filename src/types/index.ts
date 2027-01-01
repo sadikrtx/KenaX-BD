@@ -2148,6 +2148,7 @@ export interface SiteSettings {
   aiBotOrderFlow?: ChatBotOrderFlowConfig;
   aiBotActiveBrainId?: string;
   aiBotProfiles?: Record<string, ChatBotProfileConfig>;
+  engineEnabled?: EngineEnabledMap;
   aiBotAutoHandover?: ChatBotAutoHandoverConfig;
   aiBotTone?: ChatBotToneConfig;
   aiBotCommentRules?: ChatBotCommentRule[];
@@ -2666,6 +2667,14 @@ export type AiBrainProvider =
   | 'off';
 export type AiBrainConnectionMethod = 'server_env' | 'api_key' | 'custom_endpoint' | 'widget' | 'none';
 
+export type AiRotationEngineKey = 'xadik' | 'gemini' | 'builtin';
+
+export interface EngineEnabledMap {
+  xadik: boolean;
+  gemini: boolean;
+  builtin: boolean;
+}
+
 export interface AiBrainConfig {
   id: string;
   name: string;
@@ -2687,6 +2696,9 @@ export interface AiBrainConfig {
   isBuiltIn?: boolean;
   widgetId?: string;
   botOnline?: boolean;
+  cooldownUntil?: number | string | null;
+  quotaCooldownUntil?: number | string | null;
+  quotaExhausted?: boolean;
   lastTestedAt?: string;
   lastTestOk?: boolean;
   lastTestMessage?: string;
@@ -2791,8 +2803,11 @@ export interface ChatBotMessage {
   seq?: number;
   syncStatus?: string;
   readStatus?: 'sent' | 'delivered' | 'read';
-  /** Optional honest per-message delivery/read receipt fields (Prompt 123). */
-  deliveryStatus?: 'sending' | 'sent' | 'delivered' | 'seen' | 'failed';
+  /** Optional honest per-message delivery/read receipt fields (Prompt 123 & 128). */
+  deliveryStatus?: 'sending' | 'pending' | 'sent' | 'delivered' | 'seen' | 'failed';
+  deliveryError?: string;
+  messengerDelivered?: boolean;
+  messengerError?: string;
   deliveredAt?: string;
   readAt?: string;
   seenAt?: string;
@@ -2977,6 +2992,9 @@ export interface ChatBotConversation {
   aiEnabled?: boolean;
   takenOverBy?: string;
   takenOverAt?: string;
+  /** Backend-provided ISO timestamp or epoch ms when AI auto-resumes after human takeover (Worker v62+). */
+  aiResumeAt?: string | number | null;
+  lastStaffReplyAt?: string | null;
   isTest?: boolean;
   messages: ChatBotMessage[];
   sessionMemory: ChatBotSessionMemory;
