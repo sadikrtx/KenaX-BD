@@ -600,6 +600,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const menuRef = useRef<HTMLDivElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
   const requestSeqRef = useRef(0);
+  // v27: a slow load must not be discarded forever just because a newer
+  // poll started; apply any result newer than the last APPLIED one.
+  const lastAppliedSeqRef = useRef(0);
   const syncInFlightRef = useRef(false);
   const didInitialAutoSelectRef = useRef(false);
   const mountTimeMsRef = useRef<number>(Date.now());
@@ -730,7 +733,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         filter: 'all',
         includeTest: isPreviewEnvironment(),
       });
-      if (seq !== requestSeqRef.current) return;
+      if (seq <= lastAppliedSeqRef.current) return;
+      lastAppliedSeqRef.current = seq;
       const list = mergeDuplicateCustomerThreads(res.items || []);
       const allowSoundThisPass = hasHydratedServerOnceRef.current;
       hasHydratedServerOnceRef.current = true;
@@ -871,7 +875,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     } catch {
       // Hold last valid snapshot on transient fetch errors to avoid count flicker
     } finally {
-      if (seq === requestSeqRef.current && !opts?.silent) {
+      if (seq >= lastAppliedSeqRef.current && !opts?.silent) {
         setLoading(false);
       }
     }

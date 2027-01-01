@@ -52,6 +52,13 @@ export function getServerStaffToken(): string | null {
  * server-issued HMAC staff token when running against the local Express dev server.
  * NEVER sends spoofable `x-staff-role` or `x-staff-email` headers.
  */
+// v27: authStateReady() may never settle in some browser profiles (blocked
+// IndexedDB persistence). Racing it 3s on EVERY call made each inbox load
+// wait 3s x3 (initial headers + backendFetch 401 retry + caller 401 retry),
+// slower than the panel's 5-6s poll, so the request-sequence guard
+// discarded every load and the pre-pic cached snapshot stayed forever
+// (comment S initial + unknown post). Wait at most once per minute.
+let authReadyWaitUntil = 0;
 export async function getStaffAuthBearerToken(
   firebaseAuth?: Auth | null,
   forceRefresh = false
@@ -64,9 +71,10 @@ export async function getStaffAuthBearerToken(
     // loaded and the inbox poll/profile-pic backfill never triggered.
     // Bounded so a genuinely signed-out session is not blocked for long;
     // after the first resolution authStateReady() settles immediately.
-    if (firebaseAuth && !firebaseAuth.currentUser) {
+    if (firebaseAuth && !firebaseAuth.currentUser && Date.now() >= authReadyWaitUntil) {
       const authStateReady = (firebaseAuth as any).authStateReady;
       if (typeof authStateReady === 'function') {
+        authReadyWaitUntil = Date.now() + 60_000;
         await Promise.race([
           authStateReady.call(firebaseAuth),
           new Promise((resolve) => setTimeout(resolve, 3000)),

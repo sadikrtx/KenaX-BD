@@ -205,7 +205,8 @@ const backendFetch = async (
     if (
       res.status === 401 &&
       (method === 'GET' || method === 'HEAD') &&
-      input.startsWith('/api/admin/')
+      input.startsWith('/api/admin/') &&
+      headers?.get('Authorization')
     ) {
       try {
         const fresh = await buildStaffAuthHeaders({}, true);
@@ -472,7 +473,7 @@ export async function recordBotOrderLink(payload: {
 // pic map (id/commentId/commenterId/PSID -> CDN URL) into any item that
 // has no picture yet. Throttled + localStorage-cached; never overwrites
 // an existing picture, never touches unread/timestamps.
-const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v3';
+const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v4';
 type CommentPostContext = {
   postId?: string; postTitle?: string; postMessage?: string; postImageUrl?: string;
   postUrl?: string; commentUrl?: string; postLikeCount?: number; postCommentCount?: number;
@@ -503,19 +504,26 @@ function readCachedProfilePicMap(): ProfilePicMapData {
   } catch {}
   return { pics: {}, posts: {} };
 }
-function refreshProfilePicMapInBackground(): void {
-  if (typeof window === 'undefined' || profilePicMapInFlight) return;
+function refreshProfilePicMapInBackground(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (profilePicMapInFlight) return profilePicMapInFlight;
   const now = Date.now();
-  if (profilePicMapCache && now - profilePicMapCache.at < 60_000) return;
+  const cachedEmpty = !profilePicMapCache ||
+    (!Object.keys(profilePicMapCache.pics || {}).length && !Object.keys(profilePicMapCache.posts || {}).length);
+  if (!cachedEmpty && profilePicMapCache && now - profilePicMapCache.at < 60_000) return Promise.resolve();
   profilePicMapInFlight = (async () => {
+    let debug: Record<string, unknown> = { at: new Date().toISOString() };
     try {
       const res = await backendFetch('/api/messenger/webhook?profile_pics=1', {
         headers: { Accept: 'application/json', ...getEnvApiHeaders() },
       }, 25_000);
+      debug.status = res.status;
       if (res.ok && isJsonContentResponse(res)) {
         const data = await res.json().catch(() => null);
         const pics = data?.pics && typeof data.pics === 'object' ? data.pics : {};
         const posts = data?.posts && typeof data.posts === 'object' ? data.posts : {};
+        debug.pics = Object.keys(pics).length;
+        debug.posts = Object.keys(posts).length;
         // Never cache an empty map: it would suppress retries for 60s.
         if (Object.keys(pics).length || Object.keys(posts).length) {
           profilePicMapCache = { at: Date.now(), pics, posts };
@@ -523,22 +531,36 @@ function refreshProfilePicMapInBackground(): void {
           window.dispatchEvent(new CustomEvent('kenax-chatbot-unified-updated'));
         }
       }
-    } catch {
-      // Keep last cached map; next poll retries.
+    } catch (e) {
+      debug.error = String((e as Error)?.message || e).slice(0, 160);
     } finally {
+      try { window.localStorage.setItem('kenax_pic_map_debug_v1', JSON.stringify(debug)); } catch {}
       profilePicMapInFlight = null;
     }
   })();
+  return profilePicMapInFlight;
 }
-function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(merged: T): T {
+async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(merged: T): Promise<T> {
   const isComment = (c: ChatBotConversation) =>
     c.channel === 'comment' || String(c.id || '').startsWith('comment-');
   const missing = (merged.items || []).some(
     (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as Record<string, unknown>).postMessage)))
   );
   if (!missing) return merged;
-  const { pics, posts } = readCachedProfilePicMap();
-  refreshProfilePicMapInBackground();
+  let { pics, posts } = readCachedProfilePicMap();
+  const cacheStale = !profilePicMapCache || Date.now() - profilePicMapCache.at >= 60_000;
+  if ((!Object.keys(pics).length && !Object.keys(posts).length) || cacheStale) {
+    // v27: await the map (endpoint ~2s, race 6s) so THIS load merges
+    // pics/posts instead of depending on a later poll that the panel's
+    // sequence guard may discard. Deduped via profilePicMapInFlight.
+    await Promise.race([
+      refreshProfilePicMapInBackground(),
+      new Promise((resolve) => setTimeout(resolve, 6000)),
+    ]);
+    ({ pics, posts } = readCachedProfilePicMap());
+  } else {
+    void refreshProfilePicMapInBackground();
+  }
   if (!Object.keys(pics).length && !Object.keys(posts).length) return merged;
   const lookup = <V,>(map: Record<string, V>, c: ChatBotConversation): V | undefined => {
     const anyC = c as ChatBotConversation & Record<string, unknown>;
@@ -624,7 +646,7 @@ export async function fetchChatBotConversations(params: {
   if (params.onlyTest) qs.set('onlyTest', 'true');
   try {
     let res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
-    if (res.status === 401 || res.status === 403) {
+    if ((res.status === 401 || res.status === 403) && headers['Authorization']) {
       // Stale staff token: force-refresh once instead of silently falling
       // back to the cached inbox snapshot (which hides fresh data such as
       // Messenger/comment profile pictures and looks like a logout).
@@ -639,7 +661,7 @@ export async function fetchChatBotConversations(params: {
       const serverItems = Array.isArray(serverData.items)
         ? serverData.items.map((item: ChatBotConversation) => normalizeConversationProfilePicture(item))
         : [];
-      const merged = applyProfilePicMap(mergeConversationsWithUnified(serverItems, params));
+      const merged = await applyProfilePicMap(mergeConversationsWithUnified(serverItems, params));
       if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
         cacheInboxSnapshot(merged.items);
       }
@@ -648,7 +670,7 @@ export async function fetchChatBotConversations(params: {
   } catch {
     // Fall back to unified storefront conversations
   }
-  return applyProfilePicMap(mergeConversationsWithUnified(null, params));
+  return await applyProfilePicMap(mergeConversationsWithUnified(null, params));
 }
 
 export async function fetchSingleChatBotConversation(
