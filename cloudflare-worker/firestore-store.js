@@ -277,3 +277,39 @@ export async function readTestChatMedia(env, mediaId, fetchImpl = fetch) {
     return { mime, base64: parts.join('') };
   } catch { return null; }
 }
+
+/** v42 product-images: set ONLY products/{id}.images (TEST project only).
+ * Solid Cotton Katua had 9 empty strings and no media refs, so media-sync
+ * alone could not attach its ShopBase photos. updateMask keeps every other
+ * product field untouched; read-back verifies. */
+export async function updateTestProductImages(env, productId, images, fetchImpl = fetch) {
+  const sa = parseTestServiceAccount(env);
+  if (!sa) return { ok: false, available: false, error: 'firestore_test_secret_missing' };
+  const id = String(productId || '').trim();
+  if (!/^[A-Za-z0-9_.-]{3,120}$/.test(id)) return { ok: false, error: 'invalid_product_id' };
+  const list = Array.isArray(images) ? images.map((x) => String(x || '').trim()).filter(Boolean) : [];
+  if (!list.length || list.length > 12) return { ok: false, error: 'invalid_images' };
+  if (!list.every((x) => /^media:\/\/productImageMedia\/[A-Za-z0-9_.-]+$/.test(x) || /^https:\/\/[^\s]+$/.test(x)))
+    return { ok: false, error: 'invalid_image_ref' };
+  const base = `https://firestore.googleapis.com/v1/projects/${TEST_PROJECT_ID}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/products/${encodeURIComponent(id)}`;
+  try {
+    const token = await getTestFirestoreAccessToken(sa, fetchImpl);
+    const H = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' };
+    const ex = await fetchImpl(base, { headers: H });
+    if (ex.status === 404) return { ok: false, error: 'product_not_found' };
+    if (!ex.ok) return { ok: false, error: `firestore_product_get_http_${ex.status}` };
+    const now = new Date().toISOString();
+    const url = `${base}?updateMask.fieldPaths=images&updateMask.fieldPaths=updatedAt`;
+    const r = await fetchImpl(url, { method: 'PATCH', headers: H, body: JSON.stringify({ fields: {
+      images: { arrayValue: { values: list.map((x) => ({ stringValue: x })) } },
+      updatedAt: { stringValue: now },
+    } }) });
+    if (!r.ok) return { ok: false, error: `firestore_product_images_http_${r.status}` };
+    const v = await fetchImpl(base, { headers: H });
+    if (!v.ok) return { ok: false, error: `firestore_product_verify_http_${v.status}` };
+    const d = await v.json().catch(() => ({}));
+    const got = (d?.fields?.images?.arrayValue?.values || []).map((x) => String(x?.stringValue || ''));
+    if (JSON.stringify(got) !== JSON.stringify(list)) return { ok: false, error: 'firestore_product_verify_mismatch', images: got };
+    return { ok: true, productId: id, images: got, updatedAt: now };
+  } catch (e) { return { ok: false, error: String(e?.message || 'product_images_failed').slice(0, 120) }; }
+}

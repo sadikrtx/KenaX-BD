@@ -11,11 +11,11 @@
  * channel:'comment' label 'কমেন্ট', AI/staff reply via Graph comment reply.
  */
 import { appendChatExchange, loadConversationsStore, saveConversationsStore } from './chatbot-stores.js';
-import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia } from './firestore-store.js';
+import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, updateTestProductImages } from './firestore-store.js';
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v41-dedupe-smart-2min-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v42-product-images-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -1197,6 +1197,22 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const results = [];
     for (const it of items) results.push({ mediaId: String(it?.mediaId || ''), ...(await writeTestProductImageMedia(env, it?.mediaId, it?.data, fetchImpl)) });
     return jsonResponse({ ok: results.every(r => r.ok), version: COMMENT_RETRY_VERSION, results }, results.every(r => r.ok) ? 200 : 502, request);
+  }
+
+  // v42 product-images (TEST only): set products/{id}.images refs when a
+  // product has empty image strings and no media:// refs to sync into
+  // (Premium Solid Cotton Katua). Same auth as media-sync; production never.
+  if (request.method === 'POST' && pathname === '/api/admin/product-images') {
+    if (targetEnv === 'production') return jsonResponse({ ok: false, error: 'production_untouched' }, 403, request);
+    const auth = await authorizeAdminRequest(request, env, fetchImpl).catch(() => ({ ok: false }));
+    if (!auth?.ok) {
+      const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
+      if (!['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost))
+        return jsonResponse({ ok: false, error: 'অনুমতি নেই' }, 401, request);
+    }
+    const body = (await safeReadJson(request).catch(() => ({ ok: false })))?.data || {};
+    const result = await updateTestProductImages(env, body.productId, body.images, fetchImpl);
+    return jsonResponse({ ...result, version: COMMENT_RETRY_VERSION }, result.ok ? 200 : 502, request);
   }
 
 
