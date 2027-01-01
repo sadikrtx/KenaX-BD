@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v24-comment-post-inline-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v25-comment-post-list-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -267,6 +267,19 @@ async function fetchPostContext(cfg, postId, fetchImpl) {
     } catch {}
   }
   }
+  // v25: direct post-object GET may fail for the bare id form while the
+  // Page posts list works (poll proves posts:1). Search recent posts.
+  for (const pid of ['me', ...pageIds(cfg)]) {
+    try {
+      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(pid)}/posts?fields=id,message,permalink_url,full_picture,reactions.summary(true),comments.summary(true),shares&limit=10`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+      const data = await resp.json().catch(() => null);
+      const hit = (data?.data || []).find((x) => String(x.id) === String(postId) || String(x.id).endsWith('_' + String(postId)));
+      if (hit) {
+        const msg = String(hit.message || '').slice(0, 300);
+        return { postMessage: msg, postTitle: msg, postUrl: String(hit.permalink_url || ''), ...postStats(hit) };
+      }
+    } catch {}
+  }
   return {};
 }
 
@@ -462,6 +475,10 @@ export async function pollPageComments({ env, kvPrefix, targetEnv, fetchImpl = f
       const conv = store.items.find(x => x.id === `comment-${String(c.id || '')}` || (suffix && String(x.commentId || '').split('_').pop() === suffix));
       if (!conv) continue;
       if (applyCommentStats(conv, post, c)) { dirty = true; debug.countsRefreshed++; }
+      // v25: keep source-post context fresh on the same pass.
+      if (post.id && conv.postId !== String(post.id)) { conv.postId = String(post.id); dirty = true; }
+      if (post.message && conv.postMessage !== String(post.message).slice(0, 300)) { conv.postMessage = String(post.message).slice(0, 300); conv.postTitle = conv.postMessage; dirty = true; }
+      if (post.permalink_url && conv.postUrl !== String(post.permalink_url)) { conv.postUrl = String(post.permalink_url); dirty = true; }
       // Commenter picture backfill/refresh on the same pass: existing
       // comment cards never had a pic (only Messenger PSID pics were
       // synced). Seen/unread/ordering timestamps untouched.
@@ -822,13 +839,17 @@ async function backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl 
     if (!isComment) continue;
     if (conv.postId && (conv.postTitle || conv.postMessage) && conv.postImageUrl) continue;
     const attemptTs = Date.parse(conv.postContextAttemptAt || '');
-    if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 600 * 1000) continue;
+    if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 60 * 1000) continue;
     const commentId = String(conv.commentId || String(conv.id || '').slice('comment-'.length) || '').trim();
     const postId = String(conv.postId || (commentId.includes('_') ? commentId.slice(0, commentId.indexOf('_')) : '') || '').trim();
     if (!postId && !commentId) continue;
     candidates.push({ id: conv.id, commentId, postId });
   }
-  if (!candidates.length) return debug;
+  if (!candidates.length) {
+    debug.errors.push('no_candidates');
+    await saveMessengerMetaDebug(env, kvPrefix, { lastCommentPostBackfill: debug });
+    return debug;
+  }
   const results = await Promise.all(candidates.map(async (c) => {
     let ctxPost = c.postId ? await fetchPostContext(cfg, c.postId, fetchImpl) : {};
     let cStats = {};
