@@ -1322,6 +1322,36 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
   } catch (e) { return { ok: false, transcript: '', error: String(e?.message || e).slice(0, 160) }; }
 }
 
+
+export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl = fetch) {
+  try {
+    let cfg = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl);
+    if (!cfg?.apiKey) cfg = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl);
+    if (!cfg?.apiKey) return { ok: false, description: '', error: 'gemini_not_configured' };
+    const imgRes = await fetchImpl(String(imageUrl || ''));
+    if (!imgRes.ok) return { ok: false, description: '', error: 'image_fetch_' + imgRes.status };
+    const buf = new Uint8Array(await imgRes.arrayBuffer());
+    if (!buf.length || buf.length > 8 * 1024 * 1024) return { ok: false, description: '', error: 'image_size' };
+    let bin = ''; for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
+    let mime = String(imgRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!mime.startsWith('image/')) mime = 'image/jpeg';
+    for (const model of LATEST_GEMINI_MODELS) {
+      const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [
+          { text: 'Describe this product photo for matching against an e-commerce catalog: product type, color, pattern/design, material look, and any visible text/brand. One short paragraph, English keywords plus Bangla product words. No price guessing.' },
+          { inline_data: { mime_type: mime, data: btoa(bin) } },
+        ] }], generationConfig: { temperature: 0, maxOutputTokens: 300 } }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) continue;
+      const description = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
+      if (description) return { ok: true, description: description.slice(0, 800), model };
+    }
+    return { ok: false, description: '', error: 'vision_failed' };
+  } catch (e) { return { ok: false, description: '', error: String(e?.message || e).slice(0, 160) }; }
+}
+
 export async function handleAiAndChatRoutes({
   request,
   env,

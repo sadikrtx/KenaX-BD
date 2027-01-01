@@ -27,7 +27,7 @@
  *   POST   /api/courier/check-fraud
  */
 
-import { handleAiAndChatRoutes, readXadikWidgetConfig, buildConnectedAiBrains, transcribeVoiceWithGemini } from './ai-chat-routes.js';
+import { handleAiAndChatRoutes, readXadikWidgetConfig, buildConnectedAiBrains, transcribeVoiceWithGemini, recognizeProductPhotoWithGemini } from './ai-chat-routes.js';
 import { handleMessengerRoutes, messengerSummaryEntry } from './messenger-routes.js';
 
 const DEFAULT_META_PIXEL_ID = '1860090335274653';
@@ -1077,6 +1077,7 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
     // Messenger AI reply: reuse the exact website grounded/XADIK respond
     // handler (active engine, knowledge, rules, unanswered queue, XADIK sync).
     transcribeVoice: async (audioUrl) => transcribeVoiceWithGemini(env, targetEnv, decryptSecret, audioUrl, fetchImpl),
+    recognizePhoto: async (imageUrl) => recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl),
     generateAiReply: async (payload) => {
       let transcript = '';
       if (payload?.audioUrl) {

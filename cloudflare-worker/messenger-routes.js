@@ -15,7 +15,7 @@ import { writeTestProductImageMedia } from './firestore-store.js';
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v34-media-sync-photo-send-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v35-photo-recognition-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
@@ -1079,7 +1079,7 @@ async function backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl 
   return debug;
 }
 
-export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice, ctx }) {
+export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice, recognizePhoto, ctx }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
   // v34 media-sync (TEST only): staff-session admin has no Firebase user, so
@@ -1501,6 +1501,13 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         // silently blocked transcript+reply for new voice (old voice only
         // worked via 6-min backfill). Transcribe first, always.
         let webhookTranscript = '';
+        // v35 photo recognition: customer image -> Gemini vision description
+        // -> grounded catalog match (cards/reply via normal AI path).
+        const imageAtt = atts.find(a=>a.type==='image');
+        let photoDescription = '';
+        if (imageAtt?.url && typeof recognizePhoto === 'function' && targetEnv !== 'production') {
+          try { const vr = await recognizePhoto(imageAtt.url); photoDescription = String(vr?.description || ''); } catch {}
+        }
         const audioAtt = atts.find(a=>a.type==='audio');
         if (audioAtt && typeof transcribeVoice === 'function') {
           try { const tr = await transcribeVoice(audioAtt.url); webhookTranscript = String(tr?.transcript || ''); } catch {}
@@ -1524,7 +1531,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         if (aiAllowed) {
           try {
             aiResult = await generateAiReply({
-              conversationId: convId, message: webhookTranscript || text, customerName,
+              conversationId: convId, message: webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text), customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
               channel: 'messenger', isTest: targetEnv === 'test', audioUrl: webhookTranscript ? '' : ((atts.find(a=>a.type==='audio')||{}).url || ''), transcript: webhookTranscript || undefined,
             });
