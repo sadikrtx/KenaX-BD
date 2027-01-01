@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia } fro
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v36-attachment-persist-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v37-card-no-price-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
@@ -176,7 +176,7 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
     const price = Math.round(Number(c.price || 0)) || 0;
     const orig = Math.round(Number(c.originalPrice || 0)) || 0;
     const stock = c.inStock === false ? 'স্টক আউট' : 'ইন স্টক';
-    const subtitle = [price ? `৳${price}` : '', orig > price ? `আগের দাম ৳${orig}` : '', stock].filter(Boolean).join(' · ').slice(0, 80);
+    const subtitle = stock; // Sadik: no price on Messenger card, only ইন স্টক
     elements.push({
       title: String(c.name || c.title).slice(0, 80),
       ...(subtitle ? { subtitle } : {}),
