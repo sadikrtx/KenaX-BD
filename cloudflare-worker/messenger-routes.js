@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v32-messenger-card-real-photo-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v33-messenger-no-reprocess-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
@@ -114,7 +114,7 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
       if (done) return { ok: true, skipped: true, duplicate: true, count: picked.length };
     }
     if (dedupeKey) await env.INTEGRATIONS_KV.put(dedupeKey, 'pending', { expirationTtl: 604800 }).catch(() => {});
-    await env.INTEGRATIONS_KV.put(contentKey, 'pending', { expirationTtl: 600 }).catch(() => {});
+    await env.INTEGRATIONS_KV.put(contentKey, 'pending', { expirationTtl: 21600 }).catch(() => {});
   }
   const cfg = await loadMessengerConfig(env, kvPrefix);
   if (!cfg?.pageAccessToken) return { ok: false, error: 'messenger_not_configured' };
@@ -1397,14 +1397,32 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (seen) continue;
           await env.INTEGRATIONS_KV.put(dedupeKey, String(Date.now()), { expirationTtl: 604800 }).catch(() => {});
         }
-        // Store already has this mid + a bot reply after it => retry, skip.
+        // v33 durable no-reprocess: KV claim alone let minutes-later
+        // retries through (eventual consistency / different isolate),
+        // regenerating fallback text+cards twice after a real reply.
+        // The conversations store (Firestore-mirrored, strongly
+        // consistent on TEST) is the durable record: if this mid, OR
+        // the same customer text within 6h, already has a bot/staff
+        // reply after it, NEVER reprocess — regardless of elapsed time.
+        const _normTxt = (t) => String(t || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+        const _contentKey = `${kvPrefix}messenger_answered:${psid}:${_normTxt(text).slice(0, 120)}`;
+        if (_seenMidsMemory.has(_contentKey)) continue;
         try {
           const _st = await loadConversationsStore(env, targetEnv, fetchImpl);
           const _c = _st.items.find((x) => x.id === `messenger-${psid}`);
           const _msgs = _c?.messages || [];
-          const _idx = mid ? _msgs.findIndex((m) => m.externalMessageId === mid) : -1;
-          if (_idx >= 0 && _msgs.slice(_idx + 1).some((m) => m.sender === 'bot')) continue;
+          const _answeredAfter = (i) => i >= 0 && _msgs.slice(i + 1).some((m) => m.sender === 'bot' || m.sender === 'staff');
+          const _idx = mid ? _msgs.findIndex((m) => m.externalMessageId === mid || m.id === mid) : -1;
+          if (_answeredAfter(_idx)) { _seenMidsMemory.add(_contentKey); continue; }
+          const _evMs = Number(ev.timestamp || 0) || Date.now();
+          const _sameIdx = _msgs.findIndex((m) => m.sender === 'customer' && _normTxt(m.text) === _normTxt(text)
+            && Math.abs(_evMs - (Date.parse(m.timestamp || '') || _evMs)) <= 6 * 3600 * 1000);
+          if (_answeredAfter(_sameIdx)) { _seenMidsMemory.add(_contentKey); continue; }
         } catch {}
+        if (env.INTEGRATIONS_KV) {
+          const _answered = await env.INTEGRATIONS_KV.get(_contentKey).catch(() => null);
+          if (_answered) continue;
+        }
         const convId = `messenger-${psid}`;
         let customerName = 'Messenger ক্রেতা';
         let customerProfilePic = '';
@@ -1481,12 +1499,13 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           let _dupReply = _seenMidsMemory.has(_replyKey);
           if (!_dupReply && env.INTEGRATIONS_KV) {
             _dupReply = Boolean(await env.INTEGRATIONS_KV.get(_replyKey).catch(() => null));
-            if (!_dupReply) await env.INTEGRATIONS_KV.put(_replyKey, String(Date.now()), { expirationTtl: 600 }).catch(() => {});
+            if (!_dupReply) await env.INTEGRATIONS_KV.put(_replyKey, String(Date.now()), { expirationTtl: 604800 }).catch(() => {});
           }
           _seenMidsMemory.add(_replyKey);
           if (_dupReply) { stored++; continue; }
           sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
-          if (sendResult.ok) aiReplied++;
+          if (sendResult.ok) { aiReplied++; _seenMidsMemory.add(_contentKey);
+            if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(_contentKey, String(Date.now()), { expirationTtl: 21600 }).catch(() => {}); }
           // v29: product cards follow the text as a generic template
           // (TEST only inside the sender; production untouched).
           if (sendResult.ok && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
