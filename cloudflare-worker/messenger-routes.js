@@ -14,7 +14,8 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v30-messenger-card-image-dedupe-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v31-messenger-dedupe-speed-20270101';
+const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -1300,11 +1301,11 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       // runs when a comment row actually lacks post title/image; attempt
       // throttle inside prevents repeat Graph work.
       try {
-        await withTimeout(backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl }), 18000, 'comment_post');
+        const _bg1 = withTimeout(backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl }), 18000, 'comment_post').catch(()=>{}); if (ctx?.waitUntil) ctx.waitUntil(_bg1); // v31 speed: never block inbox
       } catch {}
       // v28: reactions (who liked/loved/cared) inline bounded, same reason.
       try {
-        await withTimeout(backfillCommentReactions({ env, kvPrefix, targetEnv, fetchImpl }), 12000, 'comment_reactions');
+        const _bg2 = withTimeout(backfillCommentReactions({ env, kvPrefix, targetEnv, fetchImpl }), 12000, 'comment_reactions').catch(()=>{}); if (ctx?.waitUntil) ctx.waitUntil(_bg2); // v31 speed
       } catch {}
       const store = await loadConversationsStore(env, targetEnv, fetchImpl);
       const pics = {};
@@ -1381,11 +1382,25 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         if (!psid || !text || ev.message?.is_echo) continue;
         if (pageIds(cfg).includes(psid) || !isOurPage(cfg, entry.id)) continue;
         const dedupeKey = `${kvPrefix}messenger_mid:${mid || psid + ':' + (ev.timestamp || '')}`;
+        // v31 claim BEFORE AI/send: memory (same isolate) + KV claim +
+        // store check. KV is eventually consistent, so one layer alone
+        // let Meta retries double-reply (text+carousel twice).
+        if (_seenMidsMemory.has(dedupeKey)) continue;
+        _seenMidsMemory.add(dedupeKey);
+        if (_seenMidsMemory.size > 500) _seenMidsMemory.clear();
         if (env.INTEGRATIONS_KV) {
           const seen = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
           if (seen) continue;
-          await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
+          await env.INTEGRATIONS_KV.put(dedupeKey, String(Date.now()), { expirationTtl: 604800 }).catch(() => {});
         }
+        // Store already has this mid + a bot reply after it => retry, skip.
+        try {
+          const _st = await loadConversationsStore(env, targetEnv, fetchImpl);
+          const _c = _st.items.find((x) => x.id === `messenger-${psid}`);
+          const _msgs = _c?.messages || [];
+          const _idx = mid ? _msgs.findIndex((m) => m.externalMessageId === mid) : -1;
+          if (_idx >= 0 && _msgs.slice(_idx + 1).some((m) => m.sender === 'bot')) continue;
+        } catch {}
         const convId = `messenger-${psid}`;
         let customerName = 'Messenger ক্রেতা';
         let customerProfilePic = '';
@@ -1457,6 +1472,15 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         let sendResult = null;
         let cardsResult = null;
         if (replyText) {
+          // v31 send-side claim: same mid/content reply never sends twice.
+          const _replyKey = `${kvPrefix}messenger_reply:${mid || psid + ':' + replyText.slice(0, 80)}`;
+          let _dupReply = _seenMidsMemory.has(_replyKey);
+          if (!_dupReply && env.INTEGRATIONS_KV) {
+            _dupReply = Boolean(await env.INTEGRATIONS_KV.get(_replyKey).catch(() => null));
+            if (!_dupReply) await env.INTEGRATIONS_KV.put(_replyKey, String(Date.now()), { expirationTtl: 600 }).catch(() => {});
+          }
+          _seenMidsMemory.add(_replyKey);
+          if (_dupReply) { stored++; continue; }
           sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
           if (sendResult.ok) aiReplied++;
           // v29: product cards follow the text as a generic template
