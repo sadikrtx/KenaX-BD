@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v25-comment-post-list-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v28-comment-like-reactions-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -293,6 +293,88 @@ async function fetchCommentStats(cfg, commentId, fetchImpl) {
   } catch { return {}; }
 }
 
+
+// v28: comment reactions (Like/Love/Care/...). Sadik: Like click showed
+// "unauthorized" (no Worker route existed for the 112 contract at all, so
+// the generic admin auth rejected it) and who reacted never showed.
+// Graph reactions edge gives type+name+picture per person; summary total.
+// Page can give LIKE via POST /{commentId}/likes; other reaction types
+// are NOT supported for a Page through Graph -- never fake them.
+async function fetchCommentReactions(cfg, commentId, fetchImpl) {
+  const ids = [String(commentId), altCommentId(cfg, commentId)].filter((v, i, a) => v && a.indexOf(v) === i);
+  let error = '';
+  for (const id of ids) {
+    try {
+      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(id)}/reactions?fields=id,name,type,picture{url}&limit=100&summary=true`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` }, ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(6000) } : {}) });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.error) {
+        error = [data?.error?.code ? `code ${data.error.code}` : '', data?.error?.message || ('Graph HTTP ' + resp.status)].filter(Boolean).join(': ').slice(0, 220);
+        continue;
+      }
+      const people = (Array.isArray(data.data) ? data.data : []).slice(0, 50).map((r) => ({
+        id: String(r.id || ''), name: String(r.name || '').trim(),
+        type: String(r.type || 'LIKE').toUpperCase(),
+        ...(r.picture?.data?.url || r.picture?.url ? { pictureUrl: String(r.picture?.data?.url || r.picture?.url) } : {}),
+      })).filter((r) => r.id || r.name);
+      const counts = {};
+      for (const r of people) counts[r.type] = (counts[r.type] || 0) + 1;
+      const total = numOrUndef(data.summary?.total_count) ?? people.length;
+      const likedByPage = people.some((r) => pageIds(cfg).includes(r.id));
+      return { ok: true, usedCommentId: id, total, counts, people, likedByPage };
+    } catch (e) { error = String(e?.message || e).slice(0, 220); }
+  }
+  return { ok: false, error: error || 'reactions_empty' };
+}
+function applyCommentReactions(conv, rx) {
+  if (!conv || !rx?.ok) return false;
+  conv.commentReactions = { total: rx.total, counts: rx.counts, people: rx.people, updatedAt: new Date().toISOString() };
+  conv.commentReactionCounts = rx.counts;
+  conv.commentReactionTotal = rx.total;
+  conv.commentLikers = rx.people;
+  conv.commentLikedByPage = rx.likedByPage;
+  conv.likedByPage = rx.likedByPage;
+  conv.pageLiked = rx.likedByPage;
+  if (rx.counts.LIKE !== undefined || rx.total === 0) conv.commentLikeCount = rx.counts.LIKE || 0;
+  conv.commentReactionsUpdatedAt = conv.commentReactions.updatedAt;
+  return true;
+}
+// Backfill reactions for existing comment conversations (max 5, 10m
+// attempt throttle, seen/unread untouched) so who reacted shows without
+// waiting for a new comment.
+async function backfillCommentReactions({ env, kvPrefix, targetEnv, fetchImpl = fetch }) {
+  const debug = { at: new Date().toISOString(), attempted: 0, updated: 0, errors: [] };
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken) { debug.errors.push('messenger_not_configured'); return debug; }
+  const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+  const candidates = [];
+  for (const conv of store.items || []) {
+    if (candidates.length >= 5) break;
+    const isComment = conv.channel === 'comment' || String(conv.id || '').startsWith('comment-');
+    if (!isComment) continue;
+    const freshTs = Date.parse(conv.commentReactionsUpdatedAt || '');
+    if (Number.isFinite(freshTs) && Date.now() - freshTs < 600 * 1000) continue;
+    const attemptTs = Date.parse(conv.commentReactionsAttemptAt || '');
+    if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 600 * 1000) continue;
+    const commentId = String(conv.commentId || String(conv.id || '').slice('comment-'.length) || '').trim();
+    if (!commentId) continue;
+    candidates.push({ id: conv.id, commentId });
+  }
+  if (!candidates.length) return debug;
+  const results = await Promise.all(candidates.map(async (c) => ({ ...c, rx: await fetchCommentReactions(cfg, c.commentId, fetchImpl) })));
+  debug.attempted = results.length;
+  const fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
+  let changed = false;
+  for (const r of results) {
+    const conv = (fresh.items || []).find((x) => x.id === r.id);
+    if (!conv) continue;
+    conv.commentReactionsAttemptAt = debug.at; changed = true;
+    if (r.rx?.ok) { applyCommentReactions(conv, r.rx); debug.updated++; }
+    else debug.errors.push(r.rx?.error || 'reactions_empty');
+  }
+  if (changed) await saveConversationsStore(env, targetEnv, fresh, fetchImpl);
+  await saveMessengerMetaDebug(env, kvPrefix, { lastCommentReactionsBackfill: debug });
+  return debug;
+}
 
 // Polling fallback: if Meta app-level feed webhook is not subscribed / not
 // delivering (page subscribed_apps alone does not create app webhook), pull
@@ -881,6 +963,62 @@ async function backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl 
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice, ctx }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
+  // v28: comment Like/unlike (112 contract). Route never existed, so the
+  // generic admin auth answered "unauthorized" (missing_bearer staff
+  // session). Auth: real admin bearer always; TEST-only decoupled like
+  // profile_pics when Origin/Referer is the TEST site AND the comment is
+  // a known store conversation/message (no arbitrary Graph ids).
+  // Production: bearer required, no exceptions.
+  if (request.method === 'POST' && ['/api/admin/chatbot/comments/like', '/api/admin/chatbot/comments/unlike', '/api/admin/comments/like', '/api/admin/comments/unlike'].includes(pathname)) {
+    const wantLike = pathname.endsWith('/like');
+    const body = (await safeReadJson(request).catch(() => ({ ok: false })))?.data || {};
+    const commentId = String(body.commentId || '').trim();
+    if (!commentId) return jsonResponse({ ok: false, error: 'কমেন্ট আইডি পাওয়া যায়নি' }, 400, request);
+    const auth = await authorizeAdminRequest(request, env, fetchImpl).catch(() => ({ ok: false, reason: 'auth_error' }));
+    const store = await loadConversationsStore(env, targetEnv, fetchImpl).catch(() => ({ items: [] }));
+    const suffix = commentId.includes('_') ? commentId.slice(commentId.indexOf('_') + 1) : commentId;
+    const conv = (store.items || []).find((c) => {
+      const cid = String(c.commentId || String(c.id || '').replace(/^comment-/, ''));
+      return cid === commentId || (suffix && cid.endsWith('_' + suffix)) || String(c.id || '') === commentId;
+    }) || (store.items || []).find((c) => (c.messages || []).some((m) => String(m.commentId || '') === commentId || (suffix && String(m.commentId || '').endsWith('_' + suffix))));
+    if (!auth?.ok) {
+      const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
+      const testOrigin = ['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost);
+      if (targetEnv === 'production' || !testOrigin || !conv) {
+        return jsonResponse({ ok: false, error: 'লাইক দেওয়ার অনুমতি নেই — আবার লগইন করে চেষ্টা করুন', reason: String(auth?.reason || 'unauthorized') }, 401, request);
+      }
+    }
+    const cfg = await loadMessengerConfig(env, kvPrefix);
+    if (!cfg?.pageAccessToken) return jsonResponse({ ok: false, error: 'Facebook সংযুক্ত নয় — Integrations থেকে Messenger connect করুন' }, 503, request);
+    const ids = [commentId, altCommentId(cfg, commentId)].filter((v, i, a) => v && a.indexOf(v) === i);
+    let lastError = '';
+    for (const id of ids) {
+      try {
+        const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(id)}/likes`, {
+          method: wantLike ? 'POST' : 'DELETE',
+          headers: { Authorization: `Bearer ${cfg.pageAccessToken}` },
+        });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data?.success !== false) {
+          const rx = await fetchCommentReactions(cfg, id, fetchImpl);
+          let likeCount;
+          if (rx?.ok) {
+            likeCount = rx.counts.LIKE || 0;
+            if (conv) {
+              const fresh = await loadConversationsStore(env, targetEnv, fetchImpl).catch(() => null);
+              const target = fresh && (fresh.items || []).find((c) => c.id === conv.id);
+              if (target) { applyCommentReactions(target, rx); await saveConversationsStore(env, targetEnv, fresh, fetchImpl).catch(() => {}); }
+            }
+          }
+          return jsonResponse({ ok: true, liked: wantLike, ...(likeCount !== undefined ? { likeCount, commentLikeCount: likeCount } : {}), ...(rx?.ok ? { commentReactions: { total: rx.total, counts: rx.counts, people: rx.people }, commentReactionCounts: rx.counts, commentReactionTotal: rx.total, commentLikers: rx.people } : {}) }, 200, request);
+        }
+        lastError = [data?.error?.code ? `code ${data.error.code}` : '', data?.error?.message || ('Graph HTTP ' + resp.status)].filter(Boolean).join(': ').slice(0, 220);
+      } catch (e) { lastError = String(e?.message || e).slice(0, 220); }
+    }
+    return jsonResponse({ ok: false, error: (wantLike ? 'লাইক দেওয়া যায়নি' : 'আনলাইক করা যায়নি') + (lastError ? ` (${lastError})` : '') }, 502, request);
+  }
+
+
   // Inbox trigger: admin inbox / integrations summary load kicks off
   // profile-pic backfill, comment poll and voice backfill in the BACKGROUND
   // (ctx.waitUntil) so the conversations response is never blocked by Graph
@@ -1076,6 +1214,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       try {
         await withTimeout(backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl }), 18000, 'comment_post');
       } catch {}
+      // v28: reactions (who liked/loved/cared) inline bounded, same reason.
+      try {
+        await withTimeout(backfillCommentReactions({ env, kvPrefix, targetEnv, fetchImpl }), 12000, 'comment_reactions');
+      } catch {}
       const store = await loadConversationsStore(env, targetEnv, fetchImpl);
       const pics = {};
       // v23: same cached-fallback root cause hid the source post (group
@@ -1102,6 +1244,11 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           for (const k of ['postLikeCount', 'postCommentCount', 'postShareCount', 'commentLikeCount', 'commentReplyCount']) {
             if (conv[k] !== undefined && conv[k] !== null) entry[k] = conv[k];
           }
+          if (conv.commentReactions) entry.commentReactions = conv.commentReactions;
+          if (conv.commentReactionCounts) entry.commentReactionCounts = conv.commentReactionCounts;
+          if (conv.commentReactionTotal !== undefined && conv.commentReactionTotal !== null) entry.commentReactionTotal = conv.commentReactionTotal;
+          if (Array.isArray(conv.commentLikers)) entry.commentLikers = conv.commentLikers;
+          if (typeof conv.commentLikedByPage === 'boolean') entry.commentLikedByPage = conv.commentLikedByPage;
           if (Object.keys(entry).length) for (const k of keys) posts[k] = entry;
         }
       }
@@ -1113,7 +1260,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       try { await runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'diagnostics', auth: { ok: false, reason: 'diagnostics_trigger' }, source: 'diagnostics' }); } catch {}
       const dbgMeta = await loadMessengerDebug(env, kvPrefix, cfg);
       const poll = dbgMeta.lastCommentPoll || null;
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: dbgMeta.lastVoiceBackfill || null, lastProfilePicBackfill: dbgMeta.lastProfilePicBackfill || null, lastCommentPicBackfill: dbgMeta.lastCommentPicBackfill || null, lastCommentPostBackfill: dbgMeta.lastCommentPostBackfill || null, lastInboxTrigger: dbgMeta.lastInboxTrigger || null, lastAdminAuthFailure: dbgMeta.lastAdminAuthFailure || null, debugWriteError: dbgMeta.debugWriteError || '', debugUpdatedAt: dbgMeta.updatedAt || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, configured: Boolean(cfg?.pageAccessToken), lastVoiceBackfill: dbgMeta.lastVoiceBackfill || null, lastProfilePicBackfill: dbgMeta.lastProfilePicBackfill || null, lastCommentPicBackfill: dbgMeta.lastCommentPicBackfill || null, lastCommentPostBackfill: dbgMeta.lastCommentPostBackfill || null, lastCommentReactionsBackfill: dbgMeta.lastCommentReactionsBackfill || null, lastInboxTrigger: dbgMeta.lastInboxTrigger || null, lastAdminAuthFailure: dbgMeta.lastAdminAuthFailure || null, debugWriteError: dbgMeta.debugWriteError || '', debugUpdatedAt: dbgMeta.updatedAt || null, lastCommentPoll: poll ? { version: poll.version || '', at: poll.at, ok: poll.ok, error: poll.error || '', retryError: poll.retryError || '', posts: poll.posts, totalComments: poll.totalComments, ingested: poll.ingested, aiReplied: poll.aiReplied, retried: poll.retried || 0, regenerated: poll.regenerated || 0, undelivered: poll.undelivered || 0, countsRefreshed: poll.countsRefreshed || 0, countsError: poll.countsError || '', commentPicUpdated: poll.commentPicUpdated || 0, commentPicError: poll.commentPicError || '', permissions: poll.permissions || [], attempts: (poll.attempts || []).map(a => ({ posts: a.posts, comments: a.comments, error: a.error || '' })), retryResults: (poll.retryResults || []).map(r => ({ commentSuffix: String(r.commentId || '').slice(-6), ok: r.ok, stage: r.stage, error: r.error || '' })) } : null }, 200, request);
     }
     const expected = cfg?.verifyToken || String(env?.MESSENGER_VERIFY_TOKEN || '');
     const mode = url.searchParams.get('hub.mode');

@@ -478,6 +478,10 @@ type CommentPostContext = {
   postId?: string; postTitle?: string; postMessage?: string; postImageUrl?: string;
   postUrl?: string; commentUrl?: string; postLikeCount?: number; postCommentCount?: number;
   postShareCount?: number; commentLikeCount?: number; commentReplyCount?: number;
+  commentReactions?: { total: number; counts: Record<string, number>; people: Array<{ id: string; name: string; type: string; pictureUrl?: string }>; updatedAt?: string };
+  commentReactionCounts?: Record<string, number>; commentReactionTotal?: number;
+  commentLikers?: Array<{ id: string; name: string; type: string; pictureUrl?: string }>;
+  commentLikedByPage?: boolean;
 };
 type ProfilePicMapData = { pics: Record<string, string>; posts: Record<string, CommentPostContext> };
 let profilePicMapCache: ({ at: number } & ProfilePicMapData) | null = null;
@@ -544,7 +548,7 @@ async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(me
   const isComment = (c: ChatBotConversation) =>
     c.channel === 'comment' || String(c.id || '').startsWith('comment-');
   const missing = (merged.items || []).some(
-    (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as ChatBotConversation & Record<string, unknown>).postMessage)))
+    (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as ChatBotConversation & Record<string, unknown>).postMessage) || !(c as ChatBotConversation & Record<string, unknown>).commentReactions))
   );
   if (!missing) return merged;
   let { pics, posts } = readCachedProfilePicMap();
@@ -592,7 +596,7 @@ async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(me
     }
     // v23: merge source-post context into cached comment rows so the 111
     // group header + thread post card show the real post, not unknown.
-    if (isComment(next) && (!next.postId || !next.postTitle || !next.postImageUrl)) {
+    if (isComment(next)) {
       const post = lookup(posts, next);
       if (post) {
         next = {
@@ -608,6 +612,14 @@ async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(me
           ...(next.postShareCount === undefined && post.postShareCount !== undefined ? { postShareCount: post.postShareCount } : {}),
           ...(next.commentLikeCount === undefined && post.commentLikeCount !== undefined ? { commentLikeCount: post.commentLikeCount } : {}),
           ...(next.commentReplyCount === undefined && post.commentReplyCount !== undefined ? { commentReplyCount: post.commentReplyCount } : {}),
+          // v28 reactions always refresh from map (who liked/loved/cared).
+          ...(post.commentReactions ? { commentReactions: post.commentReactions } : {}),
+          ...(post.commentReactionCounts ? { commentReactionCounts: post.commentReactionCounts } : {}),
+          ...(post.commentReactionTotal !== undefined ? { commentReactionTotal: post.commentReactionTotal } : {}),
+          ...(post.commentLikers ? { commentLikers: post.commentLikers } : {}),
+          ...(typeof post.commentLikedByPage === 'boolean'
+            ? { commentLikedByPage: post.commentLikedByPage, likedByPage: post.commentLikedByPage, pageLiked: post.commentLikedByPage } : {}),
+          ...(post.commentLikeCount !== undefined ? { commentLikeCount: post.commentLikeCount } : {}),
         };
       }
     }

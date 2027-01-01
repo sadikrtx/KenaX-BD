@@ -2904,6 +2904,10 @@ export interface ChatBotConversation {
   commentLikedByPage?: boolean;
   likedByPage?: boolean;
   pageLiked?: boolean;
+  commentReactions?: { total: number; counts: Record<string, number>; people: Array<{ id: string; name: string; type: string; pictureUrl?: string }>; updatedAt?: string };
+  commentReactionCounts?: Record<string, number>;
+  commentReactionTotal?: number;
+  commentLikers?: Array<{ id: string; name: string; type: string; pictureUrl?: string }>;
   replyStatus?: 'answered' | 'unanswered' | 'private_replied' | 'hidden' | 'unknown';
   postAuthorName?: string;
   pageName?: string;
