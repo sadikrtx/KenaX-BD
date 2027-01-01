@@ -4295,11 +4295,26 @@ export async function handleAiAndChatRoutes({
         : '';
     const routeInfo = await shouldRouteToXadik(env, bucket, fetchImpl);
 
+    // v53 engine label: banner shows the SELECTED engine (e.g. XADIK AI)
+    // but auto-shifted LLM replies were stored under the fallback engine
+    // (Gemini / KenaX Built-in), so bubbles disagreed with the banner and
+    // shifted replies never synced to XADIK. Label/sync by the selected
+    // engine; keep the actual generator in actualProvider for audit.
+    const actualProvider = provider;
+    const displayProvider = normalizeAiProvider(responsePayload.autoShiftedFrom || provider);
+    const displaySpec = getEngineSpec(displayProvider);
+    if (displayProvider !== actualProvider) {
+      responsePayload.sourceBot = displayProvider;
+      responsePayload.sourceBotLabel = displaySpec.shortLabel;
+      responsePayload.actualProvider = actualProvider;
+      responsePayload.selectedProvider = displayProvider;
+    }
+
     let savedConv = null;
     const effectiveBotName =
-      provider === 'xadik_ai' && routeInfo.xadik?.botName
+      displayProvider === 'xadik_ai' && routeInfo.xadik?.botName
         ? routeInfo.xadik.botName
-        : settings.aiBotName || spec.label;
+        : settings.aiBotName || displaySpec.label;
 
     if (question && body.skipInboxLog !== true) {
       savedConv = await appendChatExchange(
@@ -4312,9 +4327,11 @@ export async function handleAiAndChatRoutes({
           timestamp: body.timestamp || undefined,
           botReplyText: replyText,
           productCards,
-          sourceBot: provider,
-          sourceBotLabel: spec.shortLabel,
-          botId: spec.brainId,
+          sourceBot: displayProvider,
+          sourceBotLabel: displaySpec.shortLabel,
+          actualProvider,
+          autoShiftedFrom: responsePayload.autoShiftedFrom || undefined,
+          botId: displaySpec.brainId,
           botName: effectiveBotName,
           matchedRuleId,
           matchedRuleName,
@@ -4325,7 +4342,7 @@ export async function handleAiAndChatRoutes({
           humanRequested: needsHumanUnanswered ? true : undefined,
           customerName: ownMemory?.name || body.customerName || body.orderContext?.customerName || 'স্টোরফ্রন্ট ক্রেতা',
           customerPhone: phoneToStore || undefined,
-          syncStatus: provider === 'xadik_ai' && routeInfo.route ? 'pending' : 'local',
+          syncStatus: displayProvider === 'xadik_ai' && routeInfo.route ? 'pending' : 'local',
           isTest: isTestTurn,
         },
         request,
@@ -4341,13 +4358,13 @@ export async function handleAiAndChatRoutes({
           question,
           conversationId: savedConv?.id || body.conversationId,
           customerPhone: phoneToStore || undefined,
-          sourceBot: provider,
-          syncStatus: provider === 'xadik_ai' && routeInfo.route ? 'pending' : 'local',
+          sourceBot: displayProvider,
+          syncStatus: displayProvider === 'xadik_ai' && routeInfo.route ? 'pending' : 'local',
           isTest: isTestTurn,
         },
         fetchImpl
       );
-      if (provider === 'xadik_ai' && routeInfo.route && uaRecord) {
+      if (displayProvider === 'xadik_ai' && routeInfo.route && uaRecord) {
         const uaEvId = `ua-${uaRecord.id}-${Date.now().toString(36)}`;
         const uaPayload = { eventId: uaEvId, threadId: savedConv?.id || '', question, sourceBot: 'xadik_ai', unansweredId: uaRecord.id };
         const uaSync = await pushXadikSyncEvent({
@@ -4370,7 +4387,7 @@ export async function handleAiAndChatRoutes({
     }
 
     let xadikSync = { skipped: true, reason: 'xadik_not_active' };
-    if (provider === 'xadik_ai') {
+    if (displayProvider === 'xadik_ai') {
       if (routeInfo.route && question) {
         const convIdOut = savedConv?.id || body.conversationId || `sf-${Date.now().toString(36)}`;
         const msgEvId = String(body.eventId || `msg-${convIdOut}-${savedConv?.messageCount || Date.now()}`);

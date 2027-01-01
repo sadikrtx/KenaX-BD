@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v52-admin-photo-variant-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v53-engine-label-messenger-delivery-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -174,16 +174,28 @@ export async function loadMessengerConfig(env, kvPrefix) {
 
 export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = fetch) {
   const cfg = await loadMessengerConfig(env, kvPrefix);
-  if (!cfg?.pageAccessToken || !psid || !text) return { ok: false, error: 'messenger_not_configured' };
-  try {
-    const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE', message: { text: String(text).slice(0, 2000) } }),
-    });
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)) };
-    return { ok: true, messageId: String(data?.message_id || '') };
-  } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
+  if (!cfg?.pageAccessToken || !psid || !text) return { ok: false, error: 'messenger_not_configured', attempts: 0 };
+  // v53: admin showed the reply but Messenger never got it — Graph
+  // rejected the send with "Application does not have permission for
+  // this action" when text+photo webhooks raced two sends, and there
+  // was no retry. Retry transient/permission failures with backoff;
+  // a real permission loss still fails honestly after 3 attempts.
+  let last = { ok: false, error: 'graph_unreachable' };
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE', message: { text: String(text).slice(0, 2000) } }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok) return { ok: true, messageId: String(data?.message_id || ''), attempts: attempt };
+      last = { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)), errorCode: data?.error?.code || resp.status, attempts: attempt };
+      const transient = resp.status === 429 || resp.status >= 500 || /permission|rate|temporar|try again/i.test(last.error);
+      if (!transient) return last;
+    } catch (e) { last = { ok: false, error: 'graph_unreachable', attempts: attempt }; }
+    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt === 1 ? 800 : 2000));
+  }
+  return last;
 }
 
 // v48 reply-to-image: remember which product a sent photo/card mid belongs
@@ -1514,7 +1526,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                   const fIdx = fmsgs.findIndex(x => x.audioUrl && ((m.externalMessageId && x.externalMessageId === m.externalMessageId) || (m.id && x.id === m.id) || x.timestamp === m.timestamp));
                   const botAfter = fIdx >= 0 && fmsgs.slice(fIdx + 1).some(x => x.sender === 'bot' || x.sender === 'staff');
                   if (!botAfter) {
-                    await appendChatExchange(env, targetEnv, { conversationId: c.id, customerName: c.customerName || 'Messenger ক্রেতা', customerText: m.transcript, customerExternalMessageId: m.externalMessageId || undefined, botReplyText: replyText, sourceBot: 'xadik_ai', sourceBotLabel: 'XADIK AI', botName: 'XADIK AI', channel: c.channel || 'messenger', forceBotMessage: true, isTest: targetEnv === 'test' }, request, fetchImpl);
+                    await appendChatExchange(env, targetEnv, { conversationId: c.id, customerName: c.customerName || 'Messenger ক্রেতা', customerText: m.transcript, customerExternalMessageId: m.externalMessageId || undefined, botReplyText: replyText, sourceBot: ai?.sourceBot || ai?.provider || 'kenax', sourceBotLabel: ai?.sourceBotLabel || undefined, actualProvider: ai?.actualProvider, autoShiftedFrom: ai?.autoShiftedFrom, channel: c.channel || 'messenger', forceBotMessage: true, isTest: targetEnv === 'test' }, request, fetchImpl);
                     fresh = await loadConversationsStore(env, targetEnv, fetchImpl);
                     fc = (fresh.items || []).find(x => x.id === c.id);
                   }
@@ -1611,6 +1623,35 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (_triedB >= 3) break;
         }
         if (_changedB) await saveConversationsStore(env, targetEnv, _stB, fetchImpl);
+      } catch {}
+      // v53 undelivered Messenger sweep: bot reply exists in admin but
+      // Graph send failed (deliveryStatus 'failed', new field — old
+      // messages are never resent). Bounded + throttled, TEST only.
+      try {
+        const _stU = await loadConversationsStore(env, targetEnv, fetchImpl);
+        let _changedU = false; let _triedU = 0;
+        for (const _convU of _stU.items || []) {
+          if (_triedU >= 3) break;
+          if (_convU.channel !== 'messenger' || !_convU.messengerPsid) continue;
+          for (const _mU of _convU.messages || []) {
+            if (_triedU >= 3) break;
+            if (_mU.sender !== 'bot' || _mU.deliveryStatus !== 'failed' || _mU.messengerDelivered) continue;
+            const _ageU = Date.now() - (Date.parse(_mU.timestamp || '') || 0);
+            if (!Number.isFinite(_ageU) || _ageU > 24 * 3600 * 1000) continue;
+            if (Number(_mU.messengerSendAttempts || 0) >= 6) continue;
+            const _retryTs = Date.parse(_mU.messengerRetryAt || '');
+            if (Number.isFinite(_retryTs) && Date.now() - _retryTs < 2 * 60 * 1000) continue;
+            _triedU++; _mU.messengerRetryAt = new Date().toISOString(); _changedU = true;
+            const _sentU = await sendMessengerText(env, kvPrefix, _convU.messengerPsid, String(_mU.text || ''), fetchImpl).catch(() => null);
+            _mU.messengerSendAttempts = Number(_mU.messengerSendAttempts || 0) + Number(_sentU?.attempts || 1);
+            if (_sentU?.ok) {
+              _mU.messengerDelivered = true; _mU.deliveryStatus = 'sent';
+              if (_sentU.messageId) _mU.messengerMessageId = _sentU.messageId;
+              delete _mU.messengerError;
+            } else if (_sentU?.error) _mU.messengerError = String(_sentU.error).slice(0, 200);
+          }
+        }
+        if (_changedU) await saveConversationsStore(env, targetEnv, _stU, fetchImpl);
       } catch {}
       const store = await loadConversationsStore(env, targetEnv, fetchImpl);
       const pics = {};
@@ -1904,6 +1945,13 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
           if (sendResult.ok) { aiReplied++;
             if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(_contentKey, String(Date.now()), { expirationTtl: 120 }).catch(() => {}); }
+          else {
+            // v53: send truly failed — release the reply claim so the
+            // undelivered sweep / a Meta retry can deliver it later
+            // instead of the claim blocking it for 7 days.
+            _seenMidsMemory.delete(_replyKey);
+            if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.delete(_replyKey).catch(() => {});
+          }
           // v45 photo context: "er tar koyk ta pic deo" follow-up often
           // returns NO productCards (AI asks which product), so photos
           // never sent. Fall back to the last bot message's cards in
@@ -1946,8 +1994,11 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               if (botMsg) {
                 botMsg.channel = 'messenger';
                 botMsg.messengerDelivered = Boolean(sendResult?.ok);
+                botMsg.deliveryStatus = sendResult?.ok ? 'sent' : 'failed';
+                botMsg.messengerSendAttempts = Number(sendResult?.attempts || 0);
                 if (sendResult?.messageId) botMsg.messengerMessageId = sendResult.messageId;
                 if (sendResult && !sendResult.ok) botMsg.messengerError = String(sendResult.error || '').slice(0, 200);
+                else delete botMsg.messengerError;
                 if (cardsResult) {
                   botMsg.messengerCardsDelivered = Boolean(cardsResult.ok);
                   botMsg.messengerCardCount = Number(cardsResult.count || 0);

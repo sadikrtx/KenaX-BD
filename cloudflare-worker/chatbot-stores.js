@@ -1739,6 +1739,8 @@ export async function appendChatExchange(env, targetEnv, payload, request, fetch
         sender: 'bot',
         sourceBot: incomingSourceBot,
         sourceBotLabel: incomingSourceLabel,
+        ...(payload.actualProvider ? { actualProvider: String(payload.actualProvider).slice(0, 32) } : {}),
+        ...(payload.autoShiftedFrom ? { autoShiftedFrom: String(payload.autoShiftedFrom).slice(0, 32) } : {}),
         matchedRuleId: payload.matchedRuleId ? String(payload.matchedRuleId) : undefined,
         answerSource: payload.answerSource ? String(payload.answerSource).slice(0, 32) : undefined,
         answerSourceLabel: payload.answerSourceLabel ? String(payload.answerSourceLabel).slice(0, 64) : undefined,
