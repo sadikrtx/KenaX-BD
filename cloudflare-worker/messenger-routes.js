@@ -11,11 +11,11 @@
  * channel:'comment' label 'কমেন্ট', AI/staff reply via Graph comment reply.
  */
 import { appendChatExchange, loadConversationsStore, saveConversationsStore } from './chatbot-stores.js';
-import { writeTestProductImageMedia } from './firestore-store.js';
+import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia } from './firestore-store.js';
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v35-photo-recognition-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v36-attachment-persist-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
@@ -1082,6 +1082,16 @@ async function backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl 
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice, recognizePhoto, ctx }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
+  // v36 serve persisted chat media (TEST only)
+  if (request.method === 'GET' && pathname.startsWith('/api/chat-media/')) {
+    if (targetEnv === 'production') return new Response('Not found', { status: 404 });
+    const media = await readTestChatMedia(env, decodeURIComponent(pathname.slice('/api/chat-media/'.length)), fetchImpl);
+    if (!media?.base64) return new Response('Not found', { status: 404 });
+    const bin = atob(media.base64); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Response(bytes, { status: 200, headers: { 'Content-Type': media.mime, 'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' } });
+  }
+
   // v34 media-sync (TEST only): staff-session admin has no Firebase user, so
   // client Firestore writes to productImageMedia were permission-denied and
   // photos lived only in browser IndexedDB (dead media:// refs, Messenger
@@ -1432,6 +1442,20 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const mid = String(ev.message?.mid || '');
         const atts = (Array.isArray(ev.message?.attachments) ? ev.message.attachments : [])
           .map(a => ({ type: String(a?.type || 'file'), url: String(a?.payload?.url || '') })).filter(a => a.url);
+        // v36: persist attachment bytes (FB CDN urls expire -> voice won't
+        // play later, photo alt-text only). Rewrite to Worker serve URL.
+        if (targetEnv !== 'production') for (const a of atts) {
+          if (!['image','audio'].includes(a.type)) continue;
+          try { const r = await fetchImpl(a.url); if (!r.ok) continue;
+            const buf = new Uint8Array(await r.arrayBuffer());
+            if (!buf.length || buf.length > 8*1024*1024) continue;
+            let bin=''; for (let i=0;i<buf.length;i+=32768) bin += String.fromCharCode(...buf.subarray(i,i+32768));
+            const mime = String(r.headers.get('content-type') || (a.type==='audio'?'audio/mp4':'image/jpeg')).split(';')[0];
+            const midKey = String(mid || (psid + ev.timestamp)).replace(/[^A-Za-z0-9]/g,'').slice(-40);
+            const w = await writeTestChatMedia(env, `msg_${midKey}_${a.type}`, mime, btoa(bin), fetchImpl);
+            if (w.ok) { a.originalUrl = a.url; a.url = `${url.origin}/api/chat-media/${w.id}`; a.persisted = true; }
+          } catch {}
+        }
         const attLabel = atts.some(a=>a.type==='audio') ? '[ভয়েস বার্তা]' : atts.some(a=>a.type==='image') ? '[ছবি]' : atts.length ? '[ফাইল]' : '';
         const text = String(ev.message?.text || '').trim() || attLabel;
         // Echo = Page's own (staff/AI) message coming back — never reply to it.

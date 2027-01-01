@@ -241,3 +241,39 @@ export async function writeTestProductImageMedia(env, mediaId, base64Data, fetch
     return { ok: true, length: data.length, chunks: total };
   } catch (e) { return { ok: false, error: String(e?.message || 'media_write_failed').slice(0, 120) }; }
 }
+
+/** v36 chat-media persist: Messenger attachment URLs expire, so copy bytes
+ * into Firestore chatMedia/{id} (+chunks) TEST only, serve via Worker. */
+export async function writeTestChatMedia(env, mediaId, mime, base64, fetchImpl = fetch) {
+  const sa = parseTestServiceAccount(env); if (!sa) return { ok: false, error: 'firestore_test_secret_missing' };
+  const id = String(mediaId).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 160);
+  const base = `https://firestore.googleapis.com/v1/projects/${TEST_PROJECT_ID}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/chatMedia/${encodeURIComponent(id)}`;
+  try { const token = await getTestFirestoreAccessToken(sa, fetchImpl);
+    const H = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const CH = 600000, total = Math.ceil(base64.length / CH);
+    let r = await fetchImpl(base, { method: 'PATCH', headers: H, body: JSON.stringify({ fields: {
+      mime: { stringValue: mime }, length: { integerValue: String(base64.length) },
+      totalChunks: { integerValue: String(total) }, updatedAt: { stringValue: new Date().toISOString() } } }) });
+    if (!r.ok) return { ok: false, error: 'chat_media_write_' + r.status };
+    for (let i = 0; i < total; i++) { r = await fetchImpl(`${base}/chunks/chunk_${i}`, { method: 'PATCH', headers: H,
+      body: JSON.stringify({ fields: { index: { integerValue: String(i) }, data: { stringValue: base64.slice(i*CH,(i+1)*CH) } } }) });
+      if (!r.ok) return { ok: false, error: 'chat_media_chunk_' + r.status }; }
+    return { ok: true, id, chunks: total };
+  } catch (e) { return { ok: false, error: String(e?.message||'chat_media_failed').slice(0,120) }; }
+}
+export async function readTestChatMedia(env, mediaId, fetchImpl = fetch) {
+  const sa = parseTestServiceAccount(env); if (!sa) return null;
+  const id = String(mediaId).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 160);
+  const base = `https://firestore.googleapis.com/v1/projects/${TEST_PROJECT_ID}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/chatMedia/${encodeURIComponent(id)}`;
+  try { const token = await getTestFirestoreAccessToken(sa, fetchImpl);
+    const H = { Authorization: `Bearer ${token}` };
+    const r = await fetchImpl(base, { headers: H }); if (!r.ok) return null;
+    const d = await r.json().catch(() => ({}));
+    const mime = String(d?.fields?.mime?.stringValue || 'application/octet-stream');
+    const total = Number(d?.fields?.totalChunks?.integerValue || 0);
+    const parts = [];
+    for (let i = 0; i < total; i++) { const c = await fetchImpl(`${base}/chunks/chunk_${i}`, { headers: H });
+      if (!c.ok) return null; const cd = await c.json().catch(() => ({})); parts.push(String(cd?.fields?.data?.stringValue || '')); }
+    return { mime, base64: parts.join('') };
+  } catch { return null; }
+}
