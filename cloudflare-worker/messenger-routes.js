@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia } fro
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v39-card-image-media-sync-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v41-dedupe-smart-2min-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -228,7 +228,7 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
       if (done) return { ok: true, skipped: true, duplicate: true, count: picked.length };
     }
     if (dedupeKey) await env.INTEGRATIONS_KV.put(dedupeKey, 'pending', { expirationTtl: 604800 }).catch(() => {});
-    await env.INTEGRATIONS_KV.put(contentKey, 'pending', { expirationTtl: 21600 }).catch(() => {});
+    await env.INTEGRATIONS_KV.put(contentKey, 'pending', { expirationTtl: 120 }).catch(() => {});
   }
   const cfg = await loadMessengerConfig(env, kvPrefix);
   if (!cfg?.pageAccessToken) return { ok: false, error: 'messenger_not_configured' };
@@ -1564,22 +1564,23 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         // regenerating fallback text+cards twice after a real reply.
         // The conversations store (Firestore-mirrored, strongly
         // consistent on TEST) is the durable record: if this mid, OR
-        // the same customer text within 6h, already has a bot/staff
+        // the same customer text within 2min (v41: genuine repeat ask
+        // later must reply again; Meta retry = same mid, blocked above), already has a bot/staff
         // reply after it, NEVER reprocess — regardless of elapsed time.
         const _normTxt = (t) => String(t || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
-        const _contentKey = `${kvPrefix}messenger_answered:${psid}:${_normTxt(text).slice(0, 120)}`;
-        if (_seenMidsMemory.has(_contentKey)) continue;
+        const _contentKey = `${kvPrefix}messenger_answered_v41:${psid}:${_normTxt(text).slice(0, 120)}`;
+        // v41: no in-memory content block (was forever per isolate).
         try {
           const _st = await loadConversationsStore(env, targetEnv, fetchImpl);
           const _c = _st.items.find((x) => x.id === `messenger-${psid}`);
           const _msgs = _c?.messages || [];
           const _answeredAfter = (i) => i >= 0 && _msgs.slice(i + 1).some((m) => m.sender === 'bot' || m.sender === 'staff');
           const _idx = mid ? _msgs.findIndex((m) => m.externalMessageId === mid || m.id === mid) : -1;
-          if (_answeredAfter(_idx)) { _seenMidsMemory.add(_contentKey); continue; }
+          if (_answeredAfter(_idx)) continue;
           const _evMs = Number(ev.timestamp || 0) || Date.now();
           const _sameIdx = _msgs.findIndex((m) => m.sender === 'customer' && _normTxt(m.text) === _normTxt(text)
-            && Math.abs(_evMs - (Date.parse(m.timestamp || '') || _evMs)) <= 6 * 3600 * 1000);
-          if (_answeredAfter(_sameIdx)) { _seenMidsMemory.add(_contentKey); continue; }
+            && Math.abs(_evMs - (Date.parse(m.timestamp || '') || _evMs)) <= 120 * 1000);
+          if (_answeredAfter(_sameIdx)) continue;
         } catch {}
         if (env.INTEGRATIONS_KV) {
           const _answered = await env.INTEGRATIONS_KV.get(_contentKey).catch(() => null);
@@ -1689,8 +1690,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           _seenMidsMemory.add(_replyKey);
           if (_dupReply) { stored++; continue; }
           sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
-          if (sendResult.ok) { aiReplied++; _seenMidsMemory.add(_contentKey);
-            if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(_contentKey, String(Date.now()), { expirationTtl: 21600 }).catch(() => {}); }
+          if (sendResult.ok) { aiReplied++;
+            if (env.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(_contentKey, String(Date.now()), { expirationTtl: 120 }).catch(() => {}); }
           // v29: product cards follow the text as a generic template
           // (TEST only inside the sender; production untouched).
           if (sendResult.ok && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
