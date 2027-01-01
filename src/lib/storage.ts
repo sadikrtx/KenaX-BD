@@ -177,3 +177,16 @@ export async function removeIdbItem(key: string): Promise<void> {
 }
 
 
+
+export async function getAllIdbEntries(): Promise<Array<{key:string;value:string}>> {
+  try { const db = await getIDB(); if (!db) return [];
+    return new Promise((resolve) => { try {
+      const store = db.transaction(IDB_STORE_NAME,'readonly').objectStore(IDB_STORE_NAME);
+      const kr = store.getAllKeys(); const vr = store.getAll();
+      let keys:any=null, vals:any=null;
+      const done=()=>{ if(keys&&vals) resolve(keys.map((k:any,i:number)=>({key:String(k),value:String(vals[i]||'')}))); };
+      kr.onsuccess=()=>{keys=kr.result;done();}; vr.onsuccess=()=>{vals=vr.result;done();};
+      kr.onerror=()=>resolve([]); vr.onerror=()=>resolve([]);
+    } catch { resolve([]); } });
+  } catch { return []; }
+}

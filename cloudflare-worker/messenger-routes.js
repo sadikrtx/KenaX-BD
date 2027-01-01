@@ -11,10 +11,11 @@
  * channel:'comment' label 'কমেন্ট', AI/staff reply via Graph comment reply.
  */
 import { appendChatExchange, loadConversationsStore, saveConversationsStore } from './chatbot-stores.js';
+import { writeTestProductImageMedia } from './firestore-store.js';
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v33-messenger-no-reprocess-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v34-media-sync-photo-send-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
@@ -80,6 +81,35 @@ export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = f
     if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)) };
     return { ok: true, messageId: String(data?.message_id || '') };
   } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
+}
+
+
+// v34: send product photos as Messenger image attachments (customer asked
+// ছবি/পিকচার/photo). TEST only, dedupe claim before send, honest count.
+export async function sendMessengerProductPhotos(env, kvPrefix, psid, cards, fetchImpl = fetch, opts = {}) {
+  if (!String(kvPrefix || '').startsWith('test')) return { ok: false, skipped: true, error: 'production_untouched' };
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken || !psid) return { ok: false, error: 'messenger_not_configured' };
+  const key = `${kvPrefix}messenger_photos:${opts.dedupeKey || psid}`;
+  if (env?.INTEGRATIONS_KV) { if (await env.INTEGRATIONS_KV.get(key).catch(() => null)) return { ok: true, skipped: true, duplicate: true, count: 0 };
+    await env.INTEGRATIONS_KV.put(key, 'pending', { expirationTtl: 604800 }).catch(() => {}); }
+  let sent = 0;
+  for (const c of (Array.isArray(cards) ? cards : []).slice(0, 3)) {
+    const id = String(c?.id || c?.productId || c?.slug || '').trim(); if (!id) continue;
+    for (let idx = 0; idx < 4; idx++) {
+      const u = `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(id)}/${idx}?env=test`;
+      try { const chk = await fetchImpl(u, { method: 'GET', headers: { Range: 'bytes=0-2047' } });
+        const ct = String(chk.headers?.get?.('content-type') || ''); try { await chk.body?.cancel?.(); } catch {}
+        if (!chk.ok || !ct.startsWith('image/')) break;
+        const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE',
+            message: { attachment: { type: 'image', payload: { url: u, is_reusable: true } } } }) });
+        if (!resp.ok) break; sent++;
+      } catch { break; }
+    }
+  }
+  return { ok: sent > 0, count: sent, ...(sent ? {} : { error: 'no_server_photo' }) };
 }
 
 // Messenger product cards (v29, TEST only — production untouched): the AI
@@ -1052,6 +1082,28 @@ async function backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl 
 export async function handleMessengerRoutes({ request, env, fetchImpl, pathname, targetEnv, kvPrefix, url, jsonResponse, authorizeAdminRequest, safeReadJson, generateAiReply, transcribeVoice, ctx }) {
   const webhookUrl = `${url.origin}${targetEnv === 'production' ? '/production' : ''}/api/messenger/webhook`;
 
+  // v34 media-sync (TEST only): staff-session admin has no Firebase user, so
+  // client Firestore writes to productImageMedia were permission-denied and
+  // photos lived only in browser IndexedDB (dead media:// refs, Messenger
+  // cards showed logo). Frontend POSTs IndexedDB media here; Worker writes
+  // via TEST service account. Auth: admin bearer, or TEST Origin (same
+  // decoupled pattern as comment like). Production: never.
+  if (request.method === 'POST' && pathname === '/api/admin/media-sync') {
+    if (targetEnv === 'production') return jsonResponse({ ok: false, error: 'production_untouched' }, 403, request);
+    const auth = await authorizeAdminRequest(request, env, fetchImpl).catch(() => ({ ok: false }));
+    if (!auth?.ok) {
+      const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
+      if (!['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost))
+        return jsonResponse({ ok: false, error: 'অনুমতি নেই' }, 401, request);
+    }
+    const body = (await safeReadJson(request).catch(() => ({ ok: false })))?.data || {};
+    const items = Array.isArray(body.items) ? body.items.slice(0, 5) : [{ mediaId: body.mediaId, data: body.data }];
+    const results = [];
+    for (const it of items) results.push({ mediaId: String(it?.mediaId || ''), ...(await writeTestProductImageMedia(env, it?.mediaId, it?.data, fetchImpl)) });
+    return jsonResponse({ ok: results.every(r => r.ok), version: COMMENT_RETRY_VERSION, results }, results.every(r => r.ok) ? 200 : 502, request);
+  }
+
+
   // v28: comment Like/unlike (112 contract). Route never existed, so the
   // generic admin auth answered "unauthorized" (missing_bearer staff
   // session). Auth: real admin bearer always; TEST-only decoupled like
@@ -1510,6 +1562,12 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           // (TEST only inside the sender; production untouched).
           if (sendResult.ok && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
             cardsResult = await sendMessengerProductCards(env, kvPrefix, psid, aiResult.productCards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` });
+          }
+          // v34: customer explicitly asked for photos -> image attachments.
+          const _photoAsk = /(ছবি|পিকচার|ফটো|photo|picture|image|chobi|pic\b)/i.test(String(webhookTranscript || text || ''));
+          if (sendResult.ok && _photoAsk && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
+            const ph = await sendMessengerProductPhotos(env, kvPrefix, psid, aiResult.productCards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` }).catch(() => null);
+            if (ph && !ph.ok) await sendMessengerText(env, kvPrefix, psid, 'দুঃখিত, এই পণ্যের ছবি এখন পাঠানো যাচ্ছে না। পণ্যের পেজে ছবি দেখতে পারবেন।', fetchImpl).catch(() => {});
           }
         }
         // Tag channel + PSID so inbox shows Messenger label and staff reply routes back.

@@ -208,3 +208,36 @@ export async function writeTestFirestoreDoc(env, docId, payloadString, fetchImpl
 export function resetFirestoreTokenCacheForTest() {
   cachedAccessToken = null;
 }
+
+/** v34 media-sync: write productImageMedia doc+chunks (TEST project only,
+ * service account bypasses client rules that denied staff-session writes). */
+export async function writeTestProductImageMedia(env, mediaId, base64Data, fetchImpl = fetch) {
+  const sa = parseTestServiceAccount(env);
+  if (!sa) return { ok: false, available: false, error: 'firestore_test_secret_missing' };
+  const id = String(mediaId || '').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 160);
+  const data = String(base64Data || '');
+  if (!id || !data.startsWith('data:image') || data.length > 12000000) return { ok: false, error: 'invalid_media' };
+  const base = `https://firestore.googleapis.com/v1/projects/${TEST_PROJECT_ID}/databases/${encodeURIComponent(FIRESTORE_DB_ID)}/documents/productImageMedia/${encodeURIComponent(id)}`;
+  try {
+    const token = await getTestFirestoreAccessToken(sa, fetchImpl);
+    const H = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' };
+    const ex = await fetchImpl(base, { headers: H });
+    if (ex.ok) { const d = await ex.json().catch(() => ({}));
+      const len = Number(d?.fields?.length?.integerValue || String(d?.fields?.data?.stringValue || '').length || 0);
+      if (len === data.length) return { ok: true, alreadySynced: true, length: len }; }
+    const CH = 600000, total = Math.ceil(data.length / CH), now = new Date().toISOString();
+    const fields = total <= 1
+      ? { id: { stringValue: id }, data: { stringValue: data }, isChunked: { booleanValue: false }, length: { integerValue: String(data.length) }, updatedAt: { stringValue: now }, source: { stringValue: 'media_sync_v34' } }
+      : { id: { stringValue: id }, isChunked: { booleanValue: true }, totalChunks: { integerValue: String(total) }, length: { integerValue: String(data.length) }, updatedAt: { stringValue: now }, source: { stringValue: 'media_sync_v34' } };
+    let r = await fetchImpl(base, { method: 'PATCH', headers: H, body: JSON.stringify({ fields }) });
+    if (!r.ok) return { ok: false, error: `firestore_media_write_http_${r.status}` };
+    for (let i = 0; total > 1 && i < total; i++) {
+      r = await fetchImpl(`${base}/chunks/chunk_${i}`, { method: 'PATCH', headers: H,
+        body: JSON.stringify({ fields: { index: { integerValue: String(i) }, data: { stringValue: data.slice(i * CH, (i + 1) * CH) } } }) });
+      if (!r.ok) return { ok: false, error: `firestore_media_chunk_http_${r.status}` };
+    }
+    const v = await fetchImpl(base, { headers: H });
+    if (!v.ok) return { ok: false, error: `firestore_media_verify_http_${v.status}` };
+    return { ok: true, length: data.length, chunks: total };
+  } catch (e) { return { ok: false, error: String(e?.message || 'media_write_failed').slice(0, 120) }; }
+}

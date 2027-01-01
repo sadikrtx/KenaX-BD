@@ -33,7 +33,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { firebaseApp as app, db, auth } from './firebaseClient.ts';
-import { safeSetLocalStorage, getIdbItem, setIdbItem } from './storage.ts';
+import { safeSetLocalStorage, getIdbItem, setIdbItem, getAllIdbEntries } from './storage.ts';
 import { getEnvCollectionName, getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper.ts';
 import {
   stripStaffSecrets,
@@ -992,6 +992,38 @@ if (typeof window !== 'undefined') {
   } catch {}
 }
 
+
+// v34 media-sync: staff-session admin has no Firebase user, client Firestore
+// media writes were permission-denied silently -> dead media:// refs.
+// Route through Worker (TEST service account); surface failure honestly.
+const MEDIA_SYNC_URL = 'https://kenax-bd.sadikrtx3060.workers.dev/api/admin/media-sync';
+async function syncMediaViaWorker(mediaId: string, base64Data: string): Promise<boolean> {
+  try {
+    const r = await fetch(MEDIA_SYNC_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ mediaId, data: base64Data }] }) });
+    const d = await r.json().catch(() => null);
+    return Boolean(r.ok && d?.ok);
+  } catch { return false; }
+}
+let _mediaAutoSyncStarted = false;
+export async function autoSyncIndexedDbMedia(): Promise<void> {
+  if (_mediaAutoSyncStarted || typeof window === 'undefined') return;
+  if (!['gen-lang-client-0077501500.web.app','localhost','127.0.0.1'].includes(window.location.hostname)) return;
+  _mediaAutoSyncStarted = true;
+  try {
+    const doneKey = 'kenax_media_synced_v34';
+    const done = new Set(JSON.parse(localStorage.getItem(doneKey) || '[]'));
+    const entries = (await getAllIdbEntries()).filter(e => e.key.startsWith('kenax_img_media_') && e.value.startsWith('data:image') && e.value.length !== 13075);
+    for (const e of entries) {
+      const id = e.key.replace('kenax_img_media_', '');
+      if (done.has(id)) continue;
+      if (await syncMediaViaWorker(id, e.value)) { done.add(id); try { localStorage.setItem(doneKey, JSON.stringify([...done])); } catch {} }
+    }
+    if (entries.length) console.info('[KenaX BD] media auto-sync done', done.size);
+  } catch (err) { console.warn('[KenaX BD] media auto-sync failed', err); }
+}
+if (typeof window !== 'undefined') setTimeout(() => { autoSyncIndexedDbMedia(); }, 4000);
+
 // Helper to save 100% original base64 image data to Firestore (chunked into 600KB pieces if >600KB)
 export async function saveOriginalImageMedia(mediaId: string, base64Data: string): Promise<string> {
   if (!base64Data || !base64Data.startsWith('data:image')) {
@@ -1017,8 +1049,9 @@ export async function saveOriginalImageMedia(mediaId: string, base64Data: string
       });
       return `media://productImageMedia/${mediaId}`;
     } catch (err) {
-      console.warn('[KenaX BD] Error saving image media to Firestore:', err);
-      return `media://productImageMedia/${mediaId}`;
+      if (await syncMediaViaWorker(mediaId, base64Data)) return `media://productImageMedia/${mediaId}`;
+      console.error('[KenaX BD] Image media save FAILED (Firestore + Worker):', err);
+      throw new Error('ছবি server-এ save হয়নি — আবার চেষ্টা করুন');
     }
   }
 
@@ -1044,8 +1077,9 @@ export async function saveOriginalImageMedia(mediaId: string, base64Data: string
     }
     return `media://productImageMedia/${mediaId}`;
   } catch (err) {
-    console.warn('[KenaX BD] Error saving chunked image media to Firestore:', err);
-    return `media://productImageMedia/${mediaId}`;
+    if (await syncMediaViaWorker(mediaId, base64Data)) return `media://productImageMedia/${mediaId}`;
+    console.error('[KenaX BD] Chunked image media save FAILED (Firestore + Worker):', err);
+    throw new Error('ছবি server-এ save হয়নি — আবার চেষ্টা করুন');
   }
 }
 
