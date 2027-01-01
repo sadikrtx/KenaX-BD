@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v56-photo-no-reply-sweep-background-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v57-permission-send-serialize-photo-sweep-vision-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -261,28 +261,37 @@ export async function loadMessengerConfig(env, kvPrefix) {
   return { meta, pageId: String(secret.pageId || meta.pageId || ''), pageAccessToken: String(secret.pageAccessToken || ''), verifyToken: String(secret.verifyToken || '') };
 }
 
-export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = fetch) {
+// v57: Graph "Application does not have permission for this action"
+// hits when two sends to the same PSID race (live: 12:03 + 12:11 two
+// bot sends same second, one delivered, one permission-failed; 13:00
+// sweep holding reply failed all retries inside the race window and
+// the undelivered cap burned). Serialize sends per PSID in-isolate,
+// back off longer on permission, record code/subcode for diagnosis.
+const _sendQueues = new Map();
+export function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = fetch) {
+  const key = String(psid || '');
+  const prev = _sendQueues.get(key) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => sendMessengerTextInner(env, kvPrefix, psid, text, fetchImpl));
+  _sendQueues.set(key, run.catch(() => {}));
+  return run;
+}
+async function sendMessengerTextInner(env, kvPrefix, psid, text, fetchImpl = fetch) {
   const cfg = await loadMessengerConfig(env, kvPrefix);
   if (!cfg?.pageAccessToken || !psid || !text) return { ok: false, error: 'messenger_not_configured', attempts: 0 };
-  // v53: admin showed the reply but Messenger never got it — Graph
-  // rejected the send with "Application does not have permission for
-  // this action" when text+photo webhooks raced two sends, and there
-  // was no retry. Retry transient/permission failures with backoff;
-  // a real permission loss still fails honestly after 3 attempts.
   let last = { ok: false, error: 'graph_unreachable' };
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
     try {
-      const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const resp = await fetchImpl(`${GRAPH}/me/messages`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.pageAccessToken}` },
         body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE', message: { text: String(text).slice(0, 2000) } }),
       });
       const data = await resp.json().catch(() => null);
       if (resp.ok) return { ok: true, messageId: String(data?.message_id || ''), attempts: attempt };
-      last = { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)), errorCode: data?.error?.code || resp.status, attempts: attempt };
+      last = { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0, attempts: attempt };
       const transient = resp.status === 429 || resp.status >= 500 || /permission|rate|temporar|try again/i.test(last.error);
       if (!transient) return last;
     } catch (e) { last = { ok: false, error: 'graph_unreachable', attempts: attempt }; }
-    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt === 1 ? 800 : 2000));
+    if (attempt < 4) await new Promise((r) => setTimeout(r, /permission/i.test(last.error) ? attempt * 3000 : attempt * 1000));
   }
   return last;
 }
@@ -1722,14 +1731,22 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         for (const _convU of _stU.items || []) {
           if (_triedU >= 3) break;
           if (_convU.channel !== 'messenger' || !_convU.messengerPsid) continue;
-          for (const _mU of _convU.messages || []) {
+          const _msgsU = _convU.messages || [];
+          for (let _iU = 0; _iU < _msgsU.length; _iU++) {
+            const _mU = _msgsU[_iU];
             if (_triedU >= 3) break;
             if (_mU.sender !== 'bot' || _mU.deliveryStatus !== 'failed' || _mU.messengerDelivered) continue;
+            // v57: a newer bot/staff reply already reached the customer;
+            // resending the stale failed one would duplicate/confuse.
+            if (_msgsU.slice(_iU + 1).some((x) => (x.sender === 'bot' || x.sender === 'staff') && x.deliveryStatus !== 'failed')) continue;
             const _ageU = Date.now() - (Date.parse(_mU.timestamp || '') || 0);
             if (!Number.isFinite(_ageU) || _ageU > 24 * 3600 * 1000) continue;
-            if (Number(_mU.messengerSendAttempts || 0) >= 6) continue;
+            // v57: cap was 6 attempts = 2 sweep rounds, burned inside
+            // the permission race window; permission clears minutes
+            // later (12:29 reply delivered on a later sweep).
+            if (Number(_mU.messengerSendAttempts || 0) >= 18) continue;
             const _retryTs = Date.parse(_mU.messengerRetryAt || '');
-            if (Number.isFinite(_retryTs) && Date.now() - _retryTs < 2 * 60 * 1000) continue;
+            if (Number.isFinite(_retryTs) && Date.now() - _retryTs < 90 * 1000) continue;
             _triedU++; _mU.messengerRetryAt = new Date().toISOString(); _changedU = true;
             const _sentU = await sendMessengerText(env, kvPrefix, _convU.messengerPsid, String(_mU.text || ''), fetchImpl).catch(() => null);
             _mU.messengerSendAttempts = Number(_mU.messengerSendAttempts || 0) + Number(_sentU?.attempts || 1);
@@ -1737,7 +1754,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               _mU.messengerDelivered = true; _mU.deliveryStatus = 'sent';
               if (_sentU.messageId) _mU.messengerMessageId = _sentU.messageId;
               delete _mU.messengerError;
-            } else if (_sentU?.error) _mU.messengerError = String(_sentU.error).slice(0, 200);
+            } else if (_sentU?.error) { _mU.messengerError = String(_sentU.error).slice(0, 200); _mU.messengerErrorCode = _sentU.errorCode || 0; _mU.messengerErrorSubcode = _sentU.errorSubcode || 0; }
           }
         }
         if (_changedU) await saveConversationsStore(env, targetEnv, _stU, fetchImpl);
@@ -1778,6 +1795,28 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             await saveConversationsStore(env, targetEnv, store, fetchImpl);
             let _tailStartS = 0;
             for (let i = _msgsS.length - 1; i >= 0; i--) { if (_msgsS[i].sender === 'bot' || _msgsS[i].sender === 'staff') { _tailStartS = i + 1; break; } }
+            // v57 AI photo fail: the webhook handler died before vision,
+            // so the photo had no description and sweep AI got only
+            // "[ছবি চেনা যায়নি]" -> empty/fail -> generic holding reply.
+            // Recognize here from persisted chatMedia bytes (Firestore
+            // direct, no Worker self-fetch), store description/error.
+            if (typeof recognizePhoto === 'function') {
+              for (const _mP of _msgsS.slice(_tailStartS)) {
+                if (_mP.sender !== 'customer' || _mP.photoDescription) continue;
+                const _attP = (Array.isArray(_mP.attachments) ? _mP.attachments : []).find((a) => a?.type === 'image');
+                const _urlP = String(_attP?.url || _mP.imageUrl || '');
+                if (!_urlP && !_attP?.originalUrl) continue;
+                try {
+                  let _inlineP = null;
+                  const _idP = _urlP.includes('/api/chat-media/') ? decodeURIComponent(_urlP.split('/api/chat-media/')[1].split(/[?#]/)[0]) : '';
+                  if (_idP) { const _mediaP = await readTestChatMedia(env, _idP, fetchImpl).catch(() => null); if (_mediaP?.base64) _inlineP = { data: _mediaP.base64, mime: _mediaP.mime || 'image/jpeg' }; }
+                  const _vrP = await withTimeout(recognizePhoto(_attP?.originalUrl || _urlP, _inlineP), 9000, 'sweep_vision');
+                  if (_vrP?.description) { _mP.photoDescription = String(_vrP.description).slice(0, 800); delete _mP.photoError; }
+                  else if (_vrP?.error) _mP.photoError = String(_vrP.error).slice(0, 200);
+                } catch (e) { _mP.photoError = String(e?.message || e).slice(0, 200); }
+              }
+              await saveConversationsStore(env, targetEnv, store, fetchImpl).catch(() => {});
+            }
             const _partsS = _msgsS.slice(_tailStartS).filter((m) => m.sender === 'customer').map((m) => {
               const t = String(m.text || '').replace(/^\[ভয়েস বার্তা\]\n/, '').trim();
               if (m.photoDescription) return `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${m.photoDescription}. এই ছবির variant (রঙ) মিলিয়ে catalog থেকে খুঁজে ক্রেতার লেখা অনুযায়ী উত্তর দাও; দাম শুধু ক্রেতা দাম চাইলে। কোন product জিজ্ঞেস করবে না। ক্রেতার লেখা: ${t || '(শুধু ছবি)'}`;
@@ -1792,7 +1831,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 customerExternalMessageId: _lastS.externalMessageId || undefined,
                 timestamp: _lastS.timestamp, channel: 'messenger', isTest: targetEnv === 'test',
               }), 22000, 'sweep_ai'); // v56 budget
-            } catch { _aiS = null; }
+            } catch (e) { _aiS = { ok: false, error: String(e?.message || e).slice(0, 200) }; }
             let _replyS = _aiS?.ok && _aiS.reply ? String(_aiS.reply).trim() : '';
             if (!_replyS) {
               _replyS = 'জি, আপনার মেসেজটা পেয়েছি। একটু মিলিয়ে দেখে জানাচ্ছি।';
@@ -1807,14 +1846,14 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               const _stS2 = await loadConversationsStore(env, targetEnv, fetchImpl);
               const _cS2 = _stS2.items.find((x) => x.id === _convS.id);
               const _botS = [...(_cS2?.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === _replyS.normalize('NFC'));
-              if (_cS2) { _cS2.unansweredSweepFor = _sweepKeyS; _cS2.unansweredSweepAttempts = Number(_cS2.unansweredSweepAttempts || 0) + 1; }
+              if (_cS2) { const _sameS = _cS2.unansweredSweepFor === _sweepKeyS; _cS2.unansweredSweepFor = _sweepKeyS; _cS2.unansweredSweepAttempts = (_sameS ? Number(_cS2.unansweredSweepAttempts || 0) : 0) + 1; _cS2.unansweredSweepAiError = _aiS?.ok ? '' : String(_aiS?.error || 'ai_empty_reply').slice(0, 200); }
               if (_cS2 && _botS) {
                 _botS.channel = 'messenger';
                 _botS.messengerDelivered = Boolean(_sentS?.ok);
                 _botS.deliveryStatus = _sentS?.ok ? 'sent' : 'failed';
                 _botS.messengerSendAttempts = Number(_sentS?.attempts || 0);
                 if (_sentS?.messageId) _botS.messengerMessageId = _sentS.messageId;
-                if (_sentS && !_sentS.ok) _botS.messengerError = String(_sentS.error || '').slice(0, 200);
+                if (_sentS && !_sentS.ok) { _botS.messengerError = String(_sentS.error || '').slice(0, 200); _botS.messengerErrorCode = _sentS.errorCode || 0; _botS.messengerErrorSubcode = _sentS.errorSubcode || 0; }
                 await saveConversationsStore(env, targetEnv, _stS2, fetchImpl);
               } else if (_cS2) await saveConversationsStore(env, targetEnv, _stS2, fetchImpl);
               // v56 background: do not reassign outer store after response
@@ -2202,7 +2241,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 botMsg.deliveryStatus = sendResult?.ok ? 'sent' : 'failed';
                 botMsg.messengerSendAttempts = Number(sendResult?.attempts || 0);
                 if (sendResult?.messageId) botMsg.messengerMessageId = sendResult.messageId;
-                if (sendResult && !sendResult.ok) botMsg.messengerError = String(sendResult.error || '').slice(0, 200);
+                if (sendResult && !sendResult.ok) { botMsg.messengerError = String(sendResult.error || '').slice(0, 200); botMsg.messengerErrorCode = sendResult.errorCode || 0; botMsg.messengerErrorSubcode = sendResult.errorSubcode || 0; }
                 else delete botMsg.messengerError;
                 if (cardsResult) {
                   botMsg.messengerCardsDelivered = Boolean(cardsResult.ok);
