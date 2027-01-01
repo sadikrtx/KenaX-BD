@@ -1211,7 +1211,7 @@ async function loadMessengerGrounding(env, bucket, fetchImpl = fetch) {
       data.productsList = (json.documents || []).map(decodeFsDoc)
         .filter((p) => p && p.name && !/test/i.test(`${p.name} ${p.sku || ''}`))
         .slice(0, 60)
-        .map((p) => ({ id: p.id, name: p.name, price: p.price, discountPrice: p.discountPrice, originalPrice: p.originalPrice, slug: p.slug, image: p.image || p.featuredImage || (Array.isArray(p.images)?p.images[0]:undefined), manualOutOfStock: p.manualOutOfStock, stock: p.stock, color: p.color, colors: p.colors, variants: Array.isArray(p.variants) ? p.variants.map((v) => ({ name: v?.name, color: v?.color, price: v?.price, stock: v?.stock })) : undefined }));
+        .map((p) => ({ id: p.id, name: p.name, price: p.price, discountPrice: p.discountPrice, originalPrice: p.originalPrice, slug: p.slug, image: p.image || p.featuredImage || (Array.isArray(p.images)?p.images[0]:undefined), manualOutOfStock: p.manualOutOfStock, stock: p.stock, color: p.color, colors: p.colors, size: p.size, sizes: p.sizes, variants: Array.isArray(p.variants) ? p.variants.map((v) => ({ name: v?.name, color: v?.color, size: v?.size, price: v?.price, stock: v?.stock })) : undefined }));
     }
     if (setRes.ok) {
       const s = decodeFsDoc(await setRes.json().catch(() => ({})));
@@ -3911,6 +3911,14 @@ export async function handleAiAndChatRoutes({
         message: privacyMsg,
         privacyBlocked: true,
       };
+    } else if (resolvedProduct && /(size|সাইজ|মাপ)/i.test(question) && !/(দাম|price|koto)/i.test(question)) {
+      // v48 size handler (like colour): only real catalog sizes, honest
+      // when absent, never another product's sizes, mirror script.
+      answerSource='catalog';
+      const szs=[...(Array.isArray(resolvedProduct.sizes)?resolvedProduct.sizes:[]),resolvedProduct.size,...(Array.isArray(resolvedProduct.variants)?resolvedProduct.variants.map(v=>v?.size):[])].filter(Boolean);
+      const uniqSz=[...new Set(szs.map((s)=>String(s).trim()).filter(Boolean))];
+      const szReply=uniqSz.length?(isRomanBangla?`${resolvedProduct.name} er size: ${uniqSz.join(', ')}. Konta lagbe bolun.`:`${resolvedProduct.name}-এর সাইজ: ${uniqSz.join(', ')}। কোনটা লাগবে বলুন।`):(isRomanBangla?`${resolvedProduct.name} er size list ekhane confirm kora nei, team confirm kore janabe.`:`${resolvedProduct.name}-এর সাইজের তালিকা এখানে নিশ্চিত করা নেই, টিম নিশ্চিত করে জানাবে।`);
+      responsePayload={ok:true,provider,sourceBot:provider,sourceBotLabel:spec.shortLabel,model:merged.model,engineLabel:`${spec.shortLabel} (Size)`,reply:szReply,message:szReply};
     } else if (resolvedProduct && /(রঙ|রং|কালার|colour|color|rong)/i.test(question) && !/(দাম|price|koto)/i.test(question)) {
       answerSource='catalog';
       const cols=[resolvedProduct.color,...(Array.isArray(resolvedProduct.colors)?resolvedProduct.colors:[]),...(Array.isArray(resolvedProduct.variants)?resolvedProduct.variants.map(v=>v?.color||v?.name):[])].filter(Boolean);

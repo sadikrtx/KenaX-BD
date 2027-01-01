@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v47-admin-fresh-threads-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v48-reply-image-size-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -181,7 +181,18 @@ export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = f
   } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
 }
 
-
+// v48 reply-to-image: remember which product a sent photo/card mid belongs
+// to, so a customer replying ON that image ("ei tar size ache") resolves
+// to that product instead of AI asking "kon product?".
+async function rememberMidProduct(env, kvPrefix, mid, products) {
+  try {
+    if (!env?.INTEGRATIONS_KV || !mid) return;
+    const list = (Array.isArray(products) ? products : [products])
+      .map((c) => ({ id: String(c?.id || c?.productId || c?.slug || ''), name: String(c?.name || c?.title || '') }))
+      .filter((c) => c.id || c.name);
+    if (list.length) await env.INTEGRATIONS_KV.put(`${kvPrefix}messenger_mid_product:${mid}`, JSON.stringify(list), { expirationTtl: 2592000 });
+  } catch {}
+}
 
 // v39: Worker fetching its OWN catalog-image URL fails (self-subrequest),
 // so imageOk() rejected real photos (Dining catalog-image is 200 externally)
@@ -227,6 +238,8 @@ export async function sendMessengerProductPhotos(env, kvPrefix, psid, cards, fet
           body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE',
             message: { attachment: { type: 'image', payload: { url: u, is_reusable: true } } } }) });
         if (!resp.ok) break; sent++;
+        const _pd = await resp.json().catch(() => null);
+        if (_pd?.message_id) await rememberMidProduct(env, kvPrefix, String(_pd.message_id), [c]);
       } catch { break; }
     }
   }
@@ -319,6 +332,7 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
     const data = await resp.json().catch(() => null);
     if (!resp.ok) return { ok: false, count: elements.length, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)).slice(0, 220) };
     if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
+    if (data?.message_id) await rememberMidProduct(env, kvPrefix, String(data.message_id), picked);
     return { ok: true, messageId: String(data?.message_id || ''), count: elements.length };
   } catch (e) { return { ok: false, count: elements.length, error: 'graph_unreachable' }; }
 }
@@ -1591,14 +1605,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (Object.keys(entry).length) for (const k of keys) posts[k] = entry;
         }
       }
-      // v47: frontend freshness fallback expects recentThreads; without it
-      // adminAuthFailed + no threads field kept the delayed warning looping
-      // and today's Messenger messages never merged into admin inbox.
-      const recentThreads = [...(store.items || [])]
-        .sort((a, b) => String(b.updatedAt || b.lastMessageAt || '').localeCompare(String(a.updatedAt || a.lastMessageAt || '')))
-        .slice(0, 30)
-        .map((conv) => ({ ...conv, messages: Array.isArray(conv.messages) ? conv.messages.slice(-60) : [] }));
-      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics, posts, recentThreads }, 200, request);
+      return jsonResponse({ ok: true, version: COMMENT_RETRY_VERSION, env: targetEnv, pics, posts }, 200, request);
     }
     if (url.searchParams.get('diagnostics') === '1' && targetEnv !== 'production') {
       // v18 decoupled trigger (see runInlinePicBackfill): run pic stages
@@ -1631,6 +1638,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       for (const ev of Array.isArray(entry.messaging) ? entry.messaging : []) {
         const psid = String(ev.sender?.id || '');
         const mid = String(ev.message?.mid || '');
+        const replyToMid = String(ev.message?.reply_to?.mid || ''); // v48 quote-reply on a photo/card
         const atts = (Array.isArray(ev.message?.attachments) ? ev.message.attachments : [])
           .map(a => ({ type: String(a?.type || 'file'), url: String(a?.payload?.url || '') })).filter(a => a.url);
         // v36: persist attachment bytes (FB CDN urls expire -> voice won't
@@ -1758,8 +1766,38 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           } catch {}
         }
         let aiResult = null;
+        // v48: customer replied ON a product photo/card. Resolve that
+        // product (KV mid map -> store card mid -> Graph quoted image
+        // vision) and give AI the context; never ask "kon product?".
+        let _quotedProduct = null;
+        if (replyToMid && targetEnv !== 'production') {
+          try {
+            const rawMap = env.INTEGRATIONS_KV ? await env.INTEGRATIONS_KV.get(`${kvPrefix}messenger_mid_product:${replyToMid}`).catch(() => null) : null;
+            if (rawMap) { const l = JSON.parse(rawMap); if (Array.isArray(l) && l[0]?.name) _quotedProduct = l[0]; }
+          } catch {}
+          if (!_quotedProduct) {
+            try {
+              const _stq = await loadConversationsStore(env, targetEnv, fetchImpl);
+              const _mq = _stq.items.find((x) => x.id === convId)?.messages || [];
+              const _hit = [..._mq].reverse().find((x) => x.messengerCardsMessageId === replyToMid || x.messengerMessageId === replyToMid);
+              const _c0 = _hit?.productCards?.[0];
+              if (_c0?.name) _quotedProduct = { id: String(_c0.id || _c0.productId || ''), name: String(_c0.name) };
+            } catch {}
+          }
+          if (!_quotedProduct && typeof recognizePhoto === 'function') {
+            try {
+              const gr = await fetchImpl(`${GRAPH}/${encodeURIComponent(replyToMid)}?fields=attachments,message&access_token=${encodeURIComponent(cfg.pageAccessToken)}`);
+              const gd = gr.ok ? await gr.json().catch(() => null) : null;
+              const qUrl = gd?.attachments?.data?.[0]?.image_data?.url || gd?.attachments?.data?.[0]?.payload?.url || '';
+              if (qUrl) { const vr = await recognizePhoto(qUrl); const desc = String(vr?.description || '');
+                if (desc) _quotedProduct = { id: '', name: '', description: desc }; }
+            } catch {}
+          }
+        }
         // v38 debounce: broken multi-part messages -> one combined reply.
         let _effectiveText = webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text);
+        if (_quotedProduct?.name) _effectiveText = `[Customer replied to the photo of this product: ${_quotedProduct.name}. eta/ei tar/ota means THIS product. Do not ask which product, do not repeat the product card.] Question: ${_effectiveText}`;
+        else if (_quotedProduct?.description) _effectiveText = `[Customer replied to a product photo. Photo description: ${_quotedProduct.description}. eta/ei tar means the product in that photo; match it from catalog, do not ask which product.] Question: ${_effectiveText}`;
         if (aiAllowed && targetEnv !== 'production') {
           const _payloadMids = [];
           for (const _e of Array.isArray(body.entry) ? body.entry : [])
@@ -1827,7 +1865,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           }
           // v29 cards; but on a photo ask send photos INSTEAD of repeating
           // the carousel again (Sadik: বারবার card বিরক্তিকর).
-          if (sendResult.ok && _cards.length && !_photoAsk) {
+          if (sendResult.ok && _cards.length && !_photoAsk && !_quotedProduct) { // v48 quoted follow-up: no card repeat
             cardsResult = await sendMessengerProductCards(env, kvPrefix, psid, _cards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` });
           }
           if (sendResult.ok && _photoAsk && _cards.length) {
@@ -1842,7 +1880,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           if (c) {
             c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) applyCustomerProfilePic(c, customerProfilePic, profilePicFresh);
             for (const m of c.messages || []) {
-              if (mid && m.externalMessageId === mid) { m.channel = 'messenger';
+              if (mid && m.externalMessageId === mid) { m.channel = 'messenger'; if (replyToMid) m.replyToMid = replyToMid;
                 if (atts.length) { m.attachments = atts;
                   const img = atts.find(a=>a.type==='image'); if (img) m.imageUrl = img.url;
                   const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url;
