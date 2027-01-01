@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v55-photo-text-pairing-order-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v56-photo-no-reply-sweep-background-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -133,9 +133,9 @@ export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImp
   // longer quiet wait. Photo-only part waits more for its caption text.
   const captionLike = /(^|\s)(eta|ei ?ta|eita|ota|oi ?ta|this|that)(\s|$)|এটা|এইটা|ওটা|ছবি/i.test(String(customerText || ''));
   const photoOnly = /^\[ছবি\]$/.test(String(customerText || '').trim());
-  const quietMs = captionLike ? Math.max(waitMs, 9000) : photoOnly ? Math.max(waitMs, 6500) : waitMs;
+  const quietMs = captionLike ? Math.max(waitMs, 7000) /* v56 budget */ : photoOnly ? Math.max(waitMs, 6500) : waitMs;
   const startWait = Date.now();
-  const maxWaitUntil = startWait + 35000;
+  const maxWaitUntil = startWait + 20000; // v56: fit waitUntil lifetime
   let quietUntil = startWait + quietMs;
   while (true) {
     const sleepMs = Math.min(750, Math.max(0, quietUntil - Date.now()));
@@ -1749,7 +1749,11 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       // message is the customer's, 75s-30min old, with no bot/staff reply
       // after it, generate+send ONE reply here (admin poll trigger).
       // Bounded (1 conv/run, 20s throttle, max 2 attempts/conv, 3min apart).
-      try {
+      // v56: sweep runs in background — inline in profile_pics GET, the
+      // frontend poll abort cancelled AI generation mid-flight, yet the
+      // attempt was already burned (conversation-level, never reset), so
+      // after 2 aborts the sweep was dead forever for that conversation.
+      const _runUnansweredSweep = async () => { try {
         if (typeof generateAiReply === 'function' && Date.now() - _lastUnansweredSweepAt > 20000) {
           _lastUnansweredSweepAt = Date.now();
           for (const _convS of store.items || []) {
@@ -1760,6 +1764,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             if (!_lastS || _lastS.sender !== 'customer') continue;
             const _ageS = Date.now() - (Date.parse(_lastS.timestamp || '') || 0);
             if (!Number.isFinite(_ageS) || _ageS < 75000 || _ageS > 30 * 60 * 1000) continue;
+            const _sweepKeyS = String(_lastS.externalMessageId || _lastS.id || _lastS.timestamp || '');
+            if (_convS.unansweredSweepFor !== _sweepKeyS) { _convS.unansweredSweepFor = _sweepKeyS; _convS.unansweredSweepAttempts = 0; }
             if (Number(_convS.unansweredSweepAttempts || 0) >= 2) continue;
             const _sweepTs = Date.parse(_convS.unansweredSweepAt || '');
             if (Number.isFinite(_sweepTs) && Date.now() - _sweepTs < 3 * 60 * 1000) continue;
@@ -1768,8 +1774,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               const _refS = Date.parse(_lastStaffS?.timestamp || _convS.takenOverAt || _convS.humanTakeoverAt || '');
               if (Number.isFinite(_refS) && Date.now() - _refS <= 6 * 60 * 1000) continue;
             }
-            _convS.unansweredSweepAt = new Date().toISOString();
-            _convS.unansweredSweepAttempts = Number(_convS.unansweredSweepAttempts || 0) + 1;
+            _convS.unansweredSweepAt = new Date().toISOString(); // lock/throttle only; attempt counted on completion (v56)
             await saveConversationsStore(env, targetEnv, store, fetchImpl);
             let _tailStartS = 0;
             for (let i = _msgsS.length - 1; i >= 0; i--) { if (_msgsS[i].sender === 'bot' || _msgsS[i].sender === 'staff') { _tailStartS = i + 1; break; } }
@@ -1786,7 +1791,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 customerName: _convS.customerName || 'Messenger ক্রেতা',
                 customerExternalMessageId: _lastS.externalMessageId || undefined,
                 timestamp: _lastS.timestamp, channel: 'messenger', isTest: targetEnv === 'test',
-              }), 30000, 'sweep_ai');
+              }), 22000, 'sweep_ai'); // v56 budget
             } catch { _aiS = null; }
             let _replyS = _aiS?.ok && _aiS.reply ? String(_aiS.reply).trim() : '';
             if (!_replyS) {
@@ -1802,6 +1807,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               const _stS2 = await loadConversationsStore(env, targetEnv, fetchImpl);
               const _cS2 = _stS2.items.find((x) => x.id === _convS.id);
               const _botS = [...(_cS2?.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === _replyS.normalize('NFC'));
+              if (_cS2) { _cS2.unansweredSweepFor = _sweepKeyS; _cS2.unansweredSweepAttempts = Number(_cS2.unansweredSweepAttempts || 0) + 1; }
               if (_cS2 && _botS) {
                 _botS.channel = 'messenger';
                 _botS.messengerDelivered = Boolean(_sentS?.ok);
@@ -1810,13 +1816,15 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 if (_sentS?.messageId) _botS.messengerMessageId = _sentS.messageId;
                 if (_sentS && !_sentS.ok) _botS.messengerError = String(_sentS.error || '').slice(0, 200);
                 await saveConversationsStore(env, targetEnv, _stS2, fetchImpl);
-              }
-              store = _stS2;
+              } else if (_cS2) await saveConversationsStore(env, targetEnv, _stS2, fetchImpl);
+              // v56 background: do not reassign outer store after response
             } catch {}
             break;
           }
         }
-      } catch {}
+      } catch {} };
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(_runUnansweredSweep().catch(() => {}));
+      else await _runUnansweredSweep().catch(() => {});
       const pics = {};
       // v23: same cached-fallback root cause hid the source post (group
       // "পোস্ট জানা নেই", placeholder post card). Serve post context keyed
@@ -2012,14 +2020,14 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const imageAtt = atts.find(a=>a.type==='image');
         let photoDescription = '';
         if (imageAtt?.url && typeof recognizePhoto === 'function' && targetEnv !== 'production') {
-          try { const vr = await withTimeout(recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null), 12000, 'vision'); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
+          try { const vr = await withTimeout(recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null), 9000, 'vision'); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
           // v51 store description on the message so debounce leader /
           // memory keeps it when photo and text arrive separately.
           if (photoDescription) { try { const _st = await loadConversationsStore(env, targetEnv, fetchImpl); const _c = _st.items.find((x) => x.id === convId); const _m = [...(_c?.messages || [])].reverse().find((m) => m.sender === 'customer' && (m.externalMessageId === mid || m.id === mid)); if (_m) { _m.photoDescription = photoDescription; await saveConversationsStore(env, targetEnv, _st, fetchImpl); } } catch {} }
         }
         const audioAtt = atts.find(a=>a.type==='audio');
         if (audioAtt && typeof transcribeVoice === 'function') {
-          try { const tr = await withTimeout(transcribeVoice(audioAtt.url), 12000, 'transcribe'); webhookTranscript = String(tr?.transcript || ''); } catch {}
+          try { const tr = await withTimeout(transcribeVoice(audioAtt.url), 9000, 'transcribe'); webhookTranscript = String(tr?.transcript || ''); } catch {}
         }
         if (aiAllowed) {
           try {
@@ -2061,7 +2069,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               const gr = await fetchImpl(`${GRAPH}/${encodeURIComponent(replyToMid)}?fields=attachments,message&access_token=${encodeURIComponent(cfg.pageAccessToken)}`);
               const gd = gr.ok ? await gr.json().catch(() => null) : null;
               const qUrl = gd?.attachments?.data?.[0]?.image_data?.url || gd?.attachments?.data?.[0]?.payload?.url || '';
-              if (qUrl) { const vr = await withTimeout(recognizePhoto(qUrl), 12000, 'vision_quoted'); const desc = String(vr?.description || '');
+              if (qUrl) { const vr = await withTimeout(recognizePhoto(qUrl), 9000, 'vision_quoted'); const desc = String(vr?.description || '');
                 if (desc) _quotedProduct = { id: '', name: '', description: desc }; }
             } catch {}
           }
@@ -2090,10 +2098,25 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               conversationId: convId, message: _effectiveText, customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
               channel: 'messenger', isTest: targetEnv === 'test', audioUrl: webhookTranscript ? '' : ((atts.find(a=>a.type==='audio')||{}).url || ''), transcript: webhookTranscript || undefined,
-            }), 30000, 'ai_reply');
-          } catch { aiResult = null; }
+            }), 22000, 'ai_reply'); // v56 budget
+          } catch (e) { aiResult = null; debug.aiError = String(e?.message || e).slice(0, 200); }
         }
-        const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
+        let replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
+        if (!replyText && aiAllowed && !_batchDeferred && targetEnv !== 'production') {
+          // v56: AI attempted but empty/failed/timed out -> deterministic
+          // holding reply, never silence. (AI off/takeover: aiAllowed false,
+          // stays silent as intended.)
+          if (!debug.aiError) debug.aiError = String(aiResult?.error || 'empty_reply').slice(0, 200);
+          const _roman = /[A-Za-z]/.test(String(text || '')) && !/[\u0980-\u09FF]/.test(String(text || ''));
+          replyText = imageAtt
+            ? (_roman ? 'Ji, chobita peyechi. Ektu miliye dekhe janacchi.' : 'জি, ছবিটা পেয়েছি। একটু মিলিয়ে দেখে জানাচ্ছি।')
+            : (_roman ? 'Ji, apnar messageta peyechi. Ektu miliye dekhe janacchi.' : 'জি, আপনার মেসেজটা পেয়েছি। একটু মিলিয়ে দেখে জানাচ্ছি।');
+          await appendChatExchange(env, targetEnv, {
+            conversationId: convId, customerName, customerText: '', botReplyText: replyText,
+            forceBotMessage: true, channel: 'messenger', channelLabel: 'Messenger', isTest: targetEnv === 'test',
+          }, request, fetchImpl).catch(() => {});
+          aiResult = { ...(aiResult || {}), appended: true, holdingReply: true };
+        }
         // v54: AI ran but produced nothing -> release claim for sweep/retry.
         if (!replyText && !_batchDeferred && targetEnv !== 'production') {
           await releaseReplyClaim({ env, targetEnv, fetchImpl, convId, claimKey: mid || `${psid}:${ev.timestamp || ''}:${_normTxt(text).slice(0, 60)}` });
@@ -2164,6 +2187,8 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             c.channel = 'messenger'; c.channelLabel = 'Messenger'; c.messengerPsid = psid; c.pageId = cfg.pageId; if (customerName !== 'Messenger ক্রেতা') c.customerName = customerName; if (customerProfilePic) applyCustomerProfilePic(c, customerProfilePic, profilePicFresh);
             for (const m of c.messages || []) {
               if (mid && m.externalMessageId === mid) { m.channel = 'messenger'; if (replyToMid) m.replyToMid = replyToMid;
+                if (debug.photoError) m.photoError = debug.photoError; // v56 diagnostics
+                if (debug.aiError) m.aiError = debug.aiError;
                 if (atts.length) { m.attachments = cleanAtts(atts);
                   const img = atts.find(a=>a.type==='image'); if (img) m.imageUrl = img.url;
                   const aud = atts.find(a=>a.type==='audio'); if (aud) m.audioUrl = aud.url;
