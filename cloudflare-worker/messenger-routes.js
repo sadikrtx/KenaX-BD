@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v59-page-restriction-cooldown-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v60-gemini-key-rotate-vision-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.

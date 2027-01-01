@@ -1290,11 +1290,29 @@ function buildChatProductCards(productsList, question, replyText, resolvedProduc
   return out.slice(0,6);
 }
 
+// v60: owner has THREE Gemini keys saved (kenax/Built-in slot, gemini
+// slot, server env). Vision/transcribe used only the FIRST key found, so
+// one dead key (403 on every model) killed photo recognition even though
+// the other keys were fine. Collect every distinct key and rotate:
+// a key-level failure (401/403/429) moves to the NEXT KEY immediately
+// instead of burning every model on a dead key.
+async function collectGeminiKeys(env, targetEnv, decryptSecret, fetchImpl) {
+  const keys = [];
+  const seen = new Set();
+  const add = (k, label) => { const v = String(k || '').trim(); if (v && !seen.has(v)) { seen.add(v); keys.push({ key: v, label }); } };
+  try { const c = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl); add(c?.apiKey, 'kenax'); } catch {}
+  try { const c = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl); add(c?.apiKey, 'gemini'); } catch {}
+  add(env?.GEMINI_API_KEY, 'env');
+  add(env?.GOOGLE_API_KEY, 'env_google');
+  add(env?.GEMINI_API_KEY_2, 'env2');
+  add(env?.GEMINI_API_KEY_3, 'env3');
+  return keys;
+}
+
 export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, audioUrl, fetchImpl = fetch) {
   try {
-    let cfg = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl);
-    if (!cfg?.apiKey) cfg = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl);
-    if (!cfg?.apiKey) return { ok: false, transcript: '', error: 'gemini_not_configured' };
+    const geminiKeys = await collectGeminiKeys(env, targetEnv, decryptSecret, fetchImpl);
+    if (!geminiKeys.length) return { ok: false, transcript: '', error: 'gemini_not_configured' };
     const audioRes = await fetchImpl(String(audioUrl || ''));
     if (!audioRes.ok) return { ok: false, transcript: '', error: 'audio_fetch_' + audioRes.status };
     const buf = new Uint8Array(await audioRes.arrayBuffer());
@@ -1304,23 +1322,26 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
     let mime = String(audioRes.headers.get('content-type') || 'audio/mp4').split(';')[0].trim().toLowerCase() || 'audio/mp4';
     if (mime === 'audio/x-m4a' || mime === 'audio/m4a') mime = 'audio/mp4';
     if (!mime.startsWith('audio/')) mime = 'audio/mp4';
-    // Owner rule: model shift ONLY on quota (429). Other errors stop here.
+    const b64data = btoa(bin);
+    // Owner rule: model shift ONLY on quota (429). Key shift on 401/403/429.
     const models = [...LATEST_GEMINI_MODELS]; // latest free only, no old 2.x
     const errors = [];
+    for (const { key, label } of geminiKeys) {
     for (const model of models) {
       const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [
           { text: 'Transcribe this customer voice message exactly as spoken, mirroring the spoken language and script — NEVER translate. If the speaker speaks Bangla, write the transcript in Bangla (Bengali script, e.g. "ডেলিভারি চার্জ কত?"). If the speaker speaks English, write it in English. If mixed Bangla-English (Banglish), keep each part in its own language/script as spoken. Output only the transcript text, nothing else — no label, no quotes, no explanation.' },
           { inline_data: { mime_type: mime, data: b64data } },
         ] }], generationConfig: { temperature: 0, maxOutputTokens: 1000 } }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) { errors.push(model + ':gemini_' + res.status + ':' + String(data?.error?.message || '').slice(0, 120)); if (res.status === 429) continue; break; }
+      if (!res.ok) { errors.push(label + '/' + model + ':gemini_' + res.status); if (res.status === 429) continue; break; }
       const transcript = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
-      if (transcript) return { ok: true, transcript, error: '', model };
-      errors.push(model + ':empty_transcript'); break;
+      if (transcript) return { ok: true, transcript, error: '', model, keyLabel: label };
+      errors.push(label + '/' + model + ':empty_transcript'); break;
+    }
     }
     return { ok: false, transcript: '', error: errors.join(' | ').slice(0, 400) };
   } catch (e) { return { ok: false, transcript: '', error: String(e?.message || e).slice(0, 160) }; }
@@ -1329,9 +1350,8 @@ export async function transcribeVoiceWithGemini(env, targetEnv, decryptSecret, a
 
 export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSecret, imageUrl, fetchImpl = fetch, inline = null) {
   try {
-    let cfg = await readAiProviderConfig(env, targetEnv, 'kenax', decryptSecret, fetchImpl);
-    if (!cfg?.apiKey) cfg = await readAiProviderConfig(env, targetEnv, 'gemini', decryptSecret, fetchImpl);
-    if (!cfg?.apiKey) return { ok: false, description: '', error: 'gemini_not_configured' };
+    const geminiKeys = await collectGeminiKeys(env, targetEnv, decryptSecret, fetchImpl);
+    if (!geminiKeys.length) return { ok: false, description: '', error: 'gemini_not_configured' };
     // v51: caller may pass bytes it already downloaded (persist step).
     // Fetching our own /api/chat-media URL from inside the Worker fails
     // (self-fetch), which silently killed recognition -> AI asked
@@ -1349,9 +1369,10 @@ export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSec
     }
     if (!mime.startsWith('image/')) mime = 'image/jpeg';
     const errors = [];
+    for (const { key, label } of geminiKeys) {
     for (const model of LATEST_GEMINI_MODELS) {
       const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [
           { text: 'Describe this product photo for matching against an e-commerce catalog: FIRST the dominant garment colour (one English colour word), then product type, pattern/design, material look, and any visible text/brand. One short paragraph, English keywords plus Bangla product words. No price guessing.' },
           { inline_data: { mime_type: mime, data: b64data } },
@@ -1361,10 +1382,13 @@ export async function recognizeProductPhotoWithGemini(env, targetEnv, decryptSec
       // Vision capability fallback: a model that cannot do vision
       // (400/404) must not kill recognition; try the next model.
       // (Chat model shift stays quota-only; this is capability only.)
-      if (!res.ok) { errors.push(model + ':' + res.status); continue; }
+      // v60: 401/403/429 = this KEY is dead/quota-out -> next key at once,
+      // do not burn every model on it. 400/404 = model capability -> next model.
+      if (!res.ok) { errors.push(label + '/' + model + ':' + res.status); if (res.status === 401 || res.status === 403 || res.status === 429) break; continue; }
       const description = (((data.candidates || [])[0] || {}).content?.parts || []).map(x => x.text || '').join('').trim();
-      if (description) return { ok: true, description: description.slice(0, 800), model };
-      errors.push(model + ':empty');
+      if (description) return { ok: true, description: description.slice(0, 800), model, keyLabel: label };
+      errors.push(label + '/' + model + ':empty');
+    }
     }
     return { ok: false, description: '', error: 'vision_failed:' + errors.join('|').slice(0, 200) };
   } catch (e) { return { ok: false, description: '', error: String(e?.message || e).slice(0, 160) }; }
