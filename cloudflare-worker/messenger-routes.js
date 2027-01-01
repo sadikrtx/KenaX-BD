@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v42-product-images-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v43-nested-reply-like-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
 // v38 debounce/batch (TEST only): customer often sends one thought broken
 // into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
@@ -1230,10 +1230,22 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const auth = await authorizeAdminRequest(request, env, fetchImpl).catch(() => ({ ok: false, reason: 'auth_error' }));
     const store = await loadConversationsStore(env, targetEnv, fetchImpl).catch(() => ({ items: [] }));
     const suffix = commentId.includes('_') ? commentId.slice(commentId.indexOf('_') + 1) : commentId;
+    // v43: nested reply Like — the real Facebook id of a reply lives on
+    // the message (commentReplyId etc.), not conv.commentId. Match every
+    // id field, exact and _suffix forms, and remember the matched message
+    // so reactions save onto that reply, never the top-level comment.
+    const idMatches = (v) => { const s = String(v || ''); return Boolean(s) && (s === commentId || (suffix && s.endsWith('_' + suffix))); };
+    const replyIdFields = ['commentReplyId', 'replyCommentId', 'facebookCommentId', 'externalMessageId'];
+    let matchedMessage = null;
+    let matchedNested = false;
     const conv = (store.items || []).find((c) => {
       const cid = String(c.commentId || String(c.id || '').replace(/^comment-/, ''));
-      return cid === commentId || (suffix && cid.endsWith('_' + suffix)) || String(c.id || '') === commentId;
-    }) || (store.items || []).find((c) => (c.messages || []).some((m) => String(m.commentId || '') === commentId || (suffix && String(m.commentId || '').endsWith('_' + suffix))));
+      return idMatches(cid) || String(c.id || '') === commentId;
+    }) || (store.items || []).find((c) => (c.messages || []).some((m) => {
+      if (idMatches(m.commentId)) { matchedMessage = m; matchedNested = false; return true; }
+      if (replyIdFields.some((f) => idMatches(m[f]))) { matchedMessage = m; matchedNested = true; return true; }
+      return false;
+    }));
     if (!auth?.ok) {
       const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
       const testOrigin = ['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost);
@@ -1255,12 +1267,35 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         if (resp.ok && data?.success !== false) {
           const rx = await fetchCommentReactions(cfg, id, fetchImpl);
           let likeCount;
-          if (rx?.ok) {
-            likeCount = rx.counts.LIKE || 0;
-            if (conv) {
-              const fresh = await loadConversationsStore(env, targetEnv, fetchImpl).catch(() => null);
-              const target = fresh && (fresh.items || []).find((c) => c.id === conv.id);
-              if (target) { applyCommentReactions(target, rx); await saveConversationsStore(env, targetEnv, fresh, fetchImpl).catch(() => {}); }
+          if (rx?.ok) likeCount = rx.counts.LIKE || 0;
+          if (conv) {
+            const fresh = await loadConversationsStore(env, targetEnv, fetchImpl).catch(() => null);
+            const target = fresh && (fresh.items || []).find((c) => c.id === conv.id);
+            if (target) {
+              if (matchedNested && matchedMessage) {
+                const tm = (target.messages || []).find((m) => replyIdFields.some((f) => idMatches(m[f]))) || (target.messages || []).find((m) => m.id && m.id === matchedMessage.id);
+                if (tm) {
+                  if (rx?.ok) {
+                    const at = new Date().toISOString();
+                    tm.commentReactions = { total: rx.total, counts: rx.counts, people: rx.people, updatedAt: at };
+                    tm.commentReactionCounts = rx.counts;
+                    tm.commentReactionTotal = rx.total;
+                    tm.commentLikers = rx.people;
+                    tm.commentLikedByPage = rx.likedByPage;
+                    tm.likedByPage = rx.likedByPage;
+                    tm.pageLiked = rx.likedByPage;
+                    if (rx.counts.LIKE !== undefined || rx.total === 0) tm.commentLikeCount = rx.counts.LIKE || 0;
+                    tm.commentReactionsUpdatedAt = at;
+                  } else {
+                    tm.commentLikedByPage = wantLike; tm.likedByPage = wantLike; tm.pageLiked = wantLike;
+                  }
+                }
+              } else if (rx?.ok) {
+                applyCommentReactions(target, rx);
+              } else {
+                target.commentLikedByPage = wantLike; target.likedByPage = wantLike; target.pageLiked = wantLike;
+              }
+              await saveConversationsStore(env, targetEnv, fresh, fetchImpl).catch(() => {});
             }
           }
           return jsonResponse({ ok: true, liked: wantLike, ...(likeCount !== undefined ? { likeCount, commentLikeCount: likeCount } : {}), ...(rx?.ok ? { commentReactions: { total: rx.total, counts: rx.counts, people: rx.people }, commentReactionCounts: rx.counts, commentReactionTotal: rx.total, commentLikers: rx.people } : {}) }, 200, request);
