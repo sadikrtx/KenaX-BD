@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v53-engine-label-messenger-delivery-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v54-no-reply-webhook-background-unanswered-sweep-20270101';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -66,6 +66,19 @@ export async function claimReplyOnce({ env, targetEnv, fetchImpl, convId, claimK
     return true;
   } catch { return true; }
 }
+// v54: generation produced no reply (timeout/cancel/fail) -> release the
+// in-flight claim so a Meta retry or the unanswered sweep can answer
+// instead of the claim blocking every retry for 5 minutes in silence.
+export async function releaseReplyClaim({ env, targetEnv, fetchImpl, convId, claimKey }) {
+  if (targetEnv === 'production' || !claimKey) return;
+  _replyClaimMemory.delete(`${convId}:${claimKey}`);
+  try {
+    const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+    const conv = store.items.find((x) => x.id === convId);
+    if (conv?.aiReplyClaims?.[claimKey]) { delete conv.aiReplyClaims[claimKey]; await saveConversationsStore(env, targetEnv, store, fetchImpl); }
+  } catch {}
+}
+let _lastUnansweredSweepAt = 0;
 export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImpl, request, convId, customerName, customerText, mid, tsIso, effectiveText, hasNewerInPayload = false, waitMs = DEBOUNCE_WAIT_MS }) {
   const combinedFallback = String(effectiveText || customerText || '');
   if (targetEnv === 'production') return { deferred: false, combinedText: combinedFallback, parts: 1 };
@@ -1653,7 +1666,81 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         }
         if (_changedU) await saveConversationsStore(env, targetEnv, _stU, fetchImpl);
       } catch {}
-      const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+      let store = await loadConversationsStore(env, targetEnv, fetchImpl);
+      // v54 unanswered sweep: webhook handler died/timed out before AI
+      // (photo+text: pre-AI store loads took 48s, Meta cancelled, claim
+      // blocked retries, customer got silence). If the last Messenger
+      // message is the customer's, 75s-30min old, with no bot/staff reply
+      // after it, generate+send ONE reply here (admin poll trigger).
+      // Bounded (1 conv/run, 20s throttle, max 2 attempts/conv, 3min apart).
+      try {
+        if (typeof generateAiReply === 'function' && Date.now() - _lastUnansweredSweepAt > 20000) {
+          _lastUnansweredSweepAt = Date.now();
+          for (const _convS of store.items || []) {
+            if (_convS.channel !== 'messenger' || !_convS.messengerPsid) continue;
+            if (_convS.aiEnabled === false || _convS.customerBlocked) continue;
+            const _msgsS = _convS.messages || [];
+            const _lastS = _msgsS[_msgsS.length - 1];
+            if (!_lastS || _lastS.sender !== 'customer') continue;
+            const _ageS = Date.now() - (Date.parse(_lastS.timestamp || '') || 0);
+            if (!Number.isFinite(_ageS) || _ageS < 75000 || _ageS > 30 * 60 * 1000) continue;
+            if (Number(_convS.unansweredSweepAttempts || 0) >= 2) continue;
+            const _sweepTs = Date.parse(_convS.unansweredSweepAt || '');
+            if (Number.isFinite(_sweepTs) && Date.now() - _sweepTs < 3 * 60 * 1000) continue;
+            if (_convS.humanTakeover || _convS.humanRequested || _convS.outcome === 'agent_handoff') {
+              const _lastStaffS = [..._msgsS].reverse().find((x) => x.sender === 'staff');
+              const _refS = Date.parse(_lastStaffS?.timestamp || _convS.takenOverAt || _convS.humanTakeoverAt || '');
+              if (Number.isFinite(_refS) && Date.now() - _refS <= 6 * 60 * 1000) continue;
+            }
+            _convS.unansweredSweepAt = new Date().toISOString();
+            _convS.unansweredSweepAttempts = Number(_convS.unansweredSweepAttempts || 0) + 1;
+            await saveConversationsStore(env, targetEnv, store, fetchImpl);
+            let _tailStartS = 0;
+            for (let i = _msgsS.length - 1; i >= 0; i--) { if (_msgsS[i].sender === 'bot' || _msgsS[i].sender === 'staff') { _tailStartS = i + 1; break; } }
+            const _partsS = _msgsS.slice(_tailStartS).filter((m) => m.sender === 'customer').map((m) => {
+              const t = String(m.text || '').replace(/^\[ভয়েস বার্তা\]\n/, '').trim();
+              if (m.photoDescription) return `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${m.photoDescription}. এই ছবির variant (রঙ) মিলিয়ে catalog থেকে খুঁজে ক্রেতার লেখা অনুযায়ী উত্তর দাও; দাম শুধু ক্রেতা দাম চাইলে। কোন product জিজ্ঞেস করবে না। ক্রেতার লেখা: ${t || '(শুধু ছবি)'}`;
+              if (t === '[ছবি]') return '[ক্রেতা ছবি পাঠিয়েছেন কিন্তু ছবি চেনা যায়নি। কোন product জিজ্ঞেস করবে না। ছোট করে বলো ছবিটা পেয়েছি, মিলিয়ে দেখে team জানাবে।]';
+              return t;
+            }).filter(Boolean);
+            let _aiS = null;
+            try {
+              _aiS = await withTimeout(generateAiReply({
+                conversationId: _convS.id, message: _partsS.join('\n') || '[ছবি]',
+                customerName: _convS.customerName || 'Messenger ক্রেতা',
+                customerExternalMessageId: _lastS.externalMessageId || undefined,
+                timestamp: _lastS.timestamp, channel: 'messenger', isTest: targetEnv === 'test',
+              }), 30000, 'sweep_ai');
+            } catch { _aiS = null; }
+            let _replyS = _aiS?.ok && _aiS.reply ? String(_aiS.reply).trim() : '';
+            if (!_replyS) {
+              _replyS = 'জি, আপনার মেসেজটা পেয়েছি। একটু মিলিয়ে দেখে জানাচ্ছি।';
+              await appendChatExchange(env, targetEnv, {
+                conversationId: _convS.id, customerName: _convS.customerName || 'Messenger ক্রেতা',
+                customerText: '', botReplyText: _replyS, forceBotMessage: true, sourceBot: _convS.sourceBot || undefined, channel: 'messenger', channelLabel: 'Messenger',
+                isTest: targetEnv === 'test',
+              }, request, fetchImpl).catch(() => {});
+            }
+            const _sentS = await sendMessengerText(env, kvPrefix, _convS.messengerPsid, _replyS, fetchImpl).catch(() => null);
+            try {
+              const _stS2 = await loadConversationsStore(env, targetEnv, fetchImpl);
+              const _cS2 = _stS2.items.find((x) => x.id === _convS.id);
+              const _botS = [...(_cS2?.messages || [])].reverse().find((x) => x.sender === 'bot' && x.text === _replyS.normalize('NFC'));
+              if (_cS2 && _botS) {
+                _botS.channel = 'messenger';
+                _botS.messengerDelivered = Boolean(_sentS?.ok);
+                _botS.deliveryStatus = _sentS?.ok ? 'sent' : 'failed';
+                _botS.messengerSendAttempts = Number(_sentS?.attempts || 0);
+                if (_sentS?.messageId) _botS.messengerMessageId = _sentS.messageId;
+                if (_sentS && !_sentS.ok) _botS.messengerError = String(_sentS.error || '').slice(0, 200);
+                await saveConversationsStore(env, targetEnv, _stS2, fetchImpl);
+              }
+              store = _stS2;
+            } catch {}
+            break;
+          }
+        }
+      } catch {}
       const pics = {};
       // v23: same cached-fallback root cause hid the source post (group
       // "পোস্ট জানা নেই", placeholder post card). Serve post context keyed
@@ -1720,6 +1807,12 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
     const parsed = await safeReadJson(request);
     const body = parsed.ok ? parsed.data || {} : {};
     if (body.object !== 'page') return jsonResponse({ ok: true, ignored: true }, 200, request);
+    // v54: answer Meta IMMEDIATELY, process in background. Inline
+    // processing (persist + many full-store loads + vision + debounce +
+    // AI) exceeded Meta's webhook timeout on photo+text; Meta cancelled
+    // the request mid-flight, the reply claim blocked retries, and the
+    // customer got silence. TEST only; production path unchanged.
+    const processWebhook = async () => {
     let stored = 0;
     let aiReplied = 0;
     const debug = { at: new Date().toISOString(), object: body.object||'', entries: (Array.isArray(body.entry)?body.entry:[]).map(e=>({id:String(e.id||''), messaging:Array.isArray(e.messaging)?e.messaging.length:0, changes:(Array.isArray(e.changes)?e.changes:[]).map(c=>c.field+':'+(c.value?.item||'')+':'+(c.value?.verb||''))})), skipped: [] };
@@ -1837,14 +1930,14 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
         const imageAtt = atts.find(a=>a.type==='image');
         let photoDescription = '';
         if (imageAtt?.url && typeof recognizePhoto === 'function' && targetEnv !== 'production') {
-          try { const vr = await recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
+          try { const vr = await withTimeout(recognizePhoto(imageAtt.originalUrl || imageAtt.url, imageAtt.inlineData ? { data: imageAtt.inlineData, mime: imageAtt.inlineMime } : null), 12000, 'vision'); photoDescription = String(vr?.description || ''); if (!photoDescription && vr?.error) debug.photoError = String(vr.error).slice(0, 200); } catch (e) { debug.photoError = String(e?.message || e).slice(0, 200); }
           // v51 store description on the message so debounce leader /
           // memory keeps it when photo and text arrive separately.
           if (photoDescription) { try { const _st = await loadConversationsStore(env, targetEnv, fetchImpl); const _c = _st.items.find((x) => x.id === convId); const _m = [...(_c?.messages || [])].reverse().find((m) => m.sender === 'customer' && (m.externalMessageId === mid || m.id === mid)); if (_m) { _m.photoDescription = photoDescription; await saveConversationsStore(env, targetEnv, _st, fetchImpl); } } catch {} }
         }
         const audioAtt = atts.find(a=>a.type==='audio');
         if (audioAtt && typeof transcribeVoice === 'function') {
-          try { const tr = await transcribeVoice(audioAtt.url); webhookTranscript = String(tr?.transcript || ''); } catch {}
+          try { const tr = await withTimeout(transcribeVoice(audioAtt.url), 12000, 'transcribe'); webhookTranscript = String(tr?.transcript || ''); } catch {}
         }
         if (aiAllowed) {
           try {
@@ -1862,6 +1955,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           } catch {}
         }
         let aiResult = null;
+        let _batchDeferred = false;
         // v48: customer replied ON a product photo/card. Resolve that
         // product (KV mid map -> store card mid -> Graph quoted image
         // vision) and give AI the context; never ask "kon product?".
@@ -1885,7 +1979,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               const gr = await fetchImpl(`${GRAPH}/${encodeURIComponent(replyToMid)}?fields=attachments,message&access_token=${encodeURIComponent(cfg.pageAccessToken)}`);
               const gd = gr.ok ? await gr.json().catch(() => null) : null;
               const qUrl = gd?.attachments?.data?.[0]?.image_data?.url || gd?.attachments?.data?.[0]?.payload?.url || '';
-              if (qUrl) { const vr = await recognizePhoto(qUrl); const desc = String(vr?.description || '');
+              if (qUrl) { const vr = await withTimeout(recognizePhoto(qUrl), 12000, 'vision_quoted'); const desc = String(vr?.description || '');
                 if (desc) _quotedProduct = { id: '', name: '', description: desc }; }
             } catch {}
           }
@@ -1905,19 +1999,23 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             mid, tsIso, effectiveText: _effectiveText,
             hasNewerInPayload: Boolean(mid && _payloadMids.length > 1 && _payloadMids[_payloadMids.length - 1] !== mid),
           }).catch(() => null);
-          if (_batch?.deferred) aiAllowed = false;
+          if (_batch?.deferred) { aiAllowed = false; _batchDeferred = true; }
           else if (_batch?.combinedText) _effectiveText = _batch.combinedText;
         }
         if (aiAllowed) {
           try {
-            aiResult = await generateAiReply({
+            aiResult = await withTimeout(generateAiReply({
               conversationId: convId, message: _effectiveText, customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
               channel: 'messenger', isTest: targetEnv === 'test', audioUrl: webhookTranscript ? '' : ((atts.find(a=>a.type==='audio')||{}).url || ''), transcript: webhookTranscript || undefined,
-            });
+            }), 30000, 'ai_reply');
           } catch { aiResult = null; }
         }
         const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
+        // v54: AI ran but produced nothing -> release claim for sweep/retry.
+        if (!replyText && !_batchDeferred && targetEnv !== 'production') {
+          await releaseReplyClaim({ env, targetEnv, fetchImpl, convId, claimKey: mid || `${psid}:${ev.timestamp || ''}:${_normTxt(text).slice(0, 60)}` });
+        }
         // Respond handler appends customer+bot exchange itself; only append
         // here when it did not (AI off / handoff / generation failure).
         if (!aiResult?.appended) {
@@ -2109,6 +2207,12 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       await env.INTEGRATIONS_KV.put(kvPrefix + 'messenger_meta', JSON.stringify(meta));
     } catch {}
     return jsonResponse({ ok: true, stored, aiReplied }, 200, request);
+    };
+    if (targetEnv !== 'production' && ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(processWebhook().catch(() => {}));
+      return jsonResponse({ ok: true, queued: true }, 200, request);
+    }
+    return processWebhook();
   }
 
 
