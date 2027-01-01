@@ -183,6 +183,19 @@ export interface CommentPostViewProps {
 }
 
 function getRealNestedReplyCommentId(reply: ChatBotMessage): string | null {
+  // Worker stores the real Facebook reply-comment id in commentReplyId
+  // when an AI/staff public reply is delivered to Facebook. Without
+  // reading it, nested replies (id like ai-.../staff-...) had no real
+  // id and the লাইক button never appeared under them.
+  const anyReply = reply as ChatBotMessage & {
+    commentReplyId?: string;
+    replyCommentId?: string;
+    facebookCommentId?: string;
+  };
+  const deliveredReplyId = String(
+    anyReply.commentReplyId || anyReply.replyCommentId || anyReply.facebookCommentId || ''
+  ).trim();
+  if (deliveredReplyId) return deliveredReplyId;
   const explicit = String(reply.commentId || '').trim();
   if (explicit) return explicit;
   const rawId = String(reply.id || '').trim();
