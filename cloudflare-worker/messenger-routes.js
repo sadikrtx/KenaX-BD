@@ -15,8 +15,69 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia } fro
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v37-card-no-price-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v38-debounce-batch-20270101';
 const _seenMidsMemory = new Set(); // v31 same-isolate webhook retry guard
+// v38 debounce/batch (TEST only): customer often sends one thought broken
+// into several quick messages ("ভাঙ্গিয়া ভাঙ্গিয়া"); each webhook used to
+// run AI separately -> two replies. Now every part is stored first, then
+// waits a quiet period; only the LAST part (leader) runs AI once with all
+// unanswered parts combined. Earlier parts defer (stored + tagged, no AI).
+const DEBOUNCE_WAIT_MS = 4500;
+const _batchLatestMemory = new Map(); // convId -> { mid, at } same-isolate
+export async function debounceCustomerBatch({ env, kvPrefix, targetEnv, fetchImpl, request, convId, customerName, customerText, mid, tsIso, effectiveText, hasNewerInPayload = false, waitMs = DEBOUNCE_WAIT_MS }) {
+  const combinedFallback = String(effectiveText || customerText || '');
+  if (targetEnv === 'production') return { deferred: false, combinedText: combinedFallback, parts: 1 };
+  const myAt = Date.parse(tsIso || '') || Date.now();
+  // Store my part first so the leader can combine it even if I defer.
+  try {
+    await appendChatExchange(env, targetEnv, {
+      conversationId: convId, customerName, customerText,
+      customerExternalMessageId: mid || undefined, timestamp: tsIso,
+      isTest: targetEnv === 'test',
+    }, request, fetchImpl);
+  } catch {}
+  const prevLatest = _batchLatestMemory.get(convId);
+  if (!prevLatest || myAt >= prevLatest.at) _batchLatestMemory.set(convId, { mid: String(mid || ''), at: myAt });
+  if (_batchLatestMemory.size > 500) _batchLatestMemory.clear();
+  // A newer part in the same webhook payload will be the leader.
+  if (hasNewerInPayload) return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_payload' };
+  await new Promise((r) => setTimeout(r, waitMs));
+  // Same-isolate newer part arrived while waiting -> it leads.
+  const latest = _batchLatestMemory.get(convId);
+  if (latest && latest.mid && mid && latest.mid !== String(mid) && latest.at >= myAt) {
+    return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_memory' };
+  }
+  try {
+    const store = await loadConversationsStore(env, targetEnv, fetchImpl);
+    const conv = store.items.find((x) => x.id === convId);
+    const msgs = conv?.messages || [];
+    const myIdx = mid ? msgs.findIndex((m) => m.externalMessageId === mid || m.id === mid) : -1;
+    // Already answered (staff/AI) after my part -> never reply again.
+    if (myIdx >= 0 && msgs.slice(myIdx + 1).some((m) => m.sender === 'bot' || m.sender === 'staff')) {
+      return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'already_answered' };
+    }
+    // Newer customer part in store (other isolate) -> it leads.
+    if (myIdx >= 0 && msgs.slice(myIdx + 1).some((m) => m.sender === 'customer')) {
+      return { deferred: true, combinedText: combinedFallback, parts: 0, reason: 'newer_in_store' };
+    }
+    // Leader: combine unanswered customer parts from the last 90s
+    // (tail after the last bot/staff message), oldest first.
+    let tailStart = 0;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].sender === 'bot' || msgs[i].sender === 'staff') { tailStart = i + 1; break; }
+    }
+    const parts = msgs.slice(tailStart)
+      .filter((m) => m.sender === 'customer' && Math.abs(myAt - (Date.parse(m.timestamp || '') || myAt)) <= 90_000)
+      .map((m) => (mid && (m.externalMessageId === mid || m.id === mid))
+        ? combinedFallback
+        : String(m.text || '').replace(/^\[ভয়েস বার্তা\]\n/, '').trim())
+      .filter(Boolean);
+    const combinedText = parts.length ? parts.join('\n') : combinedFallback;
+    return { deferred: false, combinedText, parts: Math.max(1, parts.length) };
+  } catch {
+    return { deferred: false, combinedText: combinedFallback, parts: 1 };
+  }
+}
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -1552,10 +1613,26 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           } catch {}
         }
         let aiResult = null;
+        // v38 debounce: broken multi-part messages -> one combined reply.
+        let _effectiveText = webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text);
+        if (aiAllowed && targetEnv !== 'production') {
+          const _payloadMids = [];
+          for (const _e of Array.isArray(body.entry) ? body.entry : [])
+            for (const _ev of Array.isArray(_e.messaging) ? _e.messaging : [])
+              if (String(_ev.sender?.id || '') === psid && _ev.message?.mid) _payloadMids.push(String(_ev.message.mid));
+          const _batch = await debounceCustomerBatch({
+            env, kvPrefix, targetEnv, fetchImpl, request, convId, customerName,
+            customerText: webhookTranscript ? '[ভয়েস বার্তা]\n' + webhookTranscript : text,
+            mid, tsIso, effectiveText: _effectiveText,
+            hasNewerInPayload: Boolean(mid && _payloadMids.length > 1 && _payloadMids[_payloadMids.length - 1] !== mid),
+          }).catch(() => null);
+          if (_batch?.deferred) aiAllowed = false;
+          else if (_batch?.combinedText) _effectiveText = _batch.combinedText;
+        }
         if (aiAllowed) {
           try {
             aiResult = await generateAiReply({
-              conversationId: convId, message: webhookTranscript || (photoDescription ? `[ক্রেতা ছবি পাঠিয়েছেন] ছবির বর্ণনা: ${photoDescription}. এই ছবির সাথে মিলে এমন পণ্য catalog থেকে খুঁজে দামসহ জানাও। ক্রেতার লেখা: ${text || '(শুধু ছবি)'}` : text), customerName,
+              conversationId: convId, message: _effectiveText, customerName,
               customerExternalMessageId: mid || undefined, timestamp: tsIso,
               channel: 'messenger', isTest: targetEnv === 'test', audioUrl: webhookTranscript ? '' : ((atts.find(a=>a.type==='audio')||{}).url || ''), transcript: webhookTranscript || undefined,
             });
@@ -1595,7 +1672,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
             cardsResult = await sendMessengerProductCards(env, kvPrefix, psid, aiResult.productCards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` });
           }
           // v34: customer explicitly asked for photos -> image attachments.
-          const _photoAsk = /(ছবি|পিকচার|ফটো|photo|picture|image|chobi|pic\b)/i.test(String(webhookTranscript || text || ''));
+          const _photoAsk = /(ছবি|পিকচার|ফটো|photo|picture|image|chobi|pic\b)/i.test(String(_effectiveText || webhookTranscript || text || ''));
           if (sendResult.ok && _photoAsk && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
             const ph = await sendMessengerProductPhotos(env, kvPrefix, psid, aiResult.productCards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` }).catch(() => null);
             if (ph && !ph.ok) await sendMessengerText(env, kvPrefix, psid, 'দুঃখিত, এই পণ্যের ছবি এখন পাঠানো যাচ্ছে না। পণ্যের পেজে ছবি দেখতে পারবেন।', fetchImpl).catch(() => {});
@@ -1768,7 +1845,19 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           try { const ex = (await loadConversationsStore(env, targetEnv, fetchImpl)).items.find(x=>x.id===convId);
             if (ex && (ex.humanTakeover || ex.humanRequested || ex.aiEnabled===false || ex.customerBlocked || ex.outcome==='agent_handoff')) aiAllowed=false; } catch {}
           let aiResult = null;
-          if (aiAllowed) { try { aiResult = await generateAiReply({ conversationId: convId, message: text, customerName, customerExternalMessageId: mid||undefined, timestamp: tsIso, channel: 'whatsapp', isTest: targetEnv==='test' }); } catch {} }
+          // v38 debounce: broken multi-part messages -> one combined reply.
+          let _waText = text;
+          if (aiAllowed && targetEnv !== 'production') {
+            const _waMids = (Array.isArray(v.messages) ? v.messages : []).filter((m) => String(m.from || '') === from && m.id).map((m) => String(m.id));
+            const _batch = await debounceCustomerBatch({
+              env, kvPrefix, targetEnv, fetchImpl, request, convId, customerName,
+              customerText: text, mid, tsIso, effectiveText: text,
+              hasNewerInPayload: Boolean(mid && _waMids.length > 1 && _waMids[_waMids.length - 1] !== mid),
+            }).catch(() => null);
+            if (_batch?.deferred) aiAllowed = false;
+            else if (_batch?.combinedText) _waText = _batch.combinedText;
+          }
+          if (aiAllowed) { try { aiResult = await generateAiReply({ conversationId: convId, message: _waText, customerName, customerExternalMessageId: mid||undefined, timestamp: tsIso, channel: 'whatsapp', isTest: targetEnv==='test' }); } catch {} }
           const replyText = aiResult?.ok && aiResult.reply ? String(aiResult.reply).trim() : '';
           if (!aiResult?.appended) await appendChatExchange(env, targetEnv, { conversationId: convId, customerName, customerText: text, customerExternalMessageId: mid||undefined, timestamp: tsIso, isTest: targetEnv==='test' }, request, fetchImpl);
           let sendResult = null;
