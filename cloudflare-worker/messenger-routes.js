@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v28-comment-like-reactions-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v29-messenger-product-cards-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -79,6 +79,66 @@ export async function sendMessengerText(env, kvPrefix, psid, text, fetchImpl = f
     if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)) };
     return { ok: true, messageId: String(data?.message_id || '') };
   } catch (e) { return { ok: false, error: 'graph_unreachable' }; }
+}
+
+// Messenger product cards (v29, TEST only — production untouched): the AI
+// reply already builds productCards for admin/XADIK panels, but Messenger
+// customers only ever got text. Send them as a Graph generic template
+// (image, name, price, অর্ডার করুন button -> product page) after the text.
+// Generic template limits: max 10 elements, title/subtitle 80 chars,
+// button title 20 chars. Dedupe via KV key so a retried webhook/backfill
+// never double-sends the same cards; honest error returned, never faked.
+export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetchImpl = fetch, opts = {}) {
+  if (!String(kvPrefix || '').startsWith('test')) return { ok: false, skipped: true, error: 'production_untouched' };
+  const list = Array.isArray(cards) ? cards : [];
+  const seen = new Set(); const picked = [];
+  for (const c of list) {
+    const id = String(c?.id || c?.productId || c?.slug || '').trim();
+    const name = String(c?.name || c?.title || '').trim();
+    if (!name || seen.has(id || name)) continue;
+    seen.add(id || name); picked.push(c);
+    if (picked.length >= 10) break;
+  }
+  if (!psid || !picked.length) return { ok: false, skipped: true, error: 'no_cards' };
+  const dedupeKey = opts.dedupeKey ? `${kvPrefix}messenger_cards:${opts.dedupeKey}` : '';
+  if (dedupeKey && env?.INTEGRATIONS_KV) {
+    const done = await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null);
+    if (done) return { ok: true, skipped: true, duplicate: true, count: picked.length };
+  }
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken) return { ok: false, error: 'messenger_not_configured' };
+  const elements = picked.map((c) => {
+    const id = String(c.id || c.productId || c.slug || '').trim();
+    const slug = String(c.slug || id).trim();
+    const url = `https://gen-lang-client-0077501500.web.app/product/${encodeURIComponent(slug)}`;
+    const rawImage = String(c.image || c.imageUrl || '').trim();
+    const image = /^https:\/\//i.test(rawImage) ? rawImage
+      : (id ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(id)}/0?env=test` : '');
+    const price = Math.round(Number(c.price || 0)) || 0;
+    const orig = Math.round(Number(c.originalPrice || 0)) || 0;
+    const stock = c.inStock === false ? 'স্টক আউট' : 'ইন স্টক';
+    const subtitle = [price ? `৳${price}` : '', orig > price ? `আগের দাম ৳${orig}` : '', stock].filter(Boolean).join(' · ').slice(0, 80);
+    return {
+      title: String(c.name || c.title).slice(0, 80),
+      ...(subtitle ? { subtitle } : {}),
+      ...(image ? { image_url: image } : {}),
+      default_action: { type: 'web_url', url, webview_height_ratio: 'full' },
+      buttons: [{ type: 'web_url', url, title: 'অর্ডার করুন' }],
+    };
+  });
+  try {
+    const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: { id: String(psid) }, messaging_type: 'RESPONSE',
+        message: { attachment: { type: 'template', payload: { template_type: 'generic', image_aspect_ratio: 'horizontal', sharable: false, elements } } },
+      }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) return { ok: false, count: elements.length, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)).slice(0, 220) };
+    if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
+    return { ok: true, messageId: String(data?.message_id || ''), count: elements.length };
+  } catch (e) { return { ok: false, count: elements.length, error: 'graph_unreachable' }; }
 }
 
 // Same comment can be stored under either Page id form (1536.._x /
@@ -1146,6 +1206,10 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 if (!flagOnlyResend && (c.channel === 'messenger' || c.messengerPsid) && c.messengerPsid) {
                   const sent = await sendMessengerText(env, kvPrefix, c.messengerPsid, replyText, fetchImpl);
                   if (!sent?.ok) vdebug.errors.push('messenger_send:' + String(sent?.error || 'failed').slice(0, 160));
+                  else if (Array.isArray(ai?.productCards) && ai.productCards.length) {
+                    const cardsSent = await sendMessengerProductCards(env, kvPrefix, c.messengerPsid, ai.productCards, fetchImpl, { dedupeKey: m.externalMessageId || m.id || '' });
+                    if (!cardsSent?.ok) vdebug.errors.push('messenger_cards:' + String(cardsSent?.error || 'failed').slice(0, 160));
+                  }
                 }
                 // Ensure bot reply exists in inbox (respond handler does not
                 // append fallback), duplicate-safe via hasReplyAfter check on
@@ -1367,9 +1431,15 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
           }, request, fetchImpl);
         }
         let sendResult = null;
+        let cardsResult = null;
         if (replyText) {
           sendResult = await sendMessengerText(env, kvPrefix, psid, replyText, fetchImpl);
           if (sendResult.ok) aiReplied++;
+          // v29: product cards follow the text as a generic template
+          // (TEST only inside the sender; production untouched).
+          if (sendResult.ok && Array.isArray(aiResult?.productCards) && aiResult.productCards.length) {
+            cardsResult = await sendMessengerProductCards(env, kvPrefix, psid, aiResult.productCards, fetchImpl, { dedupeKey: mid || `${psid}:${ev.timestamp || ''}` });
+          }
         }
         // Tag channel + PSID so inbox shows Messenger label and staff reply routes back.
         try {
@@ -1391,6 +1461,12 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 botMsg.messengerDelivered = Boolean(sendResult?.ok);
                 if (sendResult?.messageId) botMsg.messengerMessageId = sendResult.messageId;
                 if (sendResult && !sendResult.ok) botMsg.messengerError = String(sendResult.error || '').slice(0, 200);
+                if (cardsResult) {
+                  botMsg.messengerCardsDelivered = Boolean(cardsResult.ok);
+                  botMsg.messengerCardCount = Number(cardsResult.count || 0);
+                  if (cardsResult.messageId) botMsg.messengerCardsMessageId = cardsResult.messageId;
+                  if (!cardsResult.ok) botMsg.messengerCardsError = String(cardsResult.error || '').slice(0, 200);
+                }
               }
             }
             await saveConversationsStore(env, targetEnv, store, fetchImpl);

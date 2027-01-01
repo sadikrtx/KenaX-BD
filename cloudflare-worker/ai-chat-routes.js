@@ -90,7 +90,7 @@ import {
   upsertKnowledgeItem,
   writeActiveEngine,
 } from './chatbot-stores.js';
-import { sendCommentReply, sendMessengerText } from './messenger-routes.js';
+import { sendCommentReply, sendMessengerProductCards, sendMessengerText } from './messenger-routes.js';
 
 export { getChatConversationsKvKey, normalizeAiProvider, resolveEnvBucket };
 
@@ -2610,6 +2610,18 @@ export async function handleAiAndChatRoutes({
         if (conv.channel === 'messenger' && conv.messengerPsid && msg.text) {
           messengerSend = await sendMessengerText(env, bucket + ':', conv.messengerPsid, msg.text, fetchImpl);
           msg.channel = 'messenger'; msg.messengerDelivered = Boolean(messengerSend.ok);
+          // v29: staff reply carrying product cards -> generic template
+          // after the text (TEST only inside the sender).
+          const staffCards = Array.isArray(body.productCards) ? body.productCards.slice(0, 10) : [];
+          if (messengerSend.ok && staffCards.length) {
+            msg.productCards = staffCards;
+            const cardsSend = await sendMessengerProductCards(env, bucket + ':', conv.messengerPsid, staffCards, fetchImpl, { dedupeKey: msg.id });
+            msg.messengerCardsDelivered = Boolean(cardsSend.ok);
+            msg.messengerCardCount = Number(cardsSend.count || 0);
+            if (cardsSend.messageId) msg.messengerCardsMessageId = cardsSend.messageId;
+            if (!cardsSend.ok) msg.messengerCardsError = String(cardsSend.error || '').slice(0, 200);
+            messengerSend = { ...messengerSend, cards: cardsSend };
+          }
           await saveConversationsStore(env, bucket, store, fetchImpl);
         }
         if (conv.channel === 'comment' && conv.commentId && msg.text) {

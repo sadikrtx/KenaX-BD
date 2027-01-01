@@ -1102,6 +1102,9 @@ export async function handleAdminApiRequest(request, env = {}, fetchImpl = fetch
         // Respond handler logs the exchange unless chatbot is OFF (403).
         appended: Boolean(data.conversationId),
         provider: data.provider, answerSource: data.answerSource, error: data.error, transcript,
+        // v29: Messenger webhook sends these as generic-template cards;
+        // previously dropped here, so customers only ever got text.
+        productCards: Array.isArray(data.productCards) ? data.productCards : [],
       };
     },
   });
