@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v23-comment-post-context-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v24-comment-post-inline-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -251,15 +251,21 @@ async function fetchPostContext(cfg, postId, fetchImpl) {
   if (!postId) return {};
   // Stats fields first; if Graph rejects any of them for this post/token,
   // fall back to the basic fields so postMessage/postUrl never regress.
+  // Stored postId may be the bare post number; Graph often wants the
+  // {page}_{post} composite. Try both forms (v24).
+  const idForms = [String(postId), ...pageIds(cfg).map((pid) => `${pid}_${postId}`)]
+    .filter((v, i, a) => v && a.indexOf(v) === i && !String(postId).includes('_') || i === 0);
+  for (const idForm of idForms) {
   for (const fields of ['message,permalink_url,full_picture,reactions.summary(true),comments.summary(true),shares', 'message,permalink_url']) {
     try {
-      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(postId)}?fields=${fields}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
+      const resp = await fetchImpl(`${GRAPH}/${encodeURIComponent(idForm)}?fields=${fields}`, { headers: { Authorization: `Bearer ${cfg.pageAccessToken}` } });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data) continue;
       const msg = String(data.message || '').slice(0, 300);
       // v23: 111 UI reads postTitle; Worker historically saved postMessage.
       return { postMessage: msg, postTitle: msg, postUrl: String(data.permalink_url || ''), ...postStats(data) };
     } catch {}
+  }
   }
   return {};
 }
@@ -1038,11 +1044,16 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
       // returned the map fine to a patient client. Pics already in the
       // store are what the map serves; refresh them in the background.
       try {
-        const bg = Promise.allSettled([
-          runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'profile_pics', auth: { ok: false, reason: 'profile_pics_trigger' }, source: 'diagnostics' }),
-          backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl }),
-        ]).catch(() => {});
+        const bg = runInlinePicBackfill({ env, kvPrefix, targetEnv, fetchImpl, pathname: 'profile_pics', auth: { ok: false, reason: 'profile_pics_trigger' }, source: 'diagnostics' }).catch(() => {});
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(bg);
+      } catch {}
+      // v24: post-context backfill inline, bounded 18s (frontend budget
+      // 25s). Background waitUntil never landed a record (v23 diagnostics
+      // lastCommentPostBackfill null), same failure class as v15. Only
+      // runs when a comment row actually lacks post title/image; attempt
+      // throttle inside prevents repeat Graph work.
+      try {
+        await withTimeout(backfillCommentPostContext({ env, kvPrefix, targetEnv, fetchImpl }), 18000, 'comment_post');
       } catch {}
       const store = await loadConversationsStore(env, targetEnv, fetchImpl);
       const pics = {};
