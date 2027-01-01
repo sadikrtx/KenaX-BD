@@ -14,7 +14,7 @@ import { appendChatExchange, loadConversationsStore, saveConversationsStore } fr
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v19-commentpic-decoupled-timeout-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v20-commentpic-skipdebug-20270101';
 // New Pages experience: profile id (61597775714321) differs from Page id
 // (1536268566237188) used by token/webhook config. Accept both as same Page.
 const PAGE_ID_ALIASES = { '1536268566237188': ['61597775714321'], '61597775714321': ['1536268566237188'] };
@@ -726,7 +726,7 @@ async function backfillMessengerProfilePics({ env, kvPrefix, targetEnv, fetchImp
 // field, so an earlier poll attempt cannot block this path), seen/unread/
 // ordering timestamps untouched.
 async function backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl = fetch }) {
-  const debug = { at: new Date().toISOString(), attempted: 0, updated: 0, errors: [] };
+  const debug = { at: new Date().toISOString(), attempted: 0, updated: 0, errors: [], skipped: { notComment: 0, picFresh: 0, noCommentId: 0, throttled: 0 } };
   const cfg = await loadMessengerConfig(env, kvPrefix);
   if (!cfg?.pageAccessToken) { debug.errors.push('messenger_not_configured'); return debug; }
   const store = await loadConversationsStore(env, targetEnv, fetchImpl);
@@ -734,11 +734,12 @@ async function backfillCommentProfilePics({ env, kvPrefix, targetEnv, fetchImpl 
   for (const conv of store.items || []) {
     if (candidates.length >= 5) break;
     const isComment = conv.channel === 'comment' || String(conv.id || '').startsWith('comment-');
-    if (!isComment || !profilePicStale(conv)) continue;
+    if (!isComment) { debug.skipped.notComment++; continue; }
+    if (!profilePicStale(conv)) { debug.skipped.picFresh++; continue; }
     const commentId = String(conv.commentId || String(conv.id || '').slice('comment-'.length) || '').trim();
-    if (!commentId) continue;
+    if (!commentId) { debug.skipped.noCommentId++; continue; }
     const attemptTs = Date.parse(conv.commentPicAttemptAt || '');
-    if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 600 * 1000) continue;
+    if (Number.isFinite(attemptTs) && Date.now() - attemptTs < 600 * 1000) { debug.skipped.throttled++; continue; }
     candidates.push({ id: conv.id, commentId, postId: String(conv.postId || ''), commenterId: String(conv.commenterId || '') });
   }
   if (!candidates.length) {
