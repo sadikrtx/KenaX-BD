@@ -3423,13 +3423,14 @@ export default function App() {
       selectedColor?: string;
       selectedSize?: string;
       price?: number;
-    }
-  ) => {
+    },
+    options?: { openDrawer?: boolean }
+  ): boolean => {
     // Guard against rapid duplicate clicks / double dispatch within 150ms for the exact same product + variant
     const dedupeKey = `${product.id}|${variant || ''}`;
     const nowTs = Date.now();
     if (lastAddToCartRef.current.key === dedupeKey && nowTs - lastAddToCartRef.current.ts < 150) {
-      return;
+      return false;
     }
     lastAddToCartRef.current = { key: dedupeKey, ts: nowTs };
 
@@ -3477,7 +3478,7 @@ export default function App() {
     if (itemMaxStock !== null) {
       if (itemMaxStock <= 0) {
         emitStorefrontToast(formatStorefrontUnavailableMessage(true));
-        return;
+        return false;
       }
       const existingQty = cartRef.current
         .filter((it) => it.productId === newItem.productId && (it.variant || '') === (newItem.variant || ''))
@@ -3485,7 +3486,7 @@ export default function App() {
       if (existingQty + safeQty > itemMaxStock) {
         emitStorefrontToast(formatStorefrontUnavailableMessage(false));
         if (existingQty >= itemMaxStock) {
-          return;
+          return false;
         }
       }
     }
@@ -3503,12 +3504,15 @@ export default function App() {
     cartRef.current = computedNextCart;
     setCart((prev) => clampCartItemStock(sanitizeCart([...prev, newItem])));
 
-    setIsCartOpen(true);
+    if (options?.openDrawer !== false) {
+      setIsCartOpen(true);
+    }
     syncCartActivity(computedNextCart, product);
     recordProductAction(product.id, 'add_to_cart', safeQty);
 
     // Multi-Channel AddToCart tracking (Meta Pixel, CAPI, TikTok, GA4)
     trackPixelAddToCart(product, safeQty, variant, siteSettings);
+    return true;
   };
 
   const handleBuyNow = (
@@ -6386,6 +6390,7 @@ export default function App() {
             orders={orders}
             wishlist={wishlist}
             cart={cart}
+            onAddToCart={handleAddToCart}
           />
         </React.Suspense>
       )}

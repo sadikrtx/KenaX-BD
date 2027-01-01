@@ -20,10 +20,16 @@ import type {
   ChatBotMessage,
   ChatBotRuleStat,
   ChatProductCardSnapshot,
+  MessageQuoteSnapshot,
+  MessageReactionEntry,
   Order,
   Product,
   SiteSettings,
 } from '../types';
+import {
+  mergeMessageReactions,
+  toggleMessageReactionList,
+} from './chatMessageInteractions';
 
 import {
   isGenericCustomerName,
@@ -138,17 +144,20 @@ function normalizeSourceShort(src?: string | null): string {
 export function mergeDuplicateCustomerThreads(
   convs: ChatBotConversation[]
 ): ChatBotConversation[] {
-  const groups = new Map<string, ChatBotConversation[]>();
+  const groups = new Map<string, { customerKey: string; items: ChatBotConversation[] }>();
   for (const c of convs || []) {
     if (!c || typeof c !== 'object' || !c.id) continue;
-    const key = getCustomerMergeKey(c);
-    const list = groups.get(key);
-    if (list) list.push(c);
-    else groups.set(key, [c]);
+    const ch = resolveConversationChannel(c);
+    const customerKey = getCustomerMergeKey(c);
+    // Preserve channel identity: Messenger/WhatsApp/Comments never merge into Website threads
+    const groupKey = ch === 'website' ? customerKey : `${ch}::${customerKey}`;
+    const bucket = groups.get(groupKey);
+    if (bucket) bucket.items.push(c);
+    else groups.set(groupKey, { customerKey, items: [c] });
   }
 
   const out: ChatBotConversation[] = [];
-  for (const [key, group] of groups.entries()) {
+  for (const { customerKey: key, items: group } of groups.values()) {
     if (group.length === 1) {
       const only = group[0];
       const canonicalPhone = getConvCanonicalPhone(only);
@@ -703,6 +712,9 @@ export function recordStorefrontChatExchange(params: {
   suggestedProductIds?: string[];
   aiEngine?: string;
   aiEngineLabel?: string;
+  customerReplyTo?: MessageQuoteSnapshot;
+  customerAiReaction?: MessageReactionEntry;
+  botReplyTo?: MessageQuoteSnapshot;
 }): string {
   const nowIso =
     params.timestamp && !Number.isNaN(Date.parse(params.timestamp))
@@ -738,6 +750,18 @@ export function recordStorefrontChatExchange(params: {
     sourceBotLabel: 'Customer',
     text: params.customerText,
     timestamp: nowIso,
+    ...(params.customerReplyTo
+      ? {
+          replyTo: params.customerReplyTo,
+          replyToMessageId: params.customerReplyTo.messageId,
+        }
+      : {}),
+    ...(params.customerAiReaction
+      ? {
+          messageReactions: [params.customerAiReaction],
+          aiReaction: params.customerAiReaction,
+        }
+      : {}),
   };
   const nextMessages: ChatBotMessage[] = [...(existing?.messages || []), userItem];
   if (params.botReplyText && params.botReplyText.trim()) {
@@ -762,6 +786,12 @@ export function recordStorefrontChatExchange(params: {
         ? {
             suggestedProducts: params.suggestedProducts,
             productCards: params.suggestedProducts,
+          }
+        : {}),
+      ...(params.botReplyTo
+        ? {
+            replyTo: params.botReplyTo,
+            replyToMessageId: params.botReplyTo.messageId,
           }
         : {}),
       ...(Array.isArray(params.suggestedProductIds) && params.suggestedProductIds.length > 0
@@ -858,6 +888,8 @@ export function addUnifiedStaffReply(
     eventType?: 'human_reply' | 'merchant_reply';
     timestamp?: string;
     staffId?: string;
+    replyTo?: MessageQuoteSnapshot;
+    replyToMessageId?: string;
   }
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
@@ -888,6 +920,12 @@ export function addUnifiedStaffReply(
     imageUrl: imageUrl || undefined,
     readStatus: 'read' as const,
     timestamp: nowIso,
+    ...(options?.replyTo
+      ? {
+          replyTo: options.replyTo,
+          replyToMessageId: options.replyToMessageId || options.replyTo.messageId,
+        }
+      : {}),
   };
   rememberStaffMessageAuthor({
     messageId: nextMsg.id,
@@ -929,6 +967,45 @@ export function addUnifiedStaffReply(
     return nextConv;
   });
   saveUnifiedBotConversations(nextList);
+  return updatedPrimary;
+}
+
+/**
+ * Toggle a thread message reaction in the unified store so both storefront chat
+ * and admin inbox stay synchronized immediately and persist across reloads.
+ */
+export function toggleUnifiedMessageReaction(
+  convId: string,
+  messageId: string,
+  entry: MessageReactionEntry
+): ChatBotConversation | null {
+  if (!convId || !messageId) return null;
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, convId);
+  let updatedPrimary: ChatBotConversation | null = null;
+  let changed = false;
+
+  const nextList = list.map((c) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const msgs = Array.isArray(c.messages) ? c.messages : [];
+    const nextMsgs = msgs.map((m) => {
+      if (m.id !== messageId && m.externalMessageId !== messageId) return m;
+      changed = true;
+      const nextReactions = toggleMessageReactionList(m.messageReactions, entry);
+      return {
+        ...m,
+        messageReactions: nextReactions,
+      };
+    });
+    if (!changed) return c;
+    const nextConv: ChatBotConversation = { ...c, messages: nextMsgs };
+    if (!updatedPrimary) updatedPrimary = nextConv;
+    return nextConv;
+  });
+
+  if (changed) {
+    saveUnifiedBotConversations(nextList);
+  }
   return updatedPrimary;
 }
 
@@ -1460,10 +1537,13 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           if (prevCust && isOptimisticClientMessageId(prevCust.id) && mServer) {
             const custPic =
               resolveProfilePictureFromRecord(m) || resolveProfilePictureFromRecord(prevCust);
+            const mergedReactions = mergeMessageReactions(prevCust.messageReactions, m.messageReactions);
             out[existingPair.custIdx] = {
               ...prevCust,
               ...m,
               ...(custPic ? { profilePictureUrl: custPic } : {}),
+              ...(prevCust.replyTo || m.replyTo ? { replyTo: m.replyTo || prevCust.replyTo } : {}),
+              ...(mergedReactions.length > 0 ? { messageReactions: mergedReactions } : {}),
               text: mNorm.length >= norm(prevCust.text).length ? m.text : prevCust.text,
               timestamp: m.timestamp || prevCust.timestamp,
             };

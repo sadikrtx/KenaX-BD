@@ -33,6 +33,7 @@ import {
   Zap,
   ChevronRight,
   MessageSquareText,
+  Mic,
   ThumbsUp,
   Share2,
 } from 'lucide-react';
@@ -55,6 +56,7 @@ import {
   ensureServerClockCalibrated,
   fetchChatBotConversations,
   fetchXadikServerOutboxStatus,
+  getInboxFreshnessMeta,
   hideCommentApi,
   linkOrderToCommentApi,
   markConversationRead,
@@ -72,6 +74,7 @@ import {
 } from '../../../lib/chatBotApiClient';
 import {
   addUnifiedStaffReply,
+  cacheInboxSnapshot,
   computeInboxFilterCounts,
   dedupeConversationMessages,
   filterAndSearchConversations,
@@ -84,7 +87,13 @@ import {
   reconcileUnifiedConversationFromServer,
   setUnifiedHumanTakeover,
   subscribeChatBotUnifiedSync,
+  toggleUnifiedMessageReaction,
 } from '../../../lib/chatBotUnifiedSync';
+import {
+  getInboxFreshnessNotice,
+  mergeFreshMessagesNewestWins,
+  type InboxFreshnessNotice,
+} from '../../../lib/inboxFreshMerge';
 import {
   applyPersistentReadState,
   getBestReadMarkerForConv,
@@ -109,6 +118,23 @@ import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { ChatProductCardRow } from '../../chat/ChatProductCardRow';
+import {
+  ComposerReplyStrip,
+  ReplyQuoteBlock,
+  SwipeReplyMessageWrapper,
+} from '../../chat/MessageInteractionPrimitives';
+import {
+  buildMessageQuoteSnapshot,
+  mergeMessageReactions,
+  normalizeMessageReactions,
+  resolveMessageQuote,
+  toggleMessageReactionList,
+} from '../../../lib/chatMessageInteractions';
+import type {
+  MessageQuoteSnapshot,
+  MessageReactionEmoji,
+  MessageReactionEntry,
+} from '../../../types';
 import { CustomerAvatar } from '../../chat/CustomerAvatar';
 import { ChannelBadgeIcon } from '../../chat/ChannelBadgeIcon';
 import { resolveConversationProfilePicture } from '../../../lib/chatProfilePicture';
@@ -183,10 +209,21 @@ import {
   syncEmptyFilteredSelection,
 } from '../../../lib/whatsappInboxBridge';
 import {
-  getSafeWhatsAppMediaUrl,
   triggerDirectMediaDownload,
-  WhatsAppAudioPlayer,
 } from '../WhatsAppMediaViewer';
+import {
+  ChatPhotoAttachmentGrid,
+  ChatPhotoLightboxModal,
+  ChatVoiceMessagePlayer,
+  stopAllChatVoicePlayback,
+  type ChatLightboxState,
+} from './ChatMediaAttachments';
+import {
+  resolveMessagePhotos,
+  resolveMessagePreviewMedia,
+  resolveMessageVoice,
+  stripMediaPlaceholderText,
+} from '../../../lib/chatMediaHelpers';
 import { hasPermission } from '../../../lib/permissions';
 import {
   UNKNOWN_COMMENT_POST_KEY,
@@ -291,13 +328,11 @@ function getPreviewLine(
   conv: ChatBotConversation,
   staffDirectory: StaffDirectoryEntryLike[] = [],
   currentStaff?: StaffDirectoryEntryLike | null
-): { prefix: string; text: string } {
+): { prefix: string; text: string; mediaKind: 'voice' | 'photo' | 'none' } {
   const last: ChatBotMessage | undefined = conv.messages?.[conv.messages.length - 1];
-  if (!last) return { prefix: '', text: 'কোনো মেসেজ নেই' };
-  const cleanText = (last.text || (last.imageUrl ? 'ছবি পাঠিয়েছেন' : ''))
-    .replace(/\*\*/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  if (!last) return { prefix: '', text: 'কোনো মেসেজ নেই', mediaKind: 'none' };
+  const previewMedia = resolveMessagePreviewMedia(last, resolveConversationChannel(conv));
+  const cleanText = previewMedia.cleanText;
   const anyLast = last as ChatBotMessage & { eventType?: string };
   const isStaffMsg =
     last.senderType === 'staff' ||
@@ -307,14 +342,14 @@ function getPreviewLine(
     last.sourceBot === 'xadik_human';
   if (isStaffMsg) {
     const resolvedStaff = resolveAdminInboxStaffName(last, conv, staffDirectory, currentStaff);
-    return { prefix: `${resolvedStaff}: `, text: cleanText };
+    return { prefix: `${resolvedStaff}: `, text: cleanText, mediaKind: previewMedia.kind };
   }
   const isAiMsg = last.senderType === 'ai' || last.sender === 'bot';
   if (isAiMsg) {
     const aiLabel = resolveAdminInboxAiLabel(last, conv);
-    return { prefix: `${aiLabel}: `, text: cleanText };
+    return { prefix: `${aiLabel}: `, text: cleanText, mediaKind: previewMedia.kind };
   }
-  return { prefix: '', text: cleanText };
+  return { prefix: '', text: cleanText, mediaKind: previewMedia.kind };
 }
 
 function resolveValidChannelKey(raw?: string | null): InboxChannelKey {
@@ -662,14 +697,25 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       : '';
 
   const [staffReplyText, setStaffReplyText] = useState('');
+  const [pendingReplyQuote, setPendingReplyQuote] = useState<MessageQuoteSnapshot | null>(null);
+  useEffect(() => {
+    setPendingReplyQuote(null);
+  }, [activeConvId]);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [sendingReply, setSendingReply] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showActionMenu, setShowActionMenu] = useState(false);
   const [copiedIp, setCopiedIp] = useState(false);
+  const [copiedPhone, setCopiedPhone] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmDeleteConv, setConfirmDeleteConv] = useState<ChatBotConversation | null>(null);
+  const [lightboxState, setLightboxState] = useState<ChatLightboxState | null>(null);
   const [showNewMessageJumpBtn, setShowNewMessageJumpBtn] = useState(false);
+  const [freshnessNotice, setFreshnessNotice] = useState<InboxFreshnessNotice>({
+    show: false,
+    tone: 'muted',
+    text: '',
+  });
 
   // Quick Replies fallback state if panel is rendered standalone
   const [localQuickReplies, setLocalQuickReplies] = useState<ChatBotQuickReply[]>(
@@ -720,6 +766,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   // v27: a slow load must not be discarded forever just because a newer
   // poll started; apply any result newer than the last APPLIED one.
   const lastAppliedSeqRef = useRef(0);
+  const loadInFlightRef = useRef(false);
   const syncInFlightRef = useRef(false);
   const didInitialAutoSelectRef = useRef(false);
   const mountTimeMsRef = useRef<number>(Date.now());
@@ -839,7 +886,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     }
   }, [isXadikActiveEngine, xadikSnap?.widgetId]);
 
-  const loadList = useCallback(async (opts?: { silent?: boolean }) => {
+  const loadList = useCallback(async (opts?: { silent?: boolean; forceFresh?: boolean }) => {
+    if (opts?.silent && loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
     const seq = ++requestSeqRef.current;
     if (!opts?.silent) setLoading(true);
     try {
@@ -849,7 +898,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         limit: 200,
         filter: 'all',
         includeTest: isPreviewEnvironment(),
+        forceFresh: opts?.forceFresh,
       });
+      setFreshnessNotice(getInboxFreshnessNotice(getInboxFreshnessMeta()));
       if (seq <= lastAppliedSeqRef.current) return;
       lastAppliedSeqRef.current = seq;
       const list = mergeDuplicateCustomerThreads(res.items || []);
@@ -859,14 +910,32 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       const freshIds = new Set(list.map((c) => c.id));
       setAllConvsById((prev) => {
         const fresh = new Map<string, ChatBotConversation>();
+        // Keep previously known conversations absent from the latest window so history is never wiped
+        for (const [prevId, prevVal] of prev.entries()) {
+          if (!freshIds.has(prevId)) {
+            fresh.set(prevId, prevVal);
+          }
+        }
         for (const c of list) {
           const prevEntry =
             prev.get(c.id) ||
             (c.mergedIds || []).map((id) => prev.get(id)).find(Boolean);
-          const mergedMessages = dedupeConversationMessages([
-            ...(prevEntry?.messages || []),
-            ...(c.messages || []),
-          ]);
+          const mergedMessages = dedupeConversationMessages(
+            mergeFreshMessagesNewestWins(
+              prevEntry?.messages || [],
+              c.messages || [],
+              c.id
+            ).messages
+          );
+          const latestMsgTs = mergedMessages.length
+            ? mergedMessages[mergedMessages.length - 1].timestamp
+            : '';
+          const bestUpdatedMs = Math.max(
+            Date.parse(prevEntry?.updatedAt || '') || 0,
+            Date.parse(c.updatedAt || '') || 0,
+            Date.parse(latestMsgTs || '') || 0
+          );
+          const bestUpdatedAt = bestUpdatedMs > 0 ? new Date(bestUpdatedMs).toISOString() : c.updatedAt;
           const latestStaffMsg = [...mergedMessages]
             .reverse()
             .find((m) => m.sender === 'staff' || m.senderType === 'staff');
@@ -982,6 +1051,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       orderLinkError: prevEntry.orderLinkError,
                     }
                   : {}),
+                updatedAt: bestUpdatedAt,
                 messages: mergedMessages,
               },
               prevEntry
@@ -1064,7 +1134,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
     } catch {
       // Hold last valid snapshot on transient fetch errors to avoid count flicker
+      setFreshnessNotice(getInboxFreshnessNotice(getInboxFreshnessMeta()));
     } finally {
+      loadInFlightRef.current = false;
       if (seq >= lastAppliedSeqRef.current && !opts?.silent) {
         setLoading(false);
       }
@@ -1136,6 +1208,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   useEffect(() => {
     const onUpdated = () => {
+      if (loadInFlightRef.current) return;
       // Allow sound immediately on live unified updates even before initial server poll finished
       hasHydratedServerOnceRef.current = true;
       void loadList({ silent: true });
@@ -1153,14 +1226,33 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     };
   }, [loadList, xadikSnap?.widgetId]);
 
-  // Gentle live inbox poll (all channels) so new customer messages chime & countdown stays synced
+  // Fresh inbox poll (12s while visible; paused when hidden, resumes immediately on return)
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void loadList({ silent: true });
-    }, 6000);
-    return () => window.clearInterval(timer);
+    }, 12_000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadList({ silent: true, forceFresh: true });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, [loadList]);
+
+  // Persist newest merged inbox state after hydration so stale cache never shadows fresh merges
+  useEffect(() => {
+    if (!hasHydratedServerOnceRef.current || allConversations.length === 0) return;
+    cacheInboxSnapshot(allConversations);
+  }, [allConversations]);
 
   const aiGloballyEnabled =
     siteSettings?.aiBotEnabled !== false && !activeEngineMeta.isOff;
@@ -1530,6 +1622,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     }
   }, []);
 
+  // Stop any playing voice message when leaving or switching conversation
+  useEffect(() => {
+    stopAllChatVoicePlayback();
+    setLightboxState(null);
+    return () => {
+      stopAllChatVoicePlayback();
+    };
+  }, [activeConv?.id]);
+
   useEffect(() => {
     if (!activeConv) {
       prevThreadTrackRef.current = { id: null, msgCount: 0 };
@@ -1673,7 +1774,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     if (!ip) return;
     navigator.clipboard?.writeText(ip).catch(() => {});
     setCopiedIp(true);
+    showToast('ok', 'কপি হয়েছে');
     window.setTimeout(() => setCopiedIp(false), 1600);
+  };
+
+  const handleCopyPhone = (phone: string) => {
+    if (!phone) return;
+    navigator.clipboard?.writeText(phone).catch(() => {});
+    setCopiedPhone(true);
+    showToast('ok', 'কপি হয়েছে');
+    window.setTimeout(() => setCopiedPhone(false), 1600);
   };
 
   const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1793,11 +1903,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
     const msgId = `staff-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 5)}`;
     const nowIso = getCalibratedNowIso();
-    // Instant optimistic update (<100ms): append reply with calibrated Dhaka timestamp, staffName & staffId
+    const replyQuoteToSend = pendingReplyQuote;
+    // Instant optimistic update (<100ms): append reply with calibrated Dhaka timestamp, staffName, staffId & optional quote
     const optimistic = addUnifiedStaffReply(targetConvId, sendText, currentStaffName, imgToSend, {
       messageId: msgId,
       timestamp: nowIso,
       staffId: currentStaffId,
+      ...(replyQuoteToSend
+        ? { replyTo: replyQuoteToSend, replyToMessageId: replyQuoteToSend.messageId }
+        : {}),
     });
     if (optimistic) {
       setAllConvsById((prev) => {
@@ -1807,6 +1921,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
     }
     setStaffReplyText('');
+    setPendingReplyQuote(null);
     setSlashDismissedValue(null);
     if (composerTextareaRef.current) composerTextareaRef.current.style.height = 'auto';
     setAttachedImage(null);
@@ -1826,6 +1941,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       messageId: msgId,
       timestamp: nowIso,
       mergedIds: targetMergedIds,
+      ...(replyQuoteToSend
+        ? { replyTo: replyQuoteToSend, replyToMessageId: replyQuoteToSend.messageId }
+        : {}),
     })
       .then((updated) => {
         const confirmedIso = getCalibratedNowIso();
@@ -1847,15 +1965,26 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             const mergedMsgs = dedupeConversationMessages([
               ...(cur?.messages || []),
               ...(reconciled.messages || []),
-            ]).map((m) =>
-              m?.id === msgId || m?.externalMessageId === msgId
-                ? {
-                    ...m,
-                    staffName: pickPreferredStaffName(m.staffName, currentStaffName) || currentStaffName,
-                    staffId: m.staffId || currentStaffId,
-                  }
-                : m
-            );
+            ]).map((m) => {
+              const prevMatch = (cur?.messages || []).find(
+                (pm) => pm?.id === m?.id || (m?.externalMessageId && pm?.externalMessageId === m.externalMessageId)
+              );
+              const mergedReactions = mergeMessageReactions(prevMatch?.messageReactions, m?.messageReactions);
+              const keptQuote = m?.replyTo || prevMatch?.replyTo;
+              const base =
+                m?.id === msgId || m?.externalMessageId === msgId
+                  ? {
+                      ...m,
+                      staffName: pickPreferredStaffName(m.staffName, currentStaffName) || currentStaffName,
+                      staffId: m.staffId || currentStaffId,
+                    }
+                  : m;
+              return {
+                ...base,
+                ...(keptQuote ? { replyTo: keptQuote, replyToMessageId: keptQuote.messageId } : {}),
+                ...(mergedReactions.length > 0 ? { messageReactions: mergedReactions } : {}),
+              };
+            });
             const bestTakenOverBy = pickPreferredStaffName(
               currentStaffName,
               reconciled.takenOverBy,
@@ -2530,6 +2659,19 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       : `${toBanglaDigits(channelCounts.total.all)}টি কথোপকথন`}
                   </span>
                 </p>
+                {freshnessNotice.show && !isCommentsView && (
+                  <p
+                    data-testid="inbox-freshness-notice"
+                    data-no-translate="true"
+                    className={`text-[11px] leading-tight mt-0.5 truncate ${
+                      freshnessNotice.tone === 'warning'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-[#64748B] dark:text-slate-400'
+                    }`}
+                  >
+                    {freshnessNotice.text}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -2564,7 +2706,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
               <button
                 type="button"
-                onClick={() => void loadList()}
+                onClick={() => void loadList({ forceFresh: true })}
                 title="রিফ্রেশ"
                 aria-label="রিফ্রেশ করুন"
                 className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors shrink-0"
@@ -2918,13 +3060,19 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         </div>
                       )}
 
-                      <div className="text-[12px] text-[#475569] dark:text-slate-300 truncate mt-0.5">
+                      <div className="flex items-center gap-1 text-[12px] text-[#475569] dark:text-slate-300 truncate mt-0.5">
                         {preview.prefix && (
-                          <span className="font-semibold text-[#334155] dark:text-slate-200">
+                          <span className="font-semibold text-[#334155] dark:text-slate-200 shrink-0">
                             {preview.prefix}
                           </span>
                         )}
-                        <span>{preview.text}</span>
+                        {preview.mediaKind === 'voice' && (
+                          <Mic className="w-3 h-3 text-[#EA580C] shrink-0" aria-hidden="true" />
+                        )}
+                        {preview.mediaKind === 'photo' && (
+                          <ImageIcon className="w-3 h-3 text-[#EA580C] shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="truncate">{preview.text}</span>
                       </div>
 
                       {(conv.customerBlocked || conv.isBlockedIp) && (
@@ -3020,13 +3168,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
             </div>
           ) : (
             <>
-              {/* Message Header */}
-              <div className="px-4 sm:px-5 py-3.5 border-b border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-3 min-w-0">
+              {/* Message Header — Icon-only channel overlapping avatar corner, zero channel text */}
+              <div className="px-3.5 sm:px-5 py-3 border-b border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2.5 shrink-0">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => setMobileShowThread(false)}
-                    className="lg:hidden w-8 h-8 rounded-lg bg-[#F4F6FA] dark:bg-slate-800 flex items-center justify-center text-[#334155] dark:text-slate-200 shrink-0 cursor-pointer"
+                    className="lg:hidden w-8 h-8 rounded-full bg-[#F4F6FA] dark:bg-slate-800 hover:bg-[#E9EEF5] dark:hover:bg-slate-700 flex items-center justify-center text-[#334155] dark:text-slate-200 shrink-0 cursor-pointer transition-colors"
                     aria-label="তালিকায় ফিরুন"
                   >
                     <ArrowLeft className="w-4 h-4" />
@@ -3036,83 +3184,92 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     conversation={activeConv}
                     displayName={resolveCustomerDisplayName(activeConv)}
                     size="md"
-                    showChannelBadge={false}
+                    showChannelBadge={true}
+                    badgeTestId="chat-header-channel-badge"
                     loading="eager"
                   />
 
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 data-no-translate="true" className="text-[14.5px] font-bold text-[#0F172A] dark:text-white truncate">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3
+                        data-no-translate="true"
+                        className="font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] text-[15px] font-semibold text-[#0F172A] dark:text-white leading-snug truncate"
+                      >
                         {resolveCustomerDisplayName(activeConv)}
                       </h3>
-                      {(() => {
-                        const headerCh = resolveConversationChannel(activeConv);
-                        return (
-                          <span
-                            data-testid="chat-header-channel-badge"
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 shrink-0"
-                          >
-                            <ChannelBadgeIcon channel={headerCh} className="w-3.5 h-3.5 shrink-0" />
-                            <span>{CHANNEL_META[headerCh].labelBn}</span>
-                          </span>
-                        );
-                      })()}
-                      {activeConv.customerPhone && (
-                        <a
-                          href={`tel:${activeConv.customerPhone.replace(/[^0-9+]/g, '')}`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F4F6FA] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 text-[11.5px] font-medium text-[#334155] dark:text-slate-200 hover:border-[#B23A55]/40 transition-colors"
-                        >
-                          <Phone className="w-3 h-3 text-[#64748B]" />
-                          <span className="tabular-nums">{activeConv.customerPhone}</span>
-                        </a>
-                      )}
                     </div>
+
+                    {(() => {
+                      const headerCh = resolveConversationChannel(activeConv);
+                      const rawPhone = String(activeConv.customerPhone || '').trim();
+                      const showPhone =
+                        Boolean(rawPhone) &&
+                        rawPhone !== 'ভিজিটর' &&
+                        rawPhone.toLowerCase() !== 'unknown';
+                      const rawIp = String(activeConv.visitorIp || '').trim();
+                      const showIp =
+                        headerCh === 'website' &&
+                        Boolean(rawIp) &&
+                        rawIp.toLowerCase() !== 'unknown' &&
+                        rawIp.toLowerCase() !== 'browser';
+                      if (!showPhone && !showIp) return null;
+                      return (
+                        <div
+                          data-testid="chat-header-meta-line"
+                          data-no-translate="true"
+                          className="flex items-center gap-1.5 mt-0.5 min-w-0 max-w-full overflow-hidden"
+                        >
+                          {showPhone && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPhone(rawPhone)}
+                              data-testid="chat-header-copy-phone"
+                              aria-label="নম্বর কপি করুন"
+                              title="ক্লিক করে নম্বর কপি করুন"
+                              className="group inline-flex items-center gap-1 shrink-0 whitespace-nowrap font-['Plus_Jakarta_Sans','Hind_Siliguri',system-ui,sans-serif] text-[12px] font-medium text-[#475569] dark:text-slate-300 hover:text-[#EA580C] dark:hover:text-orange-300 tabular-nums transition-colors cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/40"
+                            >
+                              <span>{rawPhone}</span>
+                              {copiedPhone ? (
+                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              ) : (
+                                <Copy className="w-2.5 h-2.5 text-[#94A3B8] group-hover:text-[#EA580C] dark:group-hover:text-orange-300 shrink-0 transition-colors" />
+                              )}
+                            </button>
+                          )}
+                          {showPhone && showIp && (
+                            <span
+                              aria-hidden="true"
+                              className="text-[#CBD5E1] dark:text-slate-600 text-[11px] shrink-0 select-none"
+                            >
+                              ·
+                            </span>
+                          )}
+                          {showIp && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyIp(rawIp)}
+                              data-testid="chat-header-copy-ip"
+                              aria-label="IP কপি করুন"
+                              title={`IP: ${rawIp}`}
+                              className="group inline-flex items-center gap-1 min-w-0 font-['Plus_Jakarta_Sans',monospace] text-[11px] font-normal text-[#94A3B8] dark:text-slate-400 hover:text-[#475569] dark:hover:text-slate-200 tabular-nums transition-colors cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/40"
+                            >
+                              <span className="truncate">{rawIp}</span>
+                              {copiedIp ? (
+                                <Check className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              ) : (
+                                <Copy className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-[#94A3B8] shrink-0 transition-opacity" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {getCommentContextLabel(activeConv) && (
                       <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 truncate mt-0.5">
                         {getCommentContextLabel(activeConv)}
                       </div>
                     )}
-
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5 font-mono">
-                      {resolveConversationChannel(activeConv) === 'website' && (
-                        <>
-                          <span>IP: {activeConv.visitorIp || 'unknown'}</span>
-                          {activeConv.visitorIp && activeConv.visitorIp !== 'unknown' && (
-                            <button
-                              type="button"
-                              onClick={() => handleCopyIp(activeConv.visitorIp)}
-                              aria-label="IP কপি করুন"
-                              title="IP কপি করুন"
-                              className="p-0.5 rounded hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#94A3B8] hover:text-[#334155] cursor-pointer"
-                            >
-                              {copiedIp ? (
-                                <Check className="w-3 h-3 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                            </button>
-                          )}
-                        </>
-                      )}
-                      <span
-                        data-no-translate="true"
-                        className="inline-flex items-center gap-1 font-sans text-[11px] text-[#64748B] dark:text-slate-400"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            activeEngineMeta.isOff ? 'bg-slate-400' : 'bg-[#0F766E]'
-                          }`}
-                        />
-                        <span>
-                          {activeEngineMeta.isOff
-                            ? 'বন্ধ'
-                            : isXadikActiveEngine
-                              ? 'XADIK'
-                              : activeEngineMeta.shortLabel}
-                        </span>
-                      </span>
-                    </div>
                   </div>
                 </div>
 
@@ -3322,9 +3479,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 </div>
               </div>
 
-              {/* Handler Status Banner (Human + Countdown OR AI Active) across ALL message channels */}
+              {/* Compact Floating AI Active / Human Takeover Strip (KenaX Orange Brand Tint) */}
               <>
-              {/* Handler Status Banner (Human + Countdown OR AI Active) across ALL channels */}
               {(() => {
                 const handoverState = resolveAutoAiHandoverState(
                   activeConv,
@@ -3343,40 +3499,45 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     currentStaff
                   );
                   return (
-                    <div
-                      data-testid="inbox-handler-banner"
-                      className="px-4 sm:px-5 py-2 bg-[#FFF1F4] dark:bg-[#B23A55]/15 border-b border-[#F3D2DA] dark:border-[#B23A55]/30 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7D2238] dark:text-[#F48AA4]"
-                    >
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="inline-flex items-center gap-1.5 font-semibold">
-                          <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                          <span>মানব সাপোর্ট চালু · {bannerStaffName}</span>
-                        </span>
-                        {handoverState.isTimerActive ? (
-                          <span
-                            data-testid="inbox-handover-countdown"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/85 dark:bg-slate-900/80 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[11px] font-semibold text-[#9F1239] dark:text-[#F48AA4] tabular-nums"
-                          >
-                            <Clock className="w-3 h-3 shrink-0" />
-                            <span>অটো AI: {formatHandoverCountdownBn(handoverState.remainingMs)}</span>
-                          </span>
-                        ) : handoverState.waitingForCustomer ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900/70 border border-[#E5B8C4]/70 dark:border-[#B23A55]/30 text-[11px] font-medium text-[#7D2238] dark:text-[#F48AA4]">
-                            গ্রাহকের উত্তরের অপেক্ষায়
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-[#7D2238]/80 dark:text-[#F48AA4]/80">
-                            AI অটো-রিপ্লাই বন্ধ
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleReleaseToBot}
-                        className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#E5B8C4] dark:border-[#B23A55]/40 text-[#B23A55] text-[11.5px] font-semibold hover:bg-[#FFF8FA] cursor-pointer shrink-0"
+                    <div className="px-3 sm:px-5 pt-2.5 pb-1 bg-[#F8FAFC] dark:bg-slate-950/60 shrink-0">
+                      <div
+                        data-testid="inbox-handler-banner"
+                        className="w-full min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-white via-[#FAFBFD] to-[#FFF7ED]/75 dark:from-slate-900/95 dark:via-slate-800/90 dark:to-orange-950/25 border border-[#E2E8F0] dark:border-slate-700/80 shadow-[0_2px_10px_rgba(15,23,42,0.05)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.28)] flex items-center justify-between gap-2 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] transition-all duration-300"
                       >
-                        AI চালু করুন
-                      </button>
+                        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                          <span
+                            aria-hidden="true"
+                            className="w-2 h-2 rounded-full bg-[#0F766E] dark:bg-teal-400 shrink-0"
+                          />
+                          <span className="text-[12.5px] font-semibold text-[#0F172A] dark:text-slate-100 truncate">
+                            {bannerStaffName}
+                          </span>
+                          {handoverState.isTimerActive ? (
+                            <span
+                              data-testid="inbox-handover-countdown"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-[#FED7AA] dark:border-orange-500/30 text-[11px] font-semibold text-[#C2410C] dark:text-orange-300 tabular-nums shrink-0"
+                            >
+                              <Clock className="w-3 h-3 shrink-0" />
+                              <span>{formatHandoverCountdownBn(handoverState.remainingMs)}</span>
+                            </span>
+                          ) : handoverState.waitingForCustomer ? (
+                            <span className="hidden sm:inline-flex items-center text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate">
+                              · উত্তরের অপেক্ষায়
+                            </span>
+                          ) : (
+                            <span className="hidden sm:inline-flex items-center text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate">
+                              · AI বিরত
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleReleaseToBot}
+                          className="min-h-[40px] sm:min-h-[32px] px-3.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#FB923C] hover:to-[#DC4A0F] text-white text-[12px] font-semibold shadow-[0_2px_8px_rgba(234,88,12,0.22)] transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
+                        >
+                          AI চালু করুন
+                        </button>
+                      </div>
                     </div>
                   );
                 }
@@ -3388,21 +3549,33 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     xadikDisplayBotName
                   );
                 return (
-                  <div
-                    data-testid="inbox-handler-banner"
-                    className="px-4 sm:px-5 py-2 bg-[#F0FDFA] dark:bg-teal-950/25 border-b border-[#CCFBF1] dark:border-teal-900/40 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#0F766E] dark:text-teal-300"
-                  >
-                    <span className="inline-flex items-center gap-1.5 font-medium min-w-0 truncate">
-                      <Bot className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">AI সক্রিয় ({aiBannerLabel})</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleTakeOver()}
-                      className="px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-[#99F6E4] dark:border-teal-800 text-[#0F766E] dark:text-teal-300 text-[11.5px] font-semibold hover:bg-[#F0FDFA] cursor-pointer shrink-0"
+                  <div className="px-3 sm:px-5 pt-2.5 pb-1 bg-[#F8FAFC] dark:bg-slate-950/60 shrink-0">
+                    <div
+                      data-testid="inbox-handler-banner"
+                      className="w-full min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#FFF7ED]/95 via-[#FFFAF5]/95 to-[#FFEDD5]/70 dark:from-orange-950/35 dark:via-slate-900/95 dark:to-orange-950/20 border border-[#FED7AA]/90 dark:border-orange-500/30 shadow-[0_2px_10px_rgba(234,88,12,0.07)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.28)] flex items-center justify-between gap-2 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] transition-all duration-300"
                     >
-                      নিজে হ্যান্ডল করুন
-                    </button>
+                      <span className="inline-flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                        <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                          <span className="animate-pulse absolute inline-flex h-full w-full rounded-full bg-[#F97316] opacity-70" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-[#EA580C]" />
+                        </span>
+                        <span className="text-[12.5px] font-semibold text-[#9A3412] dark:text-orange-200 whitespace-nowrap shrink-0">
+                          AI সক্রিয়
+                        </span>
+                        {aiBannerLabel && (
+                          <span className="text-[11.5px] font-medium text-[#C2410C]/75 dark:text-orange-300/75 truncate">
+                            · {aiBannerLabel}
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleTakeOver()}
+                        className="min-h-[40px] sm:min-h-[32px] px-3.5 rounded-xl bg-white/95 dark:bg-slate-900/90 border border-[#FDBA74] dark:border-orange-500/40 text-[#C2410C] dark:text-orange-200 hover:bg-[#EA580C] hover:text-white hover:border-[#EA580C] dark:hover:bg-[#EA580C] dark:hover:text-white text-[12px] font-semibold shadow-[0_1px_3px_rgba(234,88,12,0.1)] transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
+                      >
+                        নিজে হ্যান্ডেল করুন
+                      </button>
+                    </div>
                   </div>
                 );
               })()}
@@ -3414,7 +3587,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   onScroll={handleMessagesContainerScroll}
                   data-no-translate="true"
                   data-chat-content="true"
-                  className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll px-4 sm:px-6 py-5 bg-[#F8FAFC] dark:bg-slate-950/60"
+                  className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll px-3.5 sm:px-6 py-4 bg-[#F8FAFC] dark:bg-slate-950/60"
                 >
                   <div ref={messagesContentRef} className="space-y-4">
                     {dedupeConversationMessages(activeConv.messages || []).map((msg) => {
@@ -3430,78 +3603,160 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         ? resolveAdminInboxStaffName(msg, activeConv, staffList, currentStaff)
                         : resolveAdminInboxAiLabel(msg, activeConv);
                       const senderName = resolveCustomerDisplayName(activeConv);
+                      const activeChForThread = resolveConversationChannel(activeConv);
+                      const isMessengerThread = activeChForThread === 'messenger';
+                      const staffActorId = `staff:${currentStaffId || currentStaffEmail || currentStaffName}`;
+                      const msgQuote = resolveMessageQuote(msg);
+                      const msgReactions = normalizeMessageReactions(msg);
+                      const activeStaffEmoji =
+                        msgReactions.find((r) => r.actorId === staffActorId)?.emoji || null;
+                      const msgPhotosTop = resolveMessagePhotos(msg, activeChForThread);
+                      const msgVoiceTop = resolveMessageVoice(msg, activeChForThread);
+
+                      const handleStartAdminReply = () => {
+                        const snap = buildMessageQuoteSnapshot(msg, {
+                          senderName: isCustomer ? senderName : msgLabel,
+                          hasVoice: msgVoiceTop.hasVoice,
+                          photoUrl: msgPhotosTop[0]?.candidates?.[0] || msgPhotosTop[0]?.originalUrl,
+                        });
+                        setPendingReplyQuote(snap);
+                        window.setTimeout(() => composerTextareaRef.current?.focus(), 40);
+                      };
+
+                      const handleToggleAdminReaction = (emoji: MessageReactionEmoji) => {
+                        const entry: MessageReactionEntry = {
+                          emoji,
+                          actorId: staffActorId,
+                          actorType: 'staff',
+                          actorName: currentStaffName || 'স্টাফ',
+                          updatedAt: getCalibratedNowIso(),
+                          ...(isMessengerThread ? { deliveryStatus: 'pending_worker' as const } : {}),
+                        };
+                        setAllConvsById((prev) => {
+                          const cur = prev.get(activeConv.id);
+                          if (!cur) return prev;
+                          const nextMsgs = (cur.messages || []).map((m) =>
+                            m.id === msg.id
+                              ? { ...m, messageReactions: toggleMessageReactionList(normalizeMessageReactions(m), entry) }
+                              : m
+                          );
+                          const next = new Map(prev);
+                          next.set(cur.id, { ...cur, messages: nextMsgs });
+                          return next;
+                        });
+                        toggleUnifiedMessageReaction(activeConv.id, msg.id, entry);
+                      };
+
                       const bubbleContent = (
                         <>
-                          <div className="flex items-center gap-1 text-[11px] font-medium text-[#64748B] dark:text-slate-400 mb-1 px-1">
+                          <div className="flex items-center gap-1 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] text-[11.5px] font-semibold text-[#64748B] dark:text-slate-400 mb-1 px-1">
                             {isStaff ? (
                               <UserCheck className="w-3 h-3 text-sky-600" />
                             ) : null}
                             <span>{isCustomer ? senderName : msgLabel}</span>
-                            {resolveConversationChannel(activeConv) === 'comments' &&
+                            {activeChForThread === 'comments' &&
                               (msg.replyVisibility === 'private' || msg.isPrivateReply ? (
-                                <span className="ml-1 text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                                <span className="ml-1 text-[10.5px] font-semibold text-sky-600 dark:text-sky-400">
                                   · প্রাইভেট মেসেজ
                                 </span>
                               ) : msg.replyVisibility === 'public' ? (
-                                <span className="ml-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                                <span className="ml-1 text-[10.5px] font-semibold text-amber-600 dark:text-amber-400">
                                   · পাবলিক রিপ্লাই
                                 </span>
                               ) : null)}
                           </div>
 
-                          <div
-                            className={`${
-                              isCustomer
-                                ? 'max-w-full sm:max-w-[70%] rounded-tl-md'
-                                : 'max-w-[82%] sm:max-w-[62%] rounded-tr-md'
-                            } rounded-2xl px-4 py-2.5 bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[13.5px] leading-relaxed text-[#1E293B] dark:text-slate-100 whitespace-pre-wrap break-words`}
+                          <SwipeReplyMessageWrapper
+                            msgId={msg.id}
+                            align={isCustomer ? 'left' : 'right'}
+                            surface="admin"
+                            onReply={handleStartAdminReply}
+                            onReact={handleToggleAdminReaction}
+                            reactions={msgReactions}
+                            activeActorEmoji={activeStaffEmoji}
+                            currentActorId={staffActorId}
+                            isMessengerChannel={isMessengerThread}
                           >
-                            {msg.imageUrl && (
-                              <a
-                                href={getSafeWhatsAppMediaUrl(msg.imageUrl)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="block mb-2 overflow-hidden rounded-xl border border-[#E5EAF1]"
-                              >
-                                <img
-                                  src={getSafeWhatsAppMediaUrl(msg.imageUrl)}
-                                  alt="সংযুক্ত ছবি"
-                                  onLoad={() => {
-                                    if (Date.now() < forceScrollUntilMsRef.current || (isNearBottomRef.current && !hasUserScrolledUpRef.current)) {
-                                      scrollMessagesToBottom('auto');
+                          {(() => {
+                            const activeChForMsg = activeChForThread;
+                            const msgPhotos = msgPhotosTop;
+                            const msgVoice = msgVoiceTop;
+                            const displayText = stripMediaPlaceholderText(
+                              msg.text,
+                              msgVoice.hasVoice,
+                              msgPhotos.length > 0,
+                              msgVoice.transcriptText
+                            );
+                            const hasAnyBubbleBody = Boolean(displayText) || Boolean(msg.fileUrl) || Boolean(msgQuote);
+                            const tsLabel = formatShortTime(msg.timestamp);
+                            const notifyImgLoaded = () => {
+                              if (Date.now() < forceScrollUntilMsRef.current || (isNearBottomRef.current && !hasUserScrolledUpRef.current)) {
+                                scrollMessagesToBottom('auto');
+                              }
+                            };
+                            return (
+                              <div className={`flex flex-col gap-2 ${isCustomer ? 'items-start max-w-full sm:max-w-[72%]' : 'items-end max-w-[84%] sm:max-w-[65%]'}`}>
+                                {msgPhotos.length > 0 && (
+                                  <ChatPhotoAttachmentGrid
+                                    photos={msgPhotos}
+                                    isCustomer={isCustomer}
+                                    timestampLabel={tsLabel}
+                                    onOpenLightbox={(index) =>
+                                      setLightboxState({
+                                        photos: msgPhotos,
+                                        index,
+                                        senderName: isCustomer ? senderName : msgLabel,
+                                        timestampLabel: tsLabel,
+                                        isCustomer,
+                                      })
                                     }
-                                  }}
-                                  className="max-h-56 w-auto object-cover"
-                                />
-                              </a>
-                            )}
-                            {msg.audioUrl && (
-                              <div className="mb-2 space-y-1.5">
-                                <WhatsAppAudioPlayer src={msg.audioUrl} isIncoming={isCustomer} />
-                                {(msg.audioTranscript || msg.transcript) && (
-                                  <p className="text-[12px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 rounded-lg px-2.5 py-1.5 border border-slate-200/80 dark:border-slate-700">
-                                    {msg.audioTranscript || msg.transcript}
-                                  </p>
+                                    onImageLoaded={notifyImgLoaded}
+                                  />
+                                )}
+                                {msgVoice.hasVoice && (
+                                  <ChatVoiceMessagePlayer
+                                    id={`${activeConv.id}::${msg.id}`}
+                                    voice={msgVoice}
+                                    isCustomer={isCustomer}
+                                    timestampLabel={tsLabel}
+                                  />
+                                )}
+                                {hasAnyBubbleBody && (
+                                  <div
+                                    className={`${
+                                      isCustomer
+                                        ? 'rounded-tl-md bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-800'
+                                        : 'rounded-tr-md bg-[#FFFCF9] dark:bg-slate-800/90 border-[#F2E5D8] dark:border-slate-700/90'
+                                    } rounded-2xl px-4 py-2.5 border shadow-[0_1px_3px_rgba(15,23,42,0.04)] font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] text-[15px] sm:text-[15.5px] font-normal leading-[1.58] text-[#1E293B] dark:text-slate-100 whitespace-pre-wrap break-words`}
+                                  >
+                                    {msgQuote && (
+                                      <ReplyQuoteBlock
+                                        quote={msgQuote}
+                                        isOwnBubble={!isCustomer}
+                                        variant="admin"
+                                      />
+                                    )}
+                                    {msg.fileUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void triggerDirectMediaDownload(msg.fileUrl!, msg.filename || 'file')
+                                        }
+                                        className={`${displayText ? 'mb-2 ' : ''}w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 cursor-pointer`}
+                                      >
+                                        <span className="inline-flex items-center gap-2 min-w-0">
+                                          <FileText className="w-4 h-4 text-[#0F766E] shrink-0" />
+                                          <span className="truncate">{msg.filename || 'ফাইল ডাউনলোড'}</span>
+                                        </span>
+                                        <Download className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                                      </button>
+                                    )}
+                                    {displayText ? renderRichMessageText(displayText) : null}
+                                  </div>
                                 )}
                               </div>
-                            )}
-                            {msg.fileUrl && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void triggerDirectMediaDownload(msg.fileUrl!, msg.filename || 'file')
-                                }
-                                className="mb-2 w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 cursor-pointer"
-                              >
-                                <span className="inline-flex items-center gap-2 min-w-0">
-                                  <FileText className="w-4 h-4 text-[#0F766E] shrink-0" />
-                                  <span className="truncate">{msg.filename || 'ফাইল ডাউনলোড'}</span>
-                                </span>
-                                <Download className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                              </button>
-                            )}
-                            {renderRichMessageText(msg.text)}
-                          </div>
+                            );
+                          })()}
 
                           {!isCustomer && !isStaff && (() => {
                             const msgCards = enrichProductCardSnapshots(
@@ -3510,7 +3765,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             );
                             if (msgCards.length === 0) return null;
                             return (
-                              <div className="w-full max-w-[92%] sm:max-w-[78%] flex justify-end">
+                              <div className={`w-full flex justify-end ${msgCards.length > 1 ? 'max-w-full sm:max-w-[88%]' : 'max-w-[92%] sm:max-w-[78%]'}`}>
                                 <ChatProductCardRow
                                   cards={msgCards}
                                   mode="admin"
@@ -3519,6 +3774,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                               </div>
                             );
                           })()}
+                          </SwipeReplyMessageWrapper>
 
                           <div className="flex items-center gap-1 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
                             <span>{formatShortTime(msg.timestamp)}</span>
@@ -3695,6 +3951,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   </div>
                 )}
 
+                {pendingReplyQuote && (
+                  <ComposerReplyStrip
+                    quote={pendingReplyQuote}
+                    onCancel={() => setPendingReplyQuote(null)}
+                  />
+                )}
+
                 <form
                   onSubmit={handleSendReply}
                   className="px-3 sm:px-4 py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-2"
@@ -3846,6 +4109,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           </div>
         </div>
       )}
+
+      {/* Photo Attachment Lightbox Modal */}
+      <ChatPhotoLightboxModal
+        state={lightboxState}
+        onClose={() => setLightboxState(null)}
+        onChangeIndex={(nextIndex) =>
+          setLightboxState((prev) => (prev ? { ...prev, index: nextIndex } : null))
+        }
+      />
     </div>
   );
 };

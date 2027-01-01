@@ -291,3 +291,76 @@ export const CommentReactionSummary: React.FC<CommentReactionSummaryProps> = ({
     </>
   );
 };
+
+export const CommentStaffReactControl: React.FC<{
+  targetId: string;
+  activeEmoji?: string | null;
+  onSelect: (emoji: string) => void;
+}> = ({ targetId, activeEmoji, onSelect }) => {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="relative inline-flex items-center gap-1">
+      {activeEmoji && (
+        <button
+          type="button"
+          data-testid={`comment-staff-reaction-active-${targetId}`}
+          title="Facebook পেজে শুধু Like পাঠানো যায় — এই রিঅ্যাকশন লোকাল হিসেবে সংরক্ষিত"
+          aria-label={`আপনার রিঅ্যাকশন ${activeEmoji} — পরিবর্তন করুন`}
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-[#FFF7ED] dark:bg-orange-950/50 border border-orange-200/80 dark:border-orange-800/70 text-[12px] leading-none cursor-pointer"
+        >
+          {activeEmoji}
+        </button>
+      )}
+      <button
+        type="button"
+        data-testid={`comment-staff-react-btn-${targetId}`}
+        aria-label="রিঅ্যাক্ট দিন"
+        title="রিঅ্যাক্ট দিন (Facebook পেজে শুধু Like পাঠানো যায়)"
+        onClick={() => setOpen((v) => !v)}
+        className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[#64748B] dark:text-slate-400 hover:text-[#EA580C] hover:bg-orange-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+      >
+        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+          <line x1="9" y1="9" x2="9.01" y2="9" />
+          <line x1="15" y1="9" x2="15.01" y2="9" />
+        </svg>
+      </button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label="কমেন্ট রিঅ্যাকশন"
+          className="font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] [letter-spacing:0] absolute right-0 bottom-full mb-1.5 z-40 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-xl p-1.5 w-max max-w-[calc(100vw-24px)]"
+        >
+          <div className="flex items-center gap-0.5">
+            {(['❤️', '👍', '😂', '😮', '😢', '🙏'] as const).map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                aria-label={emoji}
+                aria-pressed={activeEmoji === emoji}
+                onClick={() => {
+                  onSelect(emoji);
+                  setOpen(false);
+                }}
+                className={`w-7 h-7 rounded-full text-[16px] flex items-center justify-center hover:scale-125 transition-transform cursor-pointer ${
+                  activeEmoji === emoji
+                    ? 'bg-[#FFF7ED] dark:bg-orange-950/60 ring-2 ring-[#EA580C]/60'
+                    : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+          <p className="text-[10px] leading-tight text-amber-700 dark:text-amber-400 px-1 pt-1 border-t border-slate-100 dark:border-slate-800 mt-1 whitespace-nowrap">
+            Facebook পেজে শুধু Like পাঠানো যায়
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};
+

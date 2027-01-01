@@ -21,6 +21,20 @@ interface StorefrontChatLauncherProps {
   orders?: Order[];
   wishlist?: Product[];
   cart?: any[];
+  onAddToCart?: (
+    product: Product,
+    quantity?: number,
+    variant?: string,
+    customImage?: string,
+    variantMeta?: {
+      variantId?: string;
+      variantAttributes?: Record<string, string>;
+      selectedColor?: string;
+      selectedSize?: string;
+      price?: number;
+    },
+    options?: { openDrawer?: boolean }
+  ) => boolean | void;
 }
 
 function getLauncherIcon(icon?: string) {

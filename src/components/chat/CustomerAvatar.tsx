@@ -27,6 +27,7 @@ export interface CustomerAvatarProps {
   showChannelBadge?: boolean;
   unread?: boolean;
   loading?: 'lazy' | 'eager';
+  badgeTestId?: string;
   className?: string;
 }
 
@@ -45,14 +46,14 @@ const SIZE_CLASSES: Record<
     box: 'w-10 h-10',
     text: 'text-[14px]',
     icon: 'w-4 h-4',
-    badge: 'w-[18px] h-[18px]',
-    badgeIcon: 'w-3.5 h-3.5',
+    badge: 'w-[20px] h-[20px]',
+    badgeIcon: 'w-3 h-3',
   },
   lg: {
     box: 'w-11 h-11',
     text: 'text-[15px]',
     icon: 'w-5 h-5',
-    badge: 'w-[18px] h-[18px]',
+    badge: 'w-[21px] h-[21px]',
     badgeIcon: 'w-3.5 h-3.5',
   },
 };
@@ -116,6 +117,7 @@ export const CustomerAvatar: React.FC<CustomerAvatarProps> = ({
   showChannelBadge = false,
   unread = false,
   loading = 'lazy',
+  badgeTestId,
   className = '',
 }) => {
   const resolvedUrl =
@@ -183,8 +185,11 @@ export const CustomerAvatar: React.FC<CustomerAvatarProps> = ({
 
       {showChannelBadge && (
         <span
+          data-testid={badgeTestId}
+          role="img"
+          aria-label={CHANNEL_META[effectiveChannel].labelBn}
           title={CHANNEL_META[effectiveChannel].labelBn}
-          className={`pointer-events-none absolute -bottom-0.5 -right-0.5 ${sizeSpec.badge} rounded-full bg-white dark:bg-slate-900 ring-1 ring-[#E5EAF1] dark:ring-slate-700 flex items-center justify-center`}
+          className={`absolute -bottom-0.5 -right-0.5 ${sizeSpec.badge} rounded-full bg-white dark:bg-slate-900 ring-2 ring-white dark:ring-slate-900 shadow-[0_1px_3px_rgba(15,23,42,0.18)] border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-center`}
         >
           <ChannelBadgeIcon channel={effectiveChannel} className={sizeSpec.badgeIcon} />
         </span>

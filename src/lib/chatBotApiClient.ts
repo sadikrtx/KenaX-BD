@@ -32,6 +32,11 @@ import {
 import { applyPersistentReadState } from './chatReadState';
 import { normalizeConversationProfilePicture, resolveConversationProfilePicture } from './chatProfilePicture.ts';
 import {
+  extractFreshRecentThreads,
+  mergeFreshThreadsIntoInbox,
+  type InboxFreshnessMeta,
+} from './inboxFreshMerge.ts';
+import {
   maxIsoTimestamp,
   persistMaxLastConfirmedAt,
   XADIK_SYNC_STATUS_EVENT,
@@ -53,6 +58,7 @@ import type {
   ChatBotUnansweredItem,
   CommentKeywordMatchType,
   CommentKeywordRule,
+  MessageQuoteSnapshot,
   Product,
   SiteSettings,
 } from '../types';
@@ -474,7 +480,8 @@ export async function recordBotOrderLink(payload: {
 // pic map (id/commentId/commenterId/PSID -> CDN URL) into any item that
 // has no picture yet. Throttled + localStorage-cached; never overwrites
 // an existing picture, never touches unread/timestamps.
-const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v4';
+const PROFILE_PIC_MAP_CACHE_KEY = 'kenax_profile_pic_map_v5';
+const FRESH_MAP_THROTTLE_MS = 10_000;
 type CommentPostContext = {
   postId?: string; postTitle?: string; postMessage?: string; postImageUrl?: string;
   postUrl?: string; commentUrl?: string; postLikeCount?: number; postCommentCount?: number;
@@ -484,17 +491,31 @@ type CommentPostContext = {
   commentLikers?: Array<{ id: string; name: string; type: string; pictureUrl?: string }>;
   commentLikedByPage?: boolean;
 };
-type ProfilePicMapData = { pics: Record<string, string>; posts: Record<string, CommentPostContext> };
+type ProfilePicMapData = {
+  pics: Record<string, string>;
+  posts: Record<string, CommentPostContext>;
+  threads: ChatBotConversation[];
+  hasRecentThreadsField: boolean;
+  matchedKey: string | null;
+};
 let profilePicMapCache: ({ at: number } & ProfilePicMapData) | null = null;
-let profilePicMapInFlight: Promise<void> | null = null;
-// v26: the pic-map endpoint takes seconds (Worker store scan + backfill).
-// Awaiting it inside fetchChatBotConversations made every inbox load slower
-// than the panel's 5-6s poll, so the panel's request-sequence guard
-// discarded every result and the pre-pic cached snapshot stayed on screen
-// forever (comment S initial + unknown post, Messenger pic from cache).
-// Apply only the already-cached map synchronously; refresh in the
-// background (deduped) and notify the panel via the unified-updated event
-// it already listens to, so the next load merges fresh pics/posts.
+let profilePicMapInFlight: Promise<boolean> | null = null;
+let freshMapSeq = 0;
+let freshMapAppliedSeq = 0;
+let inboxFreshnessMeta: InboxFreshnessMeta = {
+  adminAuthFailed: false,
+  freshPayloadOk: false,
+  freshHasThreadsField: false,
+  freshMatchedKey: null,
+  consecutiveFailures: 0,
+  lastSuccessAt: 0,
+  lastAttemptAt: 0,
+};
+
+export function getInboxFreshnessMeta(): InboxFreshnessMeta {
+  return { ...inboxFreshnessMeta };
+}
+
 function readCachedProfilePicMap(): ProfilePicMapData {
   if (profilePicMapCache) return profilePicMapCache;
   try {
@@ -502,22 +523,39 @@ function readCachedProfilePicMap(): ProfilePicMapData {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed.at === 'number' && parsed.pics) {
-        profilePicMapCache = { at: parsed.at, pics: parsed.pics, posts: parsed.posts || {} };
+        profilePicMapCache = {
+          at: parsed.at,
+          pics: parsed.pics || {},
+          posts: parsed.posts || {},
+          threads: Array.isArray(parsed.threads) ? parsed.threads : [],
+          hasRecentThreadsField: Boolean(parsed.hasRecentThreadsField),
+          matchedKey: typeof parsed.matchedKey === 'string' ? parsed.matchedKey : null,
+        };
         return profilePicMapCache;
       }
     }
   } catch {}
-  return { pics: {}, posts: {} };
+  return { pics: {}, posts: {}, threads: [], hasRecentThreadsField: false, matchedKey: null };
 }
-function refreshProfilePicMapInBackground(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve();
+
+function refreshProfilePicMapInBackground(opts?: { force?: boolean }): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
   if (profilePicMapInFlight) return profilePicMapInFlight;
   const now = Date.now();
-  const cachedEmpty = !profilePicMapCache ||
-    (!Object.keys(profilePicMapCache.pics || {}).length && !Object.keys(profilePicMapCache.posts || {}).length);
-  if (!cachedEmpty && profilePicMapCache && now - profilePicMapCache.at < 60_000) return Promise.resolve();
+  const cached = profilePicMapCache;
+  const cachedEmpty =
+    !cached ||
+    (!Object.keys(cached.pics || {}).length &&
+      !Object.keys(cached.posts || {}).length &&
+      !(cached.threads || []).length);
+  if (!opts?.force && !cachedEmpty && cached && now - cached.at < FRESH_MAP_THROTTLE_MS) {
+    return Promise.resolve(false);
+  }
+  const seq = ++freshMapSeq;
+  inboxFreshnessMeta = { ...inboxFreshnessMeta, lastAttemptAt: now };
   profilePicMapInFlight = (async () => {
     let debug: Record<string, unknown> = { at: new Date().toISOString() };
+    let didUpdate = false;
     try {
       const res = await backendFetch('/api/messenger/webhook?profile_pics=1', {
         headers: { Accept: 'application/json', ...getEnvApiHeaders() },
@@ -525,48 +563,102 @@ function refreshProfilePicMapInBackground(): Promise<void> {
       debug.status = res.status;
       if (res.ok && isJsonContentResponse(res)) {
         const data = await res.json().catch(() => null);
+        if (seq < freshMapAppliedSeq) return false;
+        freshMapAppliedSeq = seq;
         const pics = data?.pics && typeof data.pics === 'object' ? data.pics : {};
         const posts = data?.posts && typeof data.posts === 'object' ? data.posts : {};
+        const extracted = extractFreshRecentThreads(data);
         debug.pics = Object.keys(pics).length;
         debug.posts = Object.keys(posts).length;
-        // Never cache an empty map: it would suppress retries for 60s.
-        if (Object.keys(pics).length || Object.keys(posts).length) {
-          profilePicMapCache = { at: Date.now(), pics, posts };
-          try { window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache)); } catch {}
-          window.dispatchEvent(new CustomEvent('kenax-chatbot-unified-updated'));
+        debug.threads = extracted.threads.length;
+        debug.hasRecentThreadsField = extracted.hasRecentThreadsField;
+        debug.matchedKey = extracted.matchedKey;
+        inboxFreshnessMeta = {
+          ...inboxFreshnessMeta,
+          freshPayloadOk: true,
+          freshHasThreadsField: extracted.hasRecentThreadsField,
+          freshMatchedKey: extracted.matchedKey,
+          consecutiveFailures: 0,
+          lastSuccessAt: Date.now(),
+        };
+        // Never cache an empty map: it would suppress retries.
+        const hasAnyData =
+          Object.keys(pics).length > 0 ||
+          Object.keys(posts).length > 0 ||
+          extracted.threads.length > 0;
+        if (hasAnyData) {
+          const makeFingerprint = (
+            pMap: Record<string, string>,
+            poMap: Record<string, CommentPostContext>,
+            tList: ChatBotConversation[]
+          ) =>
+            JSON.stringify({
+              p: Object.keys(pMap || {}).length,
+              pk: Object.keys(pMap || {}).slice(0, 40).join(','),
+              po: Object.keys(poMap || {}).length,
+              t: (tList || []).map((t) => `${t.id}:${t.updatedAt}:${t.messages?.length || 0}:${t.unreadCount || 0}`),
+            });
+          const prevFingerprint = profilePicMapCache
+            ? makeFingerprint(profilePicMapCache.pics, profilePicMapCache.posts, profilePicMapCache.threads)
+            : '';
+          profilePicMapCache = {
+            at: Date.now(),
+            pics,
+            posts,
+            threads: extracted.threads,
+            hasRecentThreadsField: extracted.hasRecentThreadsField,
+            matchedKey: extracted.matchedKey,
+          };
+          const nextFingerprint = makeFingerprint(pics, posts, extracted.threads);
+          try {
+            window.localStorage.setItem(PROFILE_PIC_MAP_CACHE_KEY, JSON.stringify(profilePicMapCache));
+          } catch {}
+          // Notify panel only when payload changed so background refreshes never loop endlessly
+          if (prevFingerprint !== nextFingerprint) {
+            didUpdate = true;
+            window.dispatchEvent(new CustomEvent('kenax-chatbot-unified-updated', { detail: { source: 'fresh_map' } }));
+          }
         }
+      } else {
+        inboxFreshnessMeta = {
+          ...inboxFreshnessMeta,
+          freshPayloadOk: false,
+          consecutiveFailures: inboxFreshnessMeta.consecutiveFailures + 1,
+        };
       }
     } catch (e) {
       debug.error = String((e as Error)?.message || e).slice(0, 160);
+      inboxFreshnessMeta = {
+        ...inboxFreshnessMeta,
+        freshPayloadOk: false,
+        consecutiveFailures: inboxFreshnessMeta.consecutiveFailures + 1,
+      };
     } finally {
       try { window.localStorage.setItem('kenax_pic_map_debug_v1', JSON.stringify(debug)); } catch {}
       profilePicMapInFlight = null;
     }
+    return didUpdate;
   })();
   return profilePicMapInFlight;
 }
-async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(merged: T): Promise<T> {
+
+function applyCachedPicsPostsAndThreads<T extends { items: ChatBotConversation[]; total?: number }>(
+  merged: T,
+  allowPersistCache: boolean
+): { result: T; mergedFreshThreads: boolean } {
   const isComment = (c: ChatBotConversation) =>
     c.channel === 'comment' || String(c.id || '').startsWith('comment-');
-  const missing = (merged.items || []).some(
-    (c) => !resolveConversationProfilePicture(c) || (isComment(c) && (!c.postId || !(c.postTitle || (c as ChatBotConversation & Record<string, unknown>).postMessage) || !(c as ChatBotConversation & Record<string, unknown>).commentReactions))
-  );
-  if (!missing) return merged;
-  let { pics, posts } = readCachedProfilePicMap();
-  const cacheStale = !profilePicMapCache || Date.now() - profilePicMapCache.at >= 60_000;
-  if ((!Object.keys(pics).length && !Object.keys(posts).length) || cacheStale) {
-    // v27: await the map (endpoint ~2s, race 6s) so THIS load merges
-    // pics/posts instead of depending on a later poll that the panel's
-    // sequence guard may discard. Deduped via profilePicMapInFlight.
-    await Promise.race([
-      refreshProfilePicMapInBackground(),
-      new Promise((resolve) => setTimeout(resolve, 6000)),
-    ]);
-    ({ pics, posts } = readCachedProfilePicMap());
-  } else {
-    void refreshProfilePicMapInBackground();
+  const { pics, posts, threads } = readCachedProfilePicMap();
+
+  let baseItems = merged.items || [];
+  let mergedFreshThreads = false;
+  if (threads.length > 0) {
+    const freshMerge = mergeFreshThreadsIntoInbox(baseItems, threads);
+    baseItems = freshMerge.items;
+    mergedFreshThreads = freshMerge.addedThreadCount > 0 || freshMerge.mergedThreadCount > 0;
   }
-  if (!Object.keys(pics).length && !Object.keys(posts).length) return merged;
+
+  const hasPicsOrPosts = Object.keys(pics).length > 0 || Object.keys(posts).length > 0;
   const lookup = <V,>(map: Record<string, V>, c: ChatBotConversation): V | undefined => {
     const anyC = c as ChatBotConversation & Record<string, unknown>;
     const keys = [c.id, anyC.commentId, anyC.commenterId, anyC.messengerPsid,
@@ -575,8 +667,6 @@ async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(me
       const hit = map[String(k || '').trim()];
       if (hit) return hit;
     }
-    // Cached comment id may carry the other Page-id prefix form, or only
-    // the suffix after the underscore (comment-<suffix> / bare suffix).
     for (const cand of keys) {
       const cid = String(cand || '').trim().replace(/^comment-/, '');
       const suffix = cid.includes('_') ? cid.slice(cid.indexOf('_') + 1) : cid;
@@ -589,44 +679,67 @@ async function applyProfilePicMap<T extends { items: ChatBotConversation[] }>(me
     }
     return undefined;
   };
-  const items = merged.items.map((c) => {
-    let next = c;
-    if (!resolveConversationProfilePicture(next)) {
-      const pic = lookup(pics, next);
-      if (pic) next = { ...next, profilePictureUrl: pic };
-    }
-    // v23: merge source-post context into cached comment rows so the 111
-    // group header + thread post card show the real post, not unknown.
-    if (isComment(next)) {
-      const post = lookup(posts, next);
-      if (post) {
-        next = {
-          ...next,
-          ...(!next.postId && post.postId ? { postId: post.postId } : {}),
-          ...(!next.postTitle && (post.postTitle || post.postMessage)
-            ? { postTitle: post.postTitle || post.postMessage } : {}),
-          ...(!next.postImageUrl && post.postImageUrl ? { postImageUrl: post.postImageUrl } : {}),
-          ...(!next.postUrl && post.postUrl ? { postUrl: post.postUrl } : {}),
-          ...(!next.commentUrl && post.commentUrl ? { commentUrl: post.commentUrl } : {}),
-          ...(next.postLikeCount === undefined && post.postLikeCount !== undefined ? { postLikeCount: post.postLikeCount } : {}),
-          ...(next.postCommentCount === undefined && post.postCommentCount !== undefined ? { postCommentCount: post.postCommentCount } : {}),
-          ...(next.postShareCount === undefined && post.postShareCount !== undefined ? { postShareCount: post.postShareCount } : {}),
-          ...(next.commentLikeCount === undefined && post.commentLikeCount !== undefined ? { commentLikeCount: post.commentLikeCount } : {}),
-          ...(next.commentReplyCount === undefined && post.commentReplyCount !== undefined ? { commentReplyCount: post.commentReplyCount } : {}),
-          // v28 reactions always refresh from map (who liked/loved/cared).
-          ...(post.commentReactions ? { commentReactions: post.commentReactions } : {}),
-          ...(post.commentReactionCounts ? { commentReactionCounts: post.commentReactionCounts } : {}),
-          ...(post.commentReactionTotal !== undefined ? { commentReactionTotal: post.commentReactionTotal } : {}),
-          ...(post.commentLikers ? { commentLikers: post.commentLikers } : {}),
-          ...(typeof post.commentLikedByPage === 'boolean'
-            ? { commentLikedByPage: post.commentLikedByPage, likedByPage: post.commentLikedByPage, pageLiked: post.commentLikedByPage } : {}),
-          ...(post.commentLikeCount !== undefined ? { commentLikeCount: post.commentLikeCount } : {}),
-        };
-      }
-    }
-    return next;
-  });
-  return { ...merged, items };
+
+  const items = hasPicsOrPosts
+    ? baseItems.map((c) => {
+        let next = c;
+        if (!resolveConversationProfilePicture(next)) {
+          const pic = lookup(pics, next);
+          if (pic) next = { ...next, profilePictureUrl: pic };
+        }
+        if (isComment(next)) {
+          const post = lookup(posts, next);
+          if (post) {
+            next = {
+              ...next,
+              ...(!next.postId && post.postId ? { postId: post.postId } : {}),
+              ...(!next.postTitle && (post.postTitle || post.postMessage)
+                ? { postTitle: post.postTitle || post.postMessage } : {}),
+              ...(!next.postImageUrl && post.postImageUrl ? { postImageUrl: post.postImageUrl } : {}),
+              ...(!next.postUrl && post.postUrl ? { postUrl: post.postUrl } : {}),
+              ...(!next.commentUrl && post.commentUrl ? { commentUrl: post.commentUrl } : {}),
+              ...(next.postLikeCount === undefined && post.postLikeCount !== undefined ? { postLikeCount: post.postLikeCount } : {}),
+              ...(next.postCommentCount === undefined && post.postCommentCount !== undefined ? { postCommentCount: post.postCommentCount } : {}),
+              ...(next.postShareCount === undefined && post.postShareCount !== undefined ? { postShareCount: post.postShareCount } : {}),
+              ...(next.commentLikeCount === undefined && post.commentLikeCount !== undefined ? { commentLikeCount: post.commentLikeCount } : {}),
+              ...(next.commentReplyCount === undefined && post.commentReplyCount !== undefined ? { commentReplyCount: post.commentReplyCount } : {}),
+              ...(post.commentReactions ? { commentReactions: post.commentReactions } : {}),
+              ...(post.commentReactionCounts ? { commentReactionCounts: post.commentReactionCounts } : {}),
+              ...(post.commentReactionTotal !== undefined ? { commentReactionTotal: post.commentReactionTotal } : {}),
+              ...(post.commentLikers ? { commentLikers: post.commentLikers } : {}),
+              ...(typeof post.commentLikedByPage === 'boolean'
+                ? { commentLikedByPage: post.commentLikedByPage, likedByPage: post.commentLikedByPage, pageLiked: post.commentLikedByPage } : {}),
+              ...(post.commentLikeCount !== undefined ? { commentLikeCount: post.commentLikeCount } : {}),
+            };
+          }
+        }
+        return next;
+      })
+    : baseItems;
+
+  if (allowPersistCache && (mergedFreshThreads || hasPicsOrPosts) && items.length > 0) {
+    cacheInboxSnapshot(items);
+  }
+
+  return {
+    result: {
+      ...merged,
+      items,
+      ...(typeof merged.total === 'number' ? { total: Math.max(merged.total, items.length) } : {}),
+    },
+    mergedFreshThreads,
+  };
+}
+
+async function applyProfilePicMap<T extends { items: ChatBotConversation[]; total?: number }>(
+  merged: T,
+  opts?: { allowPersistCache?: boolean; forceRefresh?: boolean }
+): Promise<T> {
+  // Fast non-blocking first paint: apply cached pics/posts/threads synchronously,
+  // and kick off the fresh fetch in the background (deduped, 10s throttle).
+  const { result } = applyCachedPicsPostsAndThreads(merged, Boolean(opts?.allowPersistCache));
+  void refreshProfilePicMapInBackground({ force: opts?.forceRefresh });
+  return result;
 }
 
 export async function fetchChatBotConversations(params: {
@@ -638,6 +751,7 @@ export async function fetchChatBotConversations(params: {
   botId?: string;
   includeTest?: boolean;
   onlyTest?: boolean;
+  forceFresh?: boolean;
 }): Promise<{
   items: ChatBotConversation[];
   total: number;
@@ -647,6 +761,13 @@ export async function fetchChatBotConversations(params: {
   filterCounts: ChatInboxFilterCounts;
   storageStartedAt: string;
 }> {
+  const isUnfilteredPageOne =
+    (!params.page || params.page === 1) &&
+    !params.search &&
+    (!params.filter || params.filter === 'all') &&
+    (!params.outcome || params.outcome === 'all') &&
+    (!params.botId || params.botId === 'all');
+
   const headers = await buildStaffAuthHeaders();
   const qs = new URLSearchParams();
   if (params.page) qs.set('page', String(params.page));
@@ -654,15 +775,21 @@ export async function fetchChatBotConversations(params: {
   if (params.search) qs.set('search', params.search);
   if (params.outcome && params.outcome !== 'all') qs.set('outcome', params.outcome);
   if (params.filter && params.filter !== 'all') qs.set('filter', params.filter);
-  if (params.botId && params.botId !== 'all') qs.set('botId', params.botId);
+  if (params.botId && params.botId === 'all') {
+    // keep omitted
+  } else if (params.botId && params.botId !== 'all') {
+    qs.set('botId', params.botId);
+  }
   if (params.includeTest) qs.set('includeTest', 'true');
   if (params.onlyTest) qs.set('onlyTest', 'true');
+
+  if (!headers['Authorization']) {
+    inboxFreshnessMeta = { ...inboxFreshnessMeta, adminAuthFailed: true };
+  }
+
   try {
     let res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers });
     if ((res.status === 401 || res.status === 403) && headers['Authorization']) {
-      // Stale staff token: force-refresh once instead of silently falling
-      // back to the cached inbox snapshot (which hides fresh data such as
-      // Messenger/comment profile pictures and looks like a logout).
       const freshHeaders = await buildStaffAuthHeaders({}, true);
       if (freshHeaders['Authorization'] && freshHeaders['Authorization'] !== headers['Authorization']) {
         res = await backendFetch(`/api/admin/chatbot/conversations?${qs}`, { headers: freshHeaders });
@@ -671,19 +798,37 @@ export async function fetchChatBotConversations(params: {
     if (res.ok && isJsonContentResponse(res)) {
       const serverData = await res.json();
       calibrateFromResponse(res, serverData);
+      inboxFreshnessMeta = {
+        ...inboxFreshnessMeta,
+        adminAuthFailed: false,
+        consecutiveFailures: 0,
+        lastSuccessAt: Date.now(),
+      };
       const serverItems = Array.isArray(serverData.items)
         ? serverData.items.map((item: ChatBotConversation) => normalizeConversationProfilePicture(item))
         : [];
-      const merged = await applyProfilePicMap(mergeConversationsWithUnified(serverItems, params));
-      if ((!params.page || params.page === 1) && !params.search && (!params.filter || params.filter === 'all') && (!params.outcome || params.outcome === 'all') && (!params.botId || params.botId === 'all')) {
+      const merged = await applyProfilePicMap(mergeConversationsWithUnified(serverItems, params), {
+        allowPersistCache: isUnfilteredPageOne,
+        forceRefresh: params.forceFresh,
+      });
+      if (isUnfilteredPageOne) {
         cacheInboxSnapshot(merged.items);
       }
       return merged;
     }
+    if (res.status === 401 || res.status === 403) {
+      inboxFreshnessMeta = { ...inboxFreshnessMeta, adminAuthFailed: true };
+    }
   } catch {
-    // Fall back to unified storefront conversations
+    inboxFreshnessMeta = {
+      ...inboxFreshnessMeta,
+      consecutiveFailures: inboxFreshnessMeta.consecutiveFailures + 1,
+    };
   }
-  return await applyProfilePicMap(mergeConversationsWithUnified(null, params));
+  return await applyProfilePicMap(mergeConversationsWithUnified(null, params), {
+    allowPersistCache: isUnfilteredPageOne,
+    forceRefresh: params.forceFresh,
+  });
 }
 
 export async function fetchSingleChatBotConversation(
@@ -780,6 +925,8 @@ export async function sendStaffHumanReply(
     messageId?: string;
     timestamp?: string;
     mergedIds?: string[];
+    replyTo?: MessageQuoteSnapshot;
+    replyToMessageId?: string;
   }
 ): Promise<ChatBotConversation> {
   const msgId =
@@ -790,7 +937,13 @@ export async function sendStaffHumanReply(
     text,
     options?.staffName || 'Staff',
     options?.imageUrl,
-    { messageId: msgId, timestamp: msgTs, staffId: options?.staffId }
+    {
+      messageId: msgId,
+      timestamp: msgTs,
+      staffId: options?.staffId,
+      replyTo: options?.replyTo,
+      replyToMessageId: options?.replyToMessageId || options?.replyTo?.messageId,
+    }
   );
   const targetIds = resolveAllServerSiblingIds(conversationId, options?.mergedIds);
   const primaryTargetId = targetIds[0] || conversationId;
@@ -809,6 +962,10 @@ export async function sendStaffHumanReply(
           staffId: options?.staffId,
           messageId: msgId,
           timestamp: msgTs,
+          ...(options?.replyTo ? { replyTo: options.replyTo } : {}),
+          ...(options?.replyToMessageId || options?.replyTo?.messageId
+            ? { replyToMessageId: options?.replyToMessageId || options?.replyTo?.messageId }
+            : {}),
         }),
       },
       5_000

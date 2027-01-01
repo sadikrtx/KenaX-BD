@@ -71,7 +71,13 @@ import {
   type CommentSortKey,
   type CommentStatusFilterKey,
 } from '../../../lib/commentInboxHelpers';
-import { CommentReactionSummary } from './CommentReactions';
+import { CommentReactionSummary, CommentStaffReactControl } from './CommentReactions';
+import {
+  loadLocalCommentStaffReactions,
+  toggleLocalCommentStaffReaction,
+  type LocalCommentStaffReaction,
+} from '../../../lib/chatMessageInteractions';
+import type { MessageReactionEmoji } from '../../../types';
 
 const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 const INITIAL_VISIBLE_COMMENTS = 30;
@@ -267,6 +273,9 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
     Record<string, { liked: boolean; likeCount?: number }>
   >({});
   const [likeToast, setLikeToast] = useState<{ key: string; text: string } | null>(null);
+  const [staffCommentReactions, setStaffCommentReactions] = useState<
+    Record<string, LocalCommentStaffReaction>
+  >(() => loadLocalCommentStaffReactions());
   const likeToastTimerRef = useRef<number | null>(null);
 
   const showAutoDismissLikeToast = useCallback((key: string, text: string) => {
@@ -1706,11 +1715,26 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                             )}
                           </div>
 
-                          <CommentReactionSummary
-                            reactions={commentReactions}
-                            testId={`comment-reaction-summary-${conv.id}`}
-                            compact
-                          />
+                          <div className="inline-flex items-center gap-1.5 shrink-0">
+                            <CommentReactionSummary
+                              reactions={commentReactions}
+                              testId={`comment-reaction-summary-${conv.id}`}
+                              compact
+                            />
+                            <CommentStaffReactControl
+                              targetId={conv.id}
+                              activeEmoji={staffCommentReactions[commentId || conv.id]?.emoji || null}
+                              onSelect={(emoji) =>
+                                setStaffCommentReactions(
+                                  toggleLocalCommentStaffReaction(
+                                    commentId || conv.id,
+                                    emoji as MessageReactionEmoji,
+                                    currentStaff?.name || 'স্টাফ'
+                                  )
+                                )
+                              }
+                            />
+                          </div>
                         </div>
 
                         {/* Hidden metadata line */}
@@ -2369,11 +2393,26 @@ export const CommentPostView: React.FC<CommentPostViewProps> = ({
                                                 </span>
                                               </div>
 
-                                              <CommentReactionSummary
-                                                reactions={replyReactions}
-                                                testId={`reply-reaction-summary-${reply.id}`}
-                                                compact
-                                              />
+                                              <div className="inline-flex items-center gap-1.5 shrink-0">
+                                                <CommentReactionSummary
+                                                  reactions={replyReactions}
+                                                  testId={`reply-reaction-summary-${reply.id}`}
+                                                  compact
+                                                />
+                                                <CommentStaffReactControl
+                                                  targetId={reply.id}
+                                                  activeEmoji={staffCommentReactions[realReplyCommentId || reply.id]?.emoji || null}
+                                                  onSelect={(emoji) =>
+                                                    setStaffCommentReactions(
+                                                      toggleLocalCommentStaffReaction(
+                                                        realReplyCommentId || reply.id,
+                                                        emoji as MessageReactionEmoji,
+                                                        currentStaff?.name || 'স্টাফ'
+                                                      )
+                                                    )
+                                                  }
+                                                />
+                                              </div>
                                             </div>
                                           </div>
                                         </div>

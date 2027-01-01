@@ -2769,6 +2769,36 @@ export interface ChatBotMessage {
   commentReactions?: CommentReactionsSummary;
   reactionCounts?: Partial<Record<string, number>>;
   reactors?: CommentReactionUser[];
+  /** Optional reply-to reference snapshot for thread swipe-reply quotes (Prompt 121). */
+  replyTo?: MessageQuoteSnapshot;
+  replyToMessageId?: string;
+  replyContext?: MessageQuoteSnapshot;
+  /** Optional per-actor emoji reactions on a thread message (separate from comment Facebook reactions). */
+  messageReactions?: MessageReactionEntry[];
+  /** Optional AI/Worker-provided single auto-reaction on a customer message. */
+  aiReaction?: MessageReactionEntry | string;
+}
+
+export type MessageReactionEmoji = '❤️' | '👍' | '😂' | '😮' | '😢' | '🙏';
+
+export interface MessageQuoteSnapshot {
+  messageId: string;
+  sender: 'customer' | 'bot' | 'staff' | 'support';
+  senderName: string;
+  kind: 'text' | 'voice' | 'photo' | 'product_card' | 'file';
+  snippet: string;
+  thumbnailUrl?: string;
+  durationSec?: number;
+}
+
+export interface MessageReactionEntry {
+  emoji: MessageReactionEmoji | string;
+  actorId: string;
+  actorType: 'customer' | 'staff' | 'ai';
+  actorName: string;
+  updatedAt: string;
+  /** Optional Worker-confirmed delivery marker (e.g. Messenger Graph). Absent = not confirmed by Worker. */
+  deliveryStatus?: 'pending_worker' | 'sent' | 'failed';
 }
 
 export type FacebookReactionType =
