@@ -2732,8 +2732,27 @@ export async function handleAiAndChatRoutes({
           buttons: [{ type: 'web_url', url, title: String(oc.ctaLabel || 'অফার দেখুন').slice(0, 20) }] };
         waText = msg.text; waUrl = url; waImage = String(oc.bannerImage || '');
       } else {
-        const formUrl = String(body.formUrl || body.orderFormCard?.formUrl || '').trim();
+        let formUrl = String(body.formUrl || body.orderFormCard?.formUrl || '').trim();
         if (!body.productId || !/^https:\/\//i.test(formUrl)) return jsonResponse({ ok: false, error: 'no_order_form', message: 'অর্ডার ফর্ম পাঠাতে ১টি পণ্য নির্বাচন করুন' }, 400, request, env);
+        // v69: button/default_action MUST open the order form, never the
+        // product page. If the payload URL is not /order-form (product page
+        // or anything else), rebuild it on the same origin as
+        // /order-form?view=order-form&product=... preserving variant/qty/
+        // coupon params. web_url + webview_height_ratio full below opens
+        // inside Messenger on mobile; desktop Messenger opens a new tab
+        // by platform design.
+        try {
+          const _u = new URL(formUrl);
+          const _p = new URLSearchParams(_u.search);
+          if (!/\/order-form\/?$/.test(_u.pathname) || _p.get('view') !== 'order-form') {
+            if (!_p.get('product')) _p.set('product', String(body.productId));
+            _p.set('view', 'order-form');
+            _p.set('channel', channel);
+            if (body.conversationId) _p.set('conv', String(body.conversationId));
+            if (!_p.get('src')) _p.set('src', 'staff_order_form');
+            formUrl = `${_u.origin}/order-form?${_p.toString()}`;
+          }
+        } catch {}
         const productName = String(body.productName || body.orderFormCard?.productName || 'পণ্য').slice(0, 80);
         const orderFormCard = { productId: String(body.productId), productName, ...(body.orderFormCard?.image ? { image: String(body.orderFormCard.image) } : {}), formUrl, ctaLabel: 'অর্ডার ফর্ম খুলুন' };
         msg.messageType = 'order_form'; msg.orderFormCard = orderFormCard; msg.orderFormUrl = formUrl;

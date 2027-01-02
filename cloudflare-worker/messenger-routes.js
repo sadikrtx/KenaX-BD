@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v68-order-form-card-sanitize-retry-20270102';
+const COMMENT_RETRY_VERSION = 'comment-retry-v69-order-form-url-normalize-20270102';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -2090,7 +2090,7 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
                 title: String(_mU.orderFormCard.productName || 'পণ্য').slice(0, 80),
                 subtitle: 'অর্ডার করতে ফর্মটি পূরণ করুন',
                 ...(_mU.orderFormCard.image ? { image_url: String(_mU.orderFormCard.image) } : {}),
-                buttons: [{ type: 'web_url', url: String(_mU.orderFormCard.formUrl), title: 'অর্ডার ফর্ম খুলুন' }],
+                buttons: [{ type: 'web_url', url: (() => { try { const _u = new URL(String(_mU.orderFormCard.formUrl)); const _p = new URLSearchParams(_u.search); if (!/\/order-form\/?$/.test(_u.pathname) || _p.get('view') !== 'order-form') { if (!_p.get('product') && _mU.orderFormCard.productId) _p.set('product', String(_mU.orderFormCard.productId)); _p.set('view', 'order-form'); _p.set('channel', 'messenger'); return `${_u.origin}/order-form?${_p.toString()}`; } } catch {} return String(_mU.orderFormCard.formUrl); })(), title: 'অর্ডার ফর্ম খুলুন', webview_height_ratio: 'full' }],
               }, fetchImpl, { dedupeKey: _mU.id }).catch(() => null);
             } else if (!_regenU && _mU.messageType === 'offer_card' && _mU.offerCard) {
               const _ocU = _mU.offerCard;
