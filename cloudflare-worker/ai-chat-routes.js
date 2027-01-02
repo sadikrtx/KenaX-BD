@@ -2740,8 +2740,8 @@ export async function handleAiAndChatRoutes({
         msg.text = `অর্ডার ফর্ম: ${productName}`;
         element = { title: productName, subtitle: 'অর্ডার করতে ফর্মটি পূরণ করুন',
           ...(/^https:\/\//i.test(String(orderFormCard.image || '')) ? { image_url: String(orderFormCard.image) } : {}),
-          default_action: { type: 'web_url', url: formUrl, webview_height_ratio: 'full', messenger_extensions: true },
-          buttons: [{ type: 'web_url', url: formUrl, title: 'অর্ডার ফর্ম খুলুন', webview_height_ratio: 'full', messenger_extensions: true }] };
+          default_action: { type: 'web_url', url: formUrl, webview_height_ratio: 'full' }, // v67: no messenger_extensions — domain not whitelisted, Graph rejected order-form card
+          buttons: [{ type: 'web_url', url: formUrl, title: 'অর্ডার ফর্ম খুলুন', webview_height_ratio: 'full' }] };
         waText = msg.text; waUrl = formUrl; waImage = String(orderFormCard.image || '');
       }
       conv.messages = [...(conv.messages || []), msg].slice(-MAX_MESSAGES_PER_CONVERSATION);
@@ -2781,7 +2781,7 @@ export async function handleAiAndChatRoutes({
       }
       await saveConversationsStore(env, bucket, store, fetchImpl);
       const ok = msg.deliveryStatus === 'sent';
-      return jsonResponse({ ok, conversation: conv, message: msg, messengerSend, whatsappSend, ...(ok ? {} : { error: (messengerSend || whatsappSend)?.error || 'send_failed', message: 'কার্ড পাঠানো যায়নি' }) }, ok ? 200 : 502, request, env);
+      return jsonResponse({ ok, conversation: conv, message: msg, messengerSend, whatsappSend, ...(ok ? {} : { error: (messengerSend || whatsappSend)?.error || 'send_failed', message: `কার্ড পাঠানো যায়নি (${String((messengerSend || whatsappSend)?.error || 'send_failed').slice(0, 120)})` }) }, ok ? 200 : 502, request, env);
     }
 
     const convActionMatch = pathname.match(

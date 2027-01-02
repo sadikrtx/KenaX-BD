@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v66-staff-card-offer-order-form-20270102';
+const COMMENT_RETRY_VERSION = 'comment-retry-v67-order-form-webview-no-extensions-20270102';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -487,7 +487,7 @@ export async function sendMessengerGenericCard(env, kvPrefix, psid, element, fet
         message: { attachment: { type: 'template', payload: { template_type: 'generic', image_aspect_ratio: 'horizontal', sharable: false, elements: [element] } } } }),
     });
     const data = await resp.json().catch(() => null);
-    if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)).slice(0, 220), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0 };
+    if (!resp.ok) { if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.delete(dedupeKey).catch(() => {}); return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)).slice(0, 220), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0 }; }
     if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
     return { ok: true, messageId: String(data?.message_id || ''), count: 1 };
   } catch { return { ok: false, error: 'graph_unreachable' }; }
