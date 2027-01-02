@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v67-order-form-webview-no-extensions-20270102';
+const COMMENT_RETRY_VERSION = 'comment-retry-v68-order-form-card-sanitize-retry-20270102';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -470,6 +470,11 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
 
 
 // v66 staff offer/order-form card: one generic-template element, dedupe claim first.
+// v68: order-form card reached Messenger as plain text only — Graph rejected
+// the element (unverified image_url from the picker) and the undelivered
+// sweep then plain-texted msg.text. Sanitize/verify the image like product
+// cards, and on Graph rejection retry ONCE with a minimal element (no
+// image/default_action, button only) so a real card+button always sends.
 export async function sendMessengerGenericCard(env, kvPrefix, psid, element, fetchImpl = fetch, opts = {}) {
   if (!String(kvPrefix || '').startsWith('test')) return { ok: false, skipped: true, error: 'production_untouched' };
   if (!psid || !element?.title) return { ok: false, error: 'no_card' };
@@ -480,17 +485,48 @@ export async function sendMessengerGenericCard(env, kvPrefix, psid, element, fet
   }
   const cfg = await loadMessengerConfig(env, kvPrefix);
   if (!cfg?.pageAccessToken) return { ok: false, error: 'messenger_not_configured' };
-  try {
+  const cleanBtn = (b) => {
+    const url = String(b?.url || '').trim();
+    if (!/^https:\/\//i.test(url) || url.length > 2048) return null;
+    return { type: 'web_url', url, title: String(b?.title || 'খুলুন').slice(0, 20), webview_height_ratio: 'full' };
+  };
+  const buttons = (Array.isArray(element.buttons) ? element.buttons : []).map(cleanBtn).filter(Boolean).slice(0, 3);
+  if (!buttons.length) return { ok: false, error: 'no_card_button' };
+  let image = String(element.image_url || '').trim();
+  if (image) {
+    let okImg = false;
+    try {
+      const r = await fetchImpl(image, { method: 'GET', headers: { Range: 'bytes=0-2047' } });
+      const ct = String(r.headers?.get?.('content-type') || '');
+      try { await r.body?.cancel?.(); } catch {}
+      okImg = r.ok && (ct.startsWith('image/') || ct.startsWith('application/binary'));
+    } catch {}
+    if (!okImg) image = 'https://gen-lang-client-0077501500.web.app/kenax-logo.png';
+  }
+  const full = {
+    title: String(element.title).slice(0, 80),
+    ...(element.subtitle ? { subtitle: String(element.subtitle).slice(0, 80) } : {}),
+    ...(image ? { image_url: image } : {}),
+    default_action: { type: 'web_url', url: buttons[0].url, webview_height_ratio: 'full' },
+    buttons,
+  };
+  const minimal = { title: full.title, ...(full.subtitle ? { subtitle: full.subtitle } : {}), buttons };
+  const post = async (el) => {
     const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE',
-        message: { attachment: { type: 'template', payload: { template_type: 'generic', image_aspect_ratio: 'horizontal', sharable: false, elements: [element] } } } }),
+        message: { attachment: { type: 'template', payload: { template_type: 'generic', image_aspect_ratio: 'horizontal', sharable: false, elements: [el] } } } }),
     });
     const data = await resp.json().catch(() => null);
+    return { resp, data };
+  };
+  try {
+    let { resp, data } = await post(full);
+    if (!resp.ok) ({ resp, data } = await post(minimal));
     if (!resp.ok) { if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.delete(dedupeKey).catch(() => {}); return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)).slice(0, 220), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0 }; }
     if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
     return { ok: true, messageId: String(data?.message_id || ''), count: 1 };
-  } catch { return { ok: false, error: 'graph_unreachable' }; }
+  } catch { if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.delete(dedupeKey).catch(() => {}); return { ok: false, error: 'graph_unreachable' }; }
 }
 
 // Same comment can be stored under either Page id form (1536.._x /
@@ -2045,7 +2081,30 @@ export async function handleMessengerRoutes({ request, env, fetchImpl, pathname,
               }
             }
             const _sendTextU = _regenU || _textU;
-            const _sentU = await sendMessengerText(env, kvPrefix, _convU.messengerPsid, _sendTextU, fetchImpl).catch(() => null);
+            // v68: card messages (order form/offer/product) must retry as
+            // a real template card — plain-texting msg.text sent the
+            // customer "অর্ডার ফর্ম: ..." with no button and marked Sent.
+            let _sentU = null;
+            if (!_regenU && _mU.messageType === 'order_form' && _mU.orderFormCard?.formUrl) {
+              _sentU = await sendMessengerGenericCard(env, kvPrefix, _convU.messengerPsid, {
+                title: String(_mU.orderFormCard.productName || 'পণ্য').slice(0, 80),
+                subtitle: 'অর্ডার করতে ফর্মটি পূরণ করুন',
+                ...(_mU.orderFormCard.image ? { image_url: String(_mU.orderFormCard.image) } : {}),
+                buttons: [{ type: 'web_url', url: String(_mU.orderFormCard.formUrl), title: 'অর্ডার ফর্ম খুলুন' }],
+              }, fetchImpl, { dedupeKey: _mU.id }).catch(() => null);
+            } else if (!_regenU && _mU.messageType === 'offer_card' && _mU.offerCard) {
+              const _ocU = _mU.offerCard;
+              _sentU = await sendMessengerGenericCard(env, kvPrefix, _convU.messengerPsid, {
+                title: String(_ocU.title || 'বিশেষ অফার').slice(0, 80),
+                subtitle: [_ocU.discountLabel, _ocU.couponCode ? `কুপন: ${_ocU.couponCode}` : ''].filter(Boolean).join(' • ').slice(0, 80),
+                ...(_ocU.bannerImage ? { image_url: String(_ocU.bannerImage) } : {}),
+                buttons: [{ type: 'web_url', url: /^https:\/\//i.test(String(_ocU.ctaUrl || '')) ? String(_ocU.ctaUrl) : 'https://gen-lang-client-0077501500.web.app/shop', title: String(_ocU.ctaLabel || 'অফার দেখুন').slice(0, 20) }],
+              }, fetchImpl, { dedupeKey: _mU.id }).catch(() => null);
+            } else if (!_regenU && _mU.messageType === 'product_card' && Array.isArray(_mU.productCards) && _mU.productCards.length) {
+              _sentU = await sendMessengerProductCards(env, kvPrefix, _convU.messengerPsid, _mU.productCards, fetchImpl, { dedupeKey: _mU.id }).catch(() => null);
+            } else {
+              _sentU = await sendMessengerText(env, kvPrefix, _convU.messengerPsid, _sendTextU, fetchImpl).catch(() => null);
+            }
             try {
               const _stU2 = await loadConversationsStore(env, targetEnv, fetchImpl);
               const _cU2 = _stU2.items.find((x) => x.id === _convU.id);
