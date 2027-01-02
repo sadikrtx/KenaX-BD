@@ -6,7 +6,7 @@ import {
   fetchStorefrontXadikWidgetConfig,
 } from '../lib/integrationsApiClient.ts';
 import { getEngineMeta, normalizeEngineKey } from '../lib/aiEngineRegistry';
-import { IntegrationLogo } from './admin/integrations/IntegrationLogo';
+
 
 const LazyCustomerFloatingChat = React.lazy(() =>
   import('./CustomerFloatingChat').then((m) => ({ default: m.CustomerFloatingChat }))
@@ -96,6 +96,7 @@ export const StorefrontChatLauncher: React.FC<StorefrontChatLauncherProps> = (pr
 
   const handleActivate = useCallback(() => {
     if (isDisabledByOff) return;
+    setAutoOpened(true);
     setActivated(true);
   }, [isDisabledByOff]);
 
@@ -147,17 +148,12 @@ export const StorefrontChatLauncher: React.FC<StorefrontChatLauncherProps> = (pr
       <button
         type="button"
         onClick={handleActivate}
-        onPointerEnter={handleActivate}
         aria-label={label}
         title={label}
         style={{ backgroundColor: xadikActive ? '#0F766E' : bubbleColor }}
         className="relative w-13 h-13 sm:w-14 sm:h-14 rounded-full text-white shadow-lg flex items-center justify-center cursor-pointer transition-transform hover:scale-105 active:scale-95"
       >
-        {xadikActive || activeEngineMeta.key !== 'kenax' ? (
-          <IntegrationLogo id={activeEngineMeta.logoId} name={label} size={28} />
-        ) : (
-          <Icon className="w-6 h-6" />
-        )}
+        <Icon className="w-6 h-6" />
         {showUnreadDot && (
           <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-white" />
         )}

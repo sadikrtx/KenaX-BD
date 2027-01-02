@@ -14,7 +14,7 @@ import {
 } from './utils/storePageBuilder';
 import { buildStorefrontBrandCss } from './utils/brandColorEngine';
 import { type HomeCollectionTabId } from './utils/homeCollectionMatcher';
-import { resolveCanonicalEnglishPolicySlug } from './utils/policyRichTextEngine';
+import { resolveCanonicalEnglishPolicySlug } from './utils/policySlugHelper';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import type {
@@ -23,13 +23,11 @@ import type {
 } from './components/ShopCatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
-import { resolveCartItemMaxStock } from './utils/deliveryZoneHelper';
+import { resolveCartItemMaxStock } from './utils/deliveryConfigLite';
 import {
   formatStorefrontUnavailableMessage,
   runCatalogStockSingleSourceRepair,
 } from './utils/stockUtils';
-import { applyOrderPlacementStockDeduction } from './utils/inventoryLifecycle';
-import { hasPermission } from './lib/permissions';
 import {
   AdminShellSkeleton,
   LandingPageSkeleton,
@@ -213,6 +211,9 @@ import {
   INITIAL_WEBSITE_SETTINGS,
 } from './data/initialSettings';
 import {
+  resolveOriginalImageMedia,
+} from './lib/mediaResolverClient';
+import {
   ensureInitialStaffSeeded,
   getProductsFromDB,
   getOrdersFromDB,
@@ -226,7 +227,6 @@ import {
   subscribeToProducts,
   updateOrderInDB,
   getCartActivitiesFromDB,
-  subscribeToCartActivities,
   saveCartActivityToDB,
   updateCartActivityStatusInDB,
   subscribeToOrders,
@@ -243,11 +243,11 @@ import {
   saveCategoryToDB,
   deleteCategoryFromDB,
   subscribeToCategories,
-  resolveOriginalImageMedia,
   testConnection,
   signOutStaffAuth,
   revalidateStaffSessionFromDB,
-  auth,
+  getLoadedFirebaseAuth,
+  subscribeAuthStateLazy,
   ensureDefaultVariantTypesSeeded,
   getVariantTypesFromDB,
   saveVariantTypeToDB,
@@ -260,8 +260,8 @@ import {
   clearCustomerSessionToken,
   getCouponsFromDB,
   recordCouponUsageInDB,
-} from './lib/firebase';
-import { onAuthStateChanged, type User as FirebaseAuthUser } from 'firebase/auth';
+} from './lib/firebaseLazy';
+import type { User as FirebaseAuthUser } from 'firebase/auth';
 import {
   loadStaffSession,
   saveStaffSession,
@@ -304,18 +304,30 @@ import {
   type HomepageSectionConfig,
 } from './utils/homepageSectionsEngine';
 import { ShieldCheck } from 'lucide-react';
-import {
-  initTrackingPixels,
-  registerCatalogProductSkus,
-  trackPixelPageView,
-  trackPixelViewContent,
-  trackPixelAddToCart,
-  trackPixelPurchase,
-  trackOrderConfirmPurchaseCapi,
-} from './utils/pixelTracker';
 import { getAttributionForOrder } from './utils/attribution';
-import { setActiveLandingPageContext } from './utils/trackingAnalytics';
 import type { ReturnStockDisposition } from './utils/inventoryLifecycle';
+
+// Lazy-load analytics/pixel engines after initial paint so storefront core stays lean
+const initTrackingPixels = (...args: Parameters<typeof import('./utils/pixelTracker').initTrackingPixels>) => {
+  void import('./utils/pixelTracker').then((m) => m.initTrackingPixels(...args)).catch(() => {});
+};
+const registerCatalogProductSkus = (...args: Parameters<typeof import('./utils/pixelTracker').registerCatalogProductSkus>) => {
+  void import('./utils/pixelTracker').then((m) => m.registerCatalogProductSkus(...args)).catch(() => {});
+};
+const trackPixelPageView = (...args: Parameters<typeof import('./utils/pixelTracker').trackPixelPageView>) => {
+  void import('./utils/pixelTracker').then((m) => m.trackPixelPageView(...args)).catch(() => {});
+};
+const trackPixelAddToCart = (...args: Parameters<typeof import('./utils/pixelTracker').trackPixelAddToCart>) => {
+  void import('./utils/pixelTracker').then((m) => m.trackPixelAddToCart(...args)).catch(() => {});
+};
+const trackPixelPurchase = (...args: Parameters<typeof import('./utils/pixelTracker').trackPixelPurchase>) => {
+  void import('./utils/pixelTracker').then((m) => m.trackPixelPurchase(...args)).catch(() => {});
+};
+const trackOrderConfirmPurchaseCapi = (...args: Parameters<typeof import('./utils/pixelTracker').trackOrderConfirmPurchaseCapi>) =>
+  import('./utils/pixelTracker').then((m) => m.trackOrderConfirmPurchaseCapi(...args));
+const setActiveLandingPageContext = (...args: Parameters<typeof import('./utils/trackingAnalytics').setActiveLandingPageContext>) => {
+  void import('./utils/trackingAnalytics').then((m) => m.setActiveLandingPageContext(...args)).catch(() => {});
+};
 
 export default function App() {
   // Purge any legacy Reseller Hub, Seller Hub, and Partner Login Portal keys during idle time
@@ -393,7 +405,7 @@ export default function App() {
       const pathname = (window.location.pathname || '').toLowerCase().replace(/\/$/, '');
       const hash = (window.location.hash || '').toLowerCase();
       const params = new URLSearchParams(window.location.search);
-      const urlView = params.get('view');
+      const urlView = (params.get('view') || '').trim().toLowerCase();
 
       // 1. Direct Multi-Page URL Pathname Routes
       if (isAdminRoutePath(pathname)) {
@@ -587,7 +599,9 @@ export default function App() {
 
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
   const [isAdminPortalAuthenticated, setIsAdminPortalAuthenticated] = useState<boolean>(() => Boolean(loadStaffSession()));
-  const [firebaseAuthUser, setFirebaseAuthUser] = useState<FirebaseAuthUser | null>(() => auth?.currentUser || null);
+  const [firebaseAuthUser, setFirebaseAuthUser] = useState<FirebaseAuthUser | null>(
+    () => getLoadedFirebaseAuth()?.currentUser || null
+  );
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
 
   const currentStaffRef = useRef<StaffUser | null>(currentStaff);
@@ -600,7 +614,7 @@ export default function App() {
     const safetyTimer = window.setTimeout(() => {
       if (!settled) setFirebaseAuthReady(true);
     }, 1500);
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsub = subscribeAuthStateLazy((user) => {
       settled = true;
       window.clearTimeout(safetyTimer);
       setFirebaseAuthUser(user);
@@ -2410,6 +2424,25 @@ export default function App() {
           window.location.hash
         );
         const urlParams = new URLSearchParams(window.location.search);
+        const cleanPathname = (window.location.pathname || '').toLowerCase().replace(/\/$/, '') || '/';
+        const urlView = (urlParams.get('view') || '').trim().toLowerCase();
+
+        // /order-form or ?view=order-form must render the order form directly and NEVER redirect to /product/... or /lp/...
+        if (
+          parsedRoute.kind === 'order-form' ||
+          cleanPathname === '/order-form' ||
+          urlView === 'order-form'
+        ) {
+          if (parsedRoute.canonicalRedirectPath && cleanPathname !== '/order-form') {
+            try {
+              window.history.replaceState(window.history.state, '', parsedRoute.canonicalRedirectPath);
+            } catch {}
+          }
+          currentViewRef.current = 'order-form';
+          setCurrentView('order-form');
+          return;
+        }
+
         const { slug: lpSlug, isLegacyQuery } = extractLandingPageRouteParam(
           window.location.pathname,
           window.location.search
@@ -2649,6 +2682,17 @@ export default function App() {
         if (pathname === '/order-success' || urlView === 'order-success') {
           currentViewRef.current = 'order-success';
           setCurrentView('order-success');
+          restoreNavScroll(snap?.scrollY ?? 0, snap?.mainScrollTop ?? 0);
+          return;
+        }
+
+        if (
+          parsedPopRoute.kind === 'order-form' ||
+          pathname === '/order-form' ||
+          urlView.toLowerCase() === 'order-form'
+        ) {
+          currentViewRef.current = 'order-form';
+          setCurrentView('order-form');
           restoreNavScroll(snap?.scrollY ?? 0, snap?.mainScrollTop ?? 0);
           return;
         }
@@ -3877,7 +3921,7 @@ export default function App() {
     const placementNowIso = new Date().toISOString();
     const previewDeduction = incomingOrder.isIncompleteOrder
       ? null
-      : applyOrderPlacementStockDeduction({
+      : (await import('./utils/inventoryLifecycle')).applyOrderPlacementStockDeduction({
           order: incomingOrder,
           products,
           staffId: incomingOrder.customerId || 'storefront-order',
@@ -4212,21 +4256,24 @@ export default function App() {
     ) {
       return;
     }
-    if (!hasPermission(currentStaff.role, currentStaff.permissions, 'products.edit')) {
-      return;
-    }
-
     stockSingleSourceRepairRanRef.current = true;
-    const { repairedProducts, changedReports } = runCatalogStockSingleSourceRepair(products, {
-      libraryTypes: variantTypes,
-    });
-    if (changedReports.length > 0) {
-      setProducts(repairedProducts);
-      writeCachedProducts(repairedProducts);
-      Promise.allSettled(
-        changedReports.map((r) => saveProductToDB(r.repairedProduct))
-      ).catch(() => {});
-    }
+    void import('./lib/permissions')
+      .then(({ hasPermission }) => {
+        if (!hasPermission(currentStaff.role, currentStaff.permissions, 'products.edit')) {
+          return;
+        }
+        const { repairedProducts, changedReports } = runCatalogStockSingleSourceRepair(products, {
+          libraryTypes: variantTypes,
+        });
+        if (changedReports.length > 0) {
+          setProducts(repairedProducts);
+          writeCachedProducts(repairedProducts);
+          Promise.allSettled(
+            changedReports.map((r) => saveProductToDB(r.repairedProduct))
+          ).catch(() => {});
+        }
+      })
+      .catch(() => {});
   }, [
     isAdminPortalAuthenticated,
     currentStaff,
@@ -4746,7 +4793,7 @@ export default function App() {
       normalizedStatus !== 'Refunded';
 
     const manualStockDeduction = isInitialActiveOrder
-      ? applyOrderPlacementStockDeduction({
+      ? (await import('./utils/inventoryLifecycle')).applyOrderPlacementStockDeduction({
           order: newOrder,
           products,
           staffId: currentStaff?.id || (isBot ? 'kenax-bot' : 'staff-order'),
@@ -5734,6 +5781,7 @@ export default function App() {
         {currentView === 'order-form' && (
           <MessengerOrderFormPage
             products={publishedProducts}
+            productsLoaded={productsLoaded}
             coupons={readActiveCouponList()}
             siteSettings={siteSettings}
             paymentGateways={siteSettings.paymentGateways || []}

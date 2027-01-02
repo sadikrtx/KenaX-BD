@@ -26,6 +26,8 @@ export interface CustomerAvatarProps {
   size?: CustomerAvatarSize;
   showChannelBadge?: boolean;
   unread?: boolean;
+  active?: boolean;
+  activeTooltip?: string;
   loading?: 'lazy' | 'eager';
   badgeTestId?: string;
   className?: string;
@@ -116,6 +118,8 @@ export const CustomerAvatar: React.FC<CustomerAvatarProps> = ({
   size = 'md',
   showChannelBadge = false,
   unread = false,
+  active = false,
+  activeTooltip,
   loading = 'lazy',
   badgeTestId,
   className = '',
@@ -195,7 +199,17 @@ export const CustomerAvatar: React.FC<CustomerAvatarProps> = ({
         </span>
       )}
 
-      {unread && (
+      {active && (
+        <span
+          data-testid="avatar-active-dot"
+          role="img"
+          aria-label={activeTooltip || 'সক্রিয়'}
+          title={activeTooltip || 'সক্রিয়'}
+          className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
+        />
+      )}
+
+      {!active && unread && (
         <span
           aria-label="অপঠিত"
           className="pointer-events-none absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"

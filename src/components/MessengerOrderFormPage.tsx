@@ -10,6 +10,7 @@ import {
   Minus,
   Package,
   Plus,
+  Search,
   ShieldCheck,
   ShoppingBag,
   Tag,
@@ -27,6 +28,7 @@ import {
   computeOrderFormPricing,
   MAX_ORDER_FORM_QTY,
   parseOrderFormParams,
+  resolveOrderFormProduct,
   type OrderFormArea,
 } from '../lib/messengerOrderForm';
 import {
@@ -51,6 +53,7 @@ import { isPreviewEnvironment } from '../utils/envHelper';
 
 interface MessengerOrderFormPageProps {
   products: Product[];
+  productsLoaded?: boolean;
   coupons?: Coupon[];
   siteSettings: SiteSettings;
   paymentGateways?: PaymentGatewayConfig[];
@@ -95,6 +98,7 @@ function extractSizeOptions(product?: Product | null): string[] {
 
 export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
   products,
+  productsLoaded = true,
   coupons = [],
   siteSettings,
   paymentGateways = [],
@@ -102,27 +106,63 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
   onNavigateHome,
   onTrackOrder,
 }) => {
+  const [locationSearch, setLocationSearch] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.search : ''
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncSearch = () => setLocationSearch(window.location.search || '');
+    window.addEventListener('popstate', syncSearch);
+    return () => window.removeEventListener('popstate', syncSearch);
+  }, []);
+
   const queryParams = useMemo(
+    () => parseOrderFormParams(locationSearch),
+    [locationSearch]
+  );
+
+  const activeProducts = useMemo(
     () =>
-      parseOrderFormParams(
-        typeof window !== 'undefined' ? window.location.search : ''
+      (products || []).filter(
+        (p) => p && p.id && p.status !== 'draft' && (p as any).status !== 'archived'
       ),
-    []
+    [products]
+  );
+
+  const [manualProductId, setManualProductId] = useState<string>('');
+  const [productPickerQuery, setProductPickerQuery] = useState<string>('');
+  const [showProductSwitcher, setShowProductSwitcher] = useState<boolean>(false);
+
+  const urlMatchedProduct = useMemo(
+    () => resolveOrderFormProduct(queryParams.product, activeProducts),
+    [activeProducts, queryParams.product]
   );
 
   const selectedProduct = useMemo(() => {
-    const active = (products || []).filter((p) => p && p.id && p.status !== 'draft');
-    const q = queryParams.product.trim().toLowerCase();
-    if (!q) return null;
-    return (
-      active.find(
-        (p) =>
-          p.id.toLowerCase() === q ||
-          String(p.slug || '').toLowerCase() === q ||
-          String(p.sku || '').toLowerCase() === q
-      ) || null
-    );
-  }, [products, queryParams.product]);
+    if (manualProductId) {
+      const picked = activeProducts.find((p) => p.id === manualProductId);
+      if (picked) return picked;
+    }
+    return urlMatchedProduct;
+  }, [activeProducts, manualProductId, urlMatchedProduct]);
+
+  const isLoadingProduct = Boolean(
+    queryParams.product && !selectedProduct && !productsLoaded && activeProducts.length === 0
+  );
+
+  const filteredPickerProducts = useMemo(() => {
+    const q = productPickerQuery.trim().toLowerCase();
+    const list = q
+      ? activeProducts.filter(
+          (p) =>
+            String(p.name || '').toLowerCase().includes(q) ||
+            String(p.sku || '').toLowerCase().includes(q) ||
+            String(p.category || '').toLowerCase().includes(q)
+        )
+      : activeProducts;
+    return list.slice(0, 18);
+  }, [activeProducts, productPickerQuery]);
 
   const colorOptions = useMemo(
     () => extractColorOptions(selectedProduct),
@@ -166,8 +206,18 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
     area: OrderFormArea;
   } | null>(null);
   const [copiedNum, setCopiedNum] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
 
   const submitLockRef = useRef(false);
+
+  // Reset variant selections when switching products manually
+  const handleSelectManualProduct = (prod: Product) => {
+    setManualProductId(prod.id);
+    setSelectedColor('');
+    setSelectedSize('');
+    setShowProductSwitcher(false);
+    setFormError(null);
+  };
 
   // Hydrate initial color/size defaults when product loads
   useEffect(() => {
@@ -252,6 +302,14 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
     (selectedProduct?.id
       ? `https://kenax-bd.sadikrtx3060.workers.dev/catalog-image/${encodeURIComponent(selectedProduct.id)}/0`
       : '');
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [displayImage]);
+
+  const originalPrice = Number(selectedProduct?.price ?? 0);
+  const hasCompareDiscount =
+    Number.isFinite(originalPrice) && originalPrice > pricing.unitPrice && pricing.unitPrice > 0;
 
   const storeName = String(siteSettings?.storeName || 'KenaX BD').trim() || 'KenaX BD';
 
@@ -528,10 +586,10 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
   // SUCCESS STATE
   if (submittedOrder) {
     return (
-      <div className="min-h-screen bg-[#F4F6FA] dark:bg-slate-950 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] px-3 py-5 sm:py-8">
+      <div className="min-h-[100dvh] bg-[#F4F6FA] dark:bg-slate-950 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] px-3 py-6 sm:py-10 flex items-start justify-center">
         <div
           data-testid="order-form-success"
-          className="w-full max-w-[440px] mx-auto rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden"
+          className="w-full max-w-[460px] mx-auto rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden"
         >
           <div className="px-5 py-6 text-center space-y-3 border-b border-slate-100 dark:border-slate-800">
             <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
@@ -667,12 +725,12 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
   return (
     <div
       data-testid="messenger-order-form-page"
-      className="min-h-screen bg-[#F4F6FA] dark:bg-slate-950 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] pb-8"
+      className="min-h-[100dvh] flex flex-col bg-[#F4F6FA] dark:bg-slate-950 font-['Hind_Siliguri','Plus_Jakarta_Sans',system-ui,sans-serif] pb-8"
     >
       {/* Minimal Webview Header */}
       <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#111827]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
-        <div className="w-full max-w-[460px] mx-auto px-3.5 h-13 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="w-full max-w-[480px] lg:max-w-4xl mx-auto px-3.5 h-12 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
               <ShoppingBag className="w-4 h-4" />
             </span>
@@ -680,406 +738,511 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
               <p className="text-[13.5px] font-bold text-slate-900 dark:text-white leading-tight truncate">
                 {storeName} — অর্ডার ফর্ম
               </p>
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-tight flex items-center gap-1">
-                <ShieldCheck className="w-3 h-3 text-emerald-600" />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight flex items-center gap-1 whitespace-nowrap">
+                <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>নিরাপদ দ্রুত অর্ডার</span>
               </p>
             </div>
           </div>
+          {selectedProduct && activeProducts.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setShowProductSwitcher((s) => !s)}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {showProductSwitcher ? 'বন্ধ করুন' : 'পণ্য বদলান'}
+            </button>
+          )}
         </div>
       </header>
 
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="w-full max-w-[460px] mx-auto px-3 pt-3.5 space-y-3"
+        className="w-full max-w-[480px] lg:max-w-4xl mx-auto px-3 sm:px-4 pt-3.5 flex-1 grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-3 lg:gap-5 items-start"
         noValidate
       >
-        {/* 1. Product Summary */}
-        <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          {!selectedProduct ? (
-            <div className="py-6 text-center space-y-2">
-              <Package className="w-8 h-8 text-slate-400 mx-auto" />
-              <p className="text-[14px] font-semibold text-slate-900 dark:text-white">
-                পণ্যটি পাওয়া যায়নি
-              </p>
-              <p className="text-[12px] text-slate-500 dark:text-slate-400">
-                লিংকে সঠিক পণ্যের তথ্য নেই। অনুগ্রহ করে ইনবক্স থেকে নতুন লিংক নিন।
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-start gap-3">
-                {displayImage ? (
-                  <img
-                    src={displayImage}
-                    alt={selectedProduct.name}
-                    className="w-18 h-18 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0"
-                  />
-                ) : (
-                  <div className="w-18 h-18 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 shrink-0">
-                    <Package className="w-6 h-6" />
+        {/* Left Column: Product Summary + Customer Info */}
+        <div className="space-y-3 min-w-0">
+          {/* 1. Product Summary or Selector */}
+          <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            {isLoadingProduct ? (
+              <div
+                data-testid="order-form-loading"
+                className="py-5 flex items-center justify-center gap-2.5 text-[13px] font-medium text-slate-600 dark:text-slate-300"
+              >
+                <Loader2 className="w-4 h-4 animate-spin text-[#0F766E]" />
+                <span>পণ্যের তথ্য লোড হচ্ছে...</span>
+              </div>
+            ) : !selectedProduct || showProductSwitcher ? (
+              <div className="space-y-3">
+                {!selectedProduct && (
+                  <div className="pt-1 text-center space-y-1.5">
+                    <Package className="w-7 h-7 text-slate-400 mx-auto" />
+                    <p className="text-[14px] font-semibold text-slate-900 dark:text-white">
+                      {queryParams.product ? 'পণ্যটি পাওয়া যায়নি' : 'পণ্য নির্বাচন করুন'}
+                    </p>
+                    <p className="text-[12px] text-slate-500 dark:text-slate-400">
+                      {queryParams.product
+                        ? 'লিংকের পণ্যটি খুঁজে পাওয়া যায়নি — নিচ থেকে অন্য পণ্য বেছে নিন অথবা ইনবক্স থেকে নতুন লিংক নিন।'
+                        : 'অর্ডার করতে নিচের তালিকা থেকে আপনার পছন্দের পণ্যটি বেছে নিন।'}
+                    </p>
                   </div>
                 )}
-                <div className="flex-1 min-w-0 space-y-1">
-                  <h2 className="text-[14.5px] font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
-                    {selectedProduct.name}
-                  </h2>
-                  <p className="text-[15px] font-extrabold text-[#0F766E] dark:text-teal-400 tabular-nums">
-                    {formatBanglaTaka(pricing.unitPrice)}
-                  </p>
-                  <div className="pt-0.5 flex items-center justify-between gap-2">
-                    <span className="text-[11.5px] text-slate-500 dark:text-slate-400">পরিমাণ</span>
-                    <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
-                      <button
-                        type="button"
-                        aria-label="পরিমাণ কমান"
-                        data-testid="order-form-qty-minus"
-                        onClick={() => setQty((q) => Math.max(1, q - 1))}
-                        className="w-8 h-8 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+
+                {activeProducts.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={productPickerQuery}
+                        onChange={(e) => setProductPickerQuery(e.target.value)}
+                        placeholder="পণ্যের নাম লিখে খুঁজুন..."
+                        className="w-full h-10 pl-8 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                      {filteredPickerProducts.length === 0 ? (
+                        <p className="py-4 text-center text-[12px] text-slate-500 dark:text-slate-400">
+                          কোনো পণ্য পাওয়া যায়নি
+                        </p>
+                      ) : (
+                        filteredPickerProducts.map((p) => {
+                          const thumb =
+                            normalizeProductImageUrl(p.featuredImage) ||
+                            normalizeProductImageUrl(p.images?.[0]);
+                          const priceVal = Number((p as any).discountPrice ?? p.price ?? 0);
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => handleSelectManualProduct(p)}
+                              className="w-full p-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                            >
+                              {thumb ? (
+                                <img
+                                  src={thumb}
+                                  alt={p.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-10 h-10 rounded-lg object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                                  <Package className="w-4 h-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[13px] font-semibold text-slate-900 dark:text-white truncate">
+                                  {p.name}
+                                </p>
+                                <p className="text-[12px] font-bold text-[#0F766E] dark:text-teal-400 tabular-nums">
+                                  {formatBanglaTaka(priceVal)}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="flex items-start gap-3">
+                  {displayImage && !imgFailed ? (
+                    <img
+                      src={displayImage}
+                      alt={selectedProduct.name}
+                      referrerPolicy="no-referrer"
+                      onError={() => setImgFailed(true)}
+                      className="w-20 h-20 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-20 h-20 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 shrink-0">
+                      <Package className="w-6 h-6" />
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <h2
+                      data-testid="order-form-product-name"
+                      className="text-[15px] font-bold text-slate-900 dark:text-white leading-snug line-clamp-2"
+                    >
+                      {selectedProduct.name}
+                    </h2>
+                    <div className="flex items-baseline gap-2 flex-wrap">
+                      <p
+                        data-testid="order-form-unit-price"
+                        className="text-[15.5px] font-extrabold text-[#0F766E] dark:text-teal-400 tabular-nums"
                       >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span
-                        data-testid="order-form-qty-value"
-                        className="w-8 text-center text-[13px] font-bold text-slate-900 dark:text-white tabular-nums"
-                      >
-                        {toBanglaDigits(qty)}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="পরিমাণ বাড়ান"
-                        data-testid="order-form-qty-plus"
-                        onClick={() => setQty((q) => Math.min(MAX_ORDER_FORM_QTY, q + 1))}
-                        className="w-8 h-8 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
+                        {formatBanglaTaka(pricing.unitPrice)}
+                      </p>
+                      {hasCompareDiscount && (
+                        <span className="text-[12px] text-slate-400 line-through tabular-nums">
+                          {formatBanglaTaka(originalPrice)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="pt-0.5 flex items-center justify-between gap-2">
+                      <span className="text-[12px] text-slate-500 dark:text-slate-400">পরিমাণ</span>
+                      <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+                        <button
+                          type="button"
+                          aria-label="পরিমাণ কমান"
+                          data-testid="order-form-qty-minus"
+                          onClick={() => setQty((q) => Math.max(1, q - 1))}
+                          className="w-10 h-10 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 rounded-l-xl transition-colors"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span
+                          data-testid="order-form-qty-value"
+                          className="w-9 text-center text-[13.5px] font-bold text-slate-900 dark:text-white tabular-nums"
+                        >
+                          {toBanglaDigits(qty)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="পরিমাণ বাড়ান"
+                          data-testid="order-form-qty-plus"
+                          onClick={() => setQty((q) => Math.min(MAX_ORDER_FORM_QTY, q + 1))}
+                          className="w-10 h-10 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 rounded-r-xl transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
+
+                {colorOptions.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <span className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
+                      রঙ: <span className="text-slate-900 dark:text-white">{selectedColor}</span>
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {colorOptions.map((c) => (
+                        <button
+                          key={c.name}
+                          type="button"
+                          onClick={() => setSelectedColor(c.name)}
+                          className={`min-h-[40px] px-3 rounded-xl border text-[12.5px] font-medium cursor-pointer transition-colors ${
+                            selectedColor === c.name
+                              ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {c.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {sizeOptions.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
+                      সাইজ: <span className="text-slate-900 dark:text-white">{selectedSize}</span>
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sizeOptions.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setSelectedSize(s)}
+                          className={`min-h-[40px] min-w-[44px] px-3 rounded-xl border text-[12.5px] font-semibold cursor-pointer transition-colors ${
+                            selectedSize === s
+                              ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+
+          {/* 2. Customer Info */}
+          <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <h3 className="text-[14px] font-bold text-slate-900 dark:text-white">
+              গ্রাহকের তথ্য
+            </h3>
+
+            <div className="space-y-1">
+              <label htmlFor="mv-name" className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
+                আপনার নাম <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="mv-name"
+                data-testid="order-form-name"
+                type="text"
+                autoComplete="name"
+                value={customerName}
+                onChange={(e) => {
+                  setCustomerName(e.target.value);
+                  setFieldErrors((p) => ({ ...p, name: '' }));
+                }}
+                placeholder="যেমন: রফিকুল ইসলাম"
+                className={`w-full h-11 px-3 rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 text-[14px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-950 ${
+                  fieldErrors.name ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700 focus:border-[#0F766E]'
+                }`}
+              />
+              {fieldErrors.name && (
+                <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{fieldErrors.name}</p>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="mv-phone" className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
+                মোবাইল নম্বর <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="mv-phone"
+                data-testid="order-form-phone"
+                type="tel"
+                inputMode="numeric"
+                autoComplete="tel"
+                value={customerMobile}
+                onChange={(e) => {
+                  setCustomerMobile(e.target.value);
+                  setFieldErrors((p) => ({ ...p, phone: '' }));
+                }}
+                placeholder="017XXXXXXXX"
+                className={`w-full h-11 px-3 rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 text-[14px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-950 ${
+                  fieldErrors.phone ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700 focus:border-[#0F766E]'
+                }`}
+              />
+              {fieldErrors.phone && (
+                <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{fieldErrors.phone}</p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[12px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                <span>ডেলিভারি এলাকা</span>
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { key: 'inside_dhaka' as OrderFormArea, label: 'ঢাকার ভেতরে' },
+                    { key: 'outside_dhaka' as OrderFormArea, label: 'ঢাকার বাইরে' },
+                  ]
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    data-testid={`order-form-area-${opt.key}`}
+                    onClick={() => setArea(opt.key)}
+                    className={`min-h-[44px] px-3 rounded-xl border text-[13px] font-semibold cursor-pointer transition-colors ${
+                      area === opt.key
+                        ? 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:bg-teal-950/50 dark:text-teal-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
+            </div>
 
-              {colorOptions.length > 0 && (
-                <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <span className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-                    রঙ: <span className="text-slate-900 dark:text-white">{selectedColor}</span>
+            <div className="space-y-1">
+              <label htmlFor="mv-address" className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
+                বিস্তারিত ঠিকানা <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                id="mv-address"
+                data-testid="order-form-address"
+                rows={2}
+                autoComplete="street-address"
+                value={address}
+                onChange={(e) => {
+                  setAddress(e.target.value);
+                  setFieldErrors((p) => ({ ...p, address: '' }));
+                }}
+                placeholder="বাসা/হোল্ডিং, রাস্তা, এলাকা, থানা ও জেলা"
+                className={`w-full px-3 py-2.5 rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 text-[13.5px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-950 resize-none ${
+                  fieldErrors.address ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700 focus:border-[#0F766E]'
+                }`}
+              />
+              {fieldErrors.address && (
+                <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{fieldErrors.address}</p>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* Right Column: Totals, Payment Mode & Submit CTA */}
+        <div className="space-y-3 min-w-0 lg:sticky lg:top-16">
+          {/* 3. Coupon + Totals */}
+          <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="flex gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Tag className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  data-testid="order-form-coupon-input"
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                  placeholder="কুপন কোড (ঐচ্ছিক)"
+                  className="w-full h-10 pl-8 pr-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/70 text-[12.5px] font-mono text-slate-900 dark:text-white placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleApplyCoupon}
+                className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[12.5px] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0 transition-colors"
+              >
+                প্রয়োগ
+              </button>
+            </div>
+            {pricing.couponError && (
+              <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{pricing.couponError}</p>
+            )}
+            {pricing.appliedCouponCode && pricing.couponDiscount > 0 && (
+              <p className="text-[11.5px] text-emerald-700 dark:text-emerald-400 font-medium">
+                কুপন {pricing.appliedCouponCode} প্রয়োগ হয়েছে — ছাড় {formatBanglaTaka(pricing.couponDiscount)}
+              </p>
+            )}
+
+            <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-[13px]">
+              <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                <span>পণ্যের মূল্য ({toBanglaDigits(qty)}টি)</span>
+                <span className="tabular-nums font-medium text-slate-900 dark:text-white">
+                  {formatBanglaTaka(pricing.subtotal)}
+                </span>
+              </div>
+              {pricing.couponDiscount > 0 && (
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                  <span>কুপন ছাড়</span>
+                  <span className="tabular-nums font-semibold">
+                    −{formatBanglaTaka(pricing.couponDiscount)}
                   </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {colorOptions.map((c) => (
-                      <button
-                        key={c.name}
-                        type="button"
-                        onClick={() => setSelectedColor(c.name)}
-                        className={`h-8 px-3 rounded-lg border text-[12px] font-medium cursor-pointer transition-colors ${
-                          selectedColor === c.name
-                            ? 'border-[#0F766E] bg-[#0F766E] text-white'
-                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-                        }`}
-                      >
-                        {c.name}
-                      </button>
-                    ))}
-                  </div>
                 </div>
               )}
+              <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                <span>ডেলিভারি চার্জ</span>
+                <span className="tabular-nums font-medium text-slate-900 dark:text-white">
+                  {formatBanglaTaka(pricing.deliveryCharge)}
+                </span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700 text-[15.5px] font-bold text-slate-900 dark:text-white">
+                <span>সর্বমোট</span>
+                <span data-testid="order-form-total" className="tabular-nums text-[#0F766E] dark:text-teal-400">
+                  {formatBanglaTaka(pricing.totalAmount)}
+                </span>
+              </div>
+            </div>
+          </section>
 
-              {sizeOptions.length > 0 && (
-                <div className="space-y-1.5">
-                  <span className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-                    সাইজ: <span className="text-slate-900 dark:text-white">{selectedSize}</span>
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {sizeOptions.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => setSelectedSize(s)}
-                        className={`h-8 min-w-[40px] px-2.5 rounded-lg border text-[12px] font-semibold cursor-pointer transition-colors ${
-                          selectedSize === s
-                            ? 'border-[#0F766E] bg-[#0F766E] text-white'
-                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-                        }`}
-                      >
-                        {s}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </section>
-
-        {/* 2. Customer Info */}
-        <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <h3 className="text-[13.5px] font-bold text-slate-900 dark:text-white">
-            গ্রাহকের তথ্য
-          </h3>
-
-          <div className="space-y-1">
-            <label htmlFor="mv-name" className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-              আপনার নাম <span className="text-rose-500">*</span>
-            </label>
-            <input
-              id="mv-name"
-              data-testid="order-form-name"
-              type="text"
-              value={customerName}
-              onChange={(e) => {
-                setCustomerName(e.target.value);
-                setFieldErrors((p) => ({ ...p, name: '' }));
-              }}
-              placeholder="যেমন: রফিকুল ইসলাম"
-              className={`w-full h-11 px-3 rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 text-[14px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-950 ${
-                fieldErrors.name ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700 focus:border-[#0F766E]'
-              }`}
-            />
-            {fieldErrors.name && (
-              <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{fieldErrors.name}</p>
-            )}
-          </div>
-
-          <div className="space-y-1">
-            <label htmlFor="mv-phone" className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-              মোবাইল নম্বর <span className="text-rose-500">*</span>
-            </label>
-            <input
-              id="mv-phone"
-              data-testid="order-form-phone"
-              type="tel"
-              inputMode="numeric"
-              value={customerMobile}
-              onChange={(e) => {
-                setCustomerMobile(e.target.value);
-                setFieldErrors((p) => ({ ...p, phone: '' }));
-              }}
-              placeholder="017XXXXXXXX"
-              className={`w-full h-11 px-3 rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 text-[14px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-950 ${
-                fieldErrors.phone ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700 focus:border-[#0F766E]'
-              }`}
-            />
-            {fieldErrors.phone && (
-              <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{fieldErrors.phone}</p>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
-              <MapPin className="w-3.5 h-3.5 text-slate-400" />
-              <span>ডেলিভারি এলাকা</span>
-            </span>
-            <div className="grid grid-cols-2 gap-2">
+          {/* 4. Payment Mode */}
+          <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <h3 className="text-[14px] font-bold text-slate-900 dark:text-white">
+              পেমেন্ট পদ্ধতি
+            </h3>
+            <div className="space-y-2">
               {(
                 [
-                  { key: 'inside_dhaka' as OrderFormArea, label: 'ঢাকার ভেতরে' },
-                  { key: 'outside_dhaka' as OrderFormArea, label: 'ঢাকার বাইরে' },
+                  {
+                    key: 'cod' as PaymentMode,
+                    title: 'ক্যাশ অন ডেলিভারি (COD)',
+                    sub: 'পণ্য হাতে পেয়ে টাকা পরিশোধ করুন',
+                  },
+                  {
+                    key: 'advance_delivery' as PaymentMode,
+                    title: `ডেলিভারি চার্জ অগ্রিম (${formatBanglaTaka(pricing.deliveryCharge)})`,
+                    sub: 'PayVerify সেশনের মাধ্যমে অগ্রিম পেমেন্ট',
+                  },
+                  {
+                    key: 'full_advance' as PaymentMode,
+                    title: `সম্পূর্ণ পেমেন্ট (${formatBanglaTaka(pricing.totalAmount)})`,
+                    sub: 'PayVerify সেশনের মাধ্যমে পুরো বিল পেমেন্ট',
+                  },
                 ]
               ).map((opt) => (
                 <button
                   key={opt.key}
                   type="button"
-                  data-testid={`order-form-area-${opt.key}`}
-                  onClick={() => setArea(opt.key)}
-                  className={`h-10 px-3 rounded-xl border text-[13px] font-semibold cursor-pointer transition-colors ${
-                    area === opt.key
-                      ? 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:bg-teal-950/50 dark:text-teal-300'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                  data-testid={`order-form-payment-${opt.key}`}
+                  onClick={() => setPaymentMode(opt.key)}
+                  className={`w-full min-h-[52px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
+                    paymentMode === opt.key
+                      ? 'border-[#0F766E] bg-[#0F766E]/[0.06] dark:bg-teal-950/40'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
                   }`}
                 >
-                  {opt.label}
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                      paymentMode === opt.key ? 'border-[#0F766E]' : 'border-slate-300 dark:border-slate-600'
+                    }`}
+                  >
+                    {paymentMode === opt.key && (
+                      <span className="w-2 h-2 rounded-full bg-[#0F766E]" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-semibold text-slate-900 dark:text-white leading-tight">
+                      {opt.title}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">{opt.sub}</p>
+                  </div>
                 </button>
               ))}
             </div>
-          </div>
 
-          <div className="space-y-1">
-            <label htmlFor="mv-address" className="block text-[12px] font-semibold text-slate-700 dark:text-slate-300">
-              বিস্তারিত ঠিকানা <span className="text-rose-500">*</span>
-            </label>
-            <textarea
-              id="mv-address"
-              data-testid="order-form-address"
-              rows={2}
-              value={address}
-              onChange={(e) => {
-                setAddress(e.target.value);
-                setFieldErrors((p) => ({ ...p, address: '' }));
-              }}
-              placeholder="বাসা/হোল্ডিং, রাস্তা, এলাকা, থানা ও জেলা"
-              className={`w-full px-3 py-2.5 rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 text-[13.5px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-950 resize-none ${
-                fieldErrors.address ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700 focus:border-[#0F766E]'
-              }`}
-            />
-            {fieldErrors.address && (
-              <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{fieldErrors.address}</p>
-            )}
-          </div>
-        </section>
-
-        {/* 3. Coupon + Totals */}
-        <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Tag className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                data-testid="order-form-coupon-input"
-                value={couponInput}
-                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                placeholder="কুপন কোড (ঐচ্ছিক)"
-                className="w-full h-9 pl-8 pr-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/70 text-[12.5px] font-mono text-slate-900 dark:text-white placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:border-[#0F766E]"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={handleApplyCoupon}
-              className="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[12.5px] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0"
-            >
-              প্রয়োগ
-            </button>
-          </div>
-          {pricing.couponError && (
-            <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{pricing.couponError}</p>
-          )}
-          {pricing.appliedCouponCode && pricing.couponDiscount > 0 && (
-            <p className="text-[11.5px] text-emerald-700 dark:text-emerald-400 font-medium">
-              কুপন {pricing.appliedCouponCode} প্রয়োগ হয়েছে — ছাড় {formatBanglaTaka(pricing.couponDiscount)}
-            </p>
-          )}
-
-          <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-[13px]">
-            <div className="flex justify-between text-slate-600 dark:text-slate-400">
-              <span>পণ্যের মূল্য ({toBanglaDigits(qty)}টি)</span>
-              <span className="tabular-nums font-medium text-slate-900 dark:text-white">
-                {formatBanglaTaka(pricing.subtotal)}
-              </span>
-            </div>
-            {pricing.couponDiscount > 0 && (
-              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
-                <span>কুপন ছাড়</span>
-                <span className="tabular-nums font-semibold">
-                  −{formatBanglaTaka(pricing.couponDiscount)}
-                </span>
+            {paymentMode !== 'cod' && effectiveGateways.length > 0 && (
+              <div className="pt-1 flex flex-wrap gap-1.5">
+                {effectiveGateways.map((gw) => (
+                  <button
+                    key={gw.id}
+                    type="button"
+                    onClick={() => setSelectedGatewayId(gw.id)}
+                    className={`min-h-[36px] px-3 rounded-lg border text-[12px] font-semibold cursor-pointer transition-colors ${
+                      activeGateway?.id === gw.id
+                        ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {gw.name}
+                  </button>
+                ))}
               </div>
             )}
-            <div className="flex justify-between text-slate-600 dark:text-slate-400">
-              <span>ডেলিভারি চার্জ</span>
-              <span className="tabular-nums font-medium text-slate-900 dark:text-white">
-                {formatBanglaTaka(pricing.deliveryCharge)}
-              </span>
-            </div>
-            <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700 text-[15px] font-bold text-slate-900 dark:text-white">
-              <span>সর্বমোট</span>
-              <span data-testid="order-form-total" className="tabular-nums text-[#0F766E] dark:text-teal-400">
-                {formatBanglaTaka(pricing.totalAmount)}
-              </span>
-            </div>
-          </div>
-        </section>
+          </section>
 
-        {/* 4. Payment Mode */}
-        <section className="rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <h3 className="text-[13.5px] font-bold text-slate-900 dark:text-white">
-            পেমেন্ট পদ্ধতি
-          </h3>
-          <div className="space-y-2">
-            {(
-              [
-                {
-                  key: 'cod' as PaymentMode,
-                  title: 'ক্যাশ অন ডেলিভারি (COD)',
-                  sub: 'পণ্য হাতে পেয়ে টাকা পরিশোধ করুন',
-                },
-                {
-                  key: 'advance_delivery' as PaymentMode,
-                  title: `ডেলিভারি চার্জ অগ্রিম (${formatBanglaTaka(pricing.deliveryCharge)})`,
-                  sub: 'PayVerify সেশনের মাধ্যমে অগ্রিম পেমেন্ট',
-                },
-                {
-                  key: 'full_advance' as PaymentMode,
-                  title: `সম্পূর্ণ পেমেন্ট (${formatBanglaTaka(pricing.totalAmount)})`,
-                  sub: 'PayVerify সেশনের মাধ্যমে পুরো বিল পেমেন্ট',
-                },
-              ]
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                data-testid={`order-form-payment-${opt.key}`}
-                onClick={() => setPaymentMode(opt.key)}
-                className={`w-full px-3 py-2.5 rounded-xl border text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
-                  paymentMode === opt.key
-                    ? 'border-[#0F766E] bg-[#0F766E]/[0.06] dark:bg-teal-950/40'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
-                }`}
-              >
-                <span
-                  className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                    paymentMode === opt.key ? 'border-[#0F766E]' : 'border-slate-300 dark:border-slate-600'
-                  }`}
-                >
-                  {paymentMode === opt.key && (
-                    <span className="w-2 h-2 rounded-full bg-[#0F766E]" />
-                  )}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[13px] font-semibold text-slate-900 dark:text-white leading-tight">
-                    {opt.title}
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{opt.sub}</p>
-                </div>
-              </button>
-            ))}
-          </div>
-
-          {paymentMode !== 'cod' && effectiveGateways.length > 0 && (
-            <div className="pt-1 flex flex-wrap gap-1.5">
-              {effectiveGateways.map((gw) => (
-                <button
-                  key={gw.id}
-                  type="button"
-                  onClick={() => setSelectedGatewayId(gw.id)}
-                  className={`h-8 px-3 rounded-lg border text-[12px] font-semibold cursor-pointer ${
-                    activeGateway?.id === gw.id
-                      ? 'border-[#0F766E] bg-[#0F766E] text-white'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  {gw.name}
-                </button>
-              ))}
+          {formError && (
+            <div
+              role="alert"
+              data-testid="order-form-error"
+              className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-start gap-2 text-[12.5px] font-medium text-rose-700 dark:text-rose-300"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{formError}</span>
             </div>
           )}
-        </section>
 
-        {formError && (
-          <div
-            role="alert"
-            data-testid="order-form-error"
-            className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-start gap-2 text-[12.5px] font-medium text-rose-700 dark:text-rose-300"
+          <button
+            type="submit"
+            data-testid="order-form-submit-btn"
+            disabled={submitting || !selectedProduct}
+            className="w-full h-12 rounded-2xl bg-[#EA580C] hover:bg-[#C2410C] active:scale-[0.99] text-white text-[15px] font-bold shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all"
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{formError}</span>
-          </div>
-        )}
-
-        <button
-          type="submit"
-          data-testid="order-form-submit-btn"
-          disabled={submitting || !selectedProduct}
-          className="w-full h-12 rounded-2xl bg-gradient-to-r from-[#F97316] via-[#EA580C] to-[#D9480F] hover:from-[#FB923C] hover:to-[#C2410C] text-white text-[15px] font-bold shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-        >
-          {submitting ? (
-            <>
-              <Loader2 className="w-4.5 h-4.5 animate-spin" />
-              <span>অর্ডার জমা হচ্ছে...</span>
-            </>
-          ) : paymentMode === 'cod' ? (
-            <span>COD অর্ডার করুন ({formatBanglaTaka(pricing.totalAmount)})</span>
-          ) : (
-            <span>পে করুন ({formatBanglaTaka(payableNow)})</span>
-          )}
-        </button>
+            {submitting ? (
+              <>
+                <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                <span>অর্ডার জমা হচ্ছে...</span>
+              </>
+            ) : paymentMode === 'cod' ? (
+              <span>COD অর্ডার করুন ({formatBanglaTaka(pricing.totalAmount)})</span>
+            ) : (
+              <span>পে করুন ({formatBanglaTaka(payableNow)})</span>
+            )}
+          </button>
+        </div>
       </form>
     </div>
   );

@@ -20,6 +20,7 @@ import type {
   ChatBotDailyAggregate,
   ChatBotMessage,
   ChatBotRuleStat,
+  ChatMessageButtonItem,
   ChatProductCardSnapshot,
   MessageQuoteSnapshot,
   MessageReactionEntry,
@@ -27,6 +28,8 @@ import type {
   Product,
   SiteSettings,
 } from '../types';
+import { mergeTypingFields, type TypingActor } from './chatTypingAndPresence.ts';
+import { sanitizeMessageButtons } from './chatButtonSets.ts';
 import {
   mergeMessageReactions,
   mergeMessageReceiptFields,
@@ -713,6 +716,9 @@ export function recordStorefrontChatExchange(params: {
   customerReplyTo?: MessageQuoteSnapshot;
   customerAiReaction?: MessageReactionEntry;
   botReplyTo?: MessageQuoteSnapshot;
+  botButtons?: ChatMessageButtonItem[];
+  buttonSetId?: string;
+  buttonSetName?: string;
 }): string {
   const nowIso =
     params.timestamp && !Number.isNaN(Date.parse(params.timestamp))
@@ -795,6 +801,16 @@ export function recordStorefrontChatExchange(params: {
       ...(Array.isArray(params.suggestedProductIds) && params.suggestedProductIds.length > 0
         ? { suggestedProductIds: params.suggestedProductIds }
         : {}),
+      ...(() => {
+        const cleanBtns = sanitizeMessageButtons(params.botButtons);
+        return cleanBtns.length > 0
+          ? {
+              buttons: cleanBtns,
+              ...(params.buttonSetId ? { buttonSetId: params.buttonSetId } : {}),
+              ...(params.buttonSetName ? { buttonSetName: params.buttonSetName } : {}),
+            }
+          : {};
+      })(),
     };
     nextMessages.push(botItem);
   }
@@ -841,6 +857,10 @@ export function recordStorefrontChatExchange(params: {
       ? (existing?.unreadCount || 0) + 1
       : existing?.unreadCount || 0,
     customerBlocked: existing?.customerBlocked || false,
+    customerTyping: false,
+    customerTypingAt: undefined,
+    ...(existing?.staffTyping !== undefined ? { staffTyping: existing.staffTyping } : {}),
+    ...(existing?.staffTypingAt !== undefined ? { staffTypingAt: existing.staffTypingAt } : {}),
     ...(existing?.profilePictureUrl ? { profilePictureUrl: existing.profilePictureUrl } : {}),
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso,
@@ -897,6 +917,9 @@ export function addUnifiedStaffReply(
     offerCards?: ChatOfferCardSnapshot[];
     orderFormUrl?: string;
     orderFormCard?: ChatBotMessage['orderFormCard'];
+    buttons?: ChatMessageButtonItem[];
+    buttonSetId?: string;
+    buttonSetName?: string;
     messageType?: string;
   }
 ): ChatBotConversation | null {
@@ -958,6 +981,16 @@ export function addUnifiedStaffReply(
         : {}),
     ...(options?.orderFormUrl ? { orderFormUrl: options.orderFormUrl } : {}),
     ...(options?.orderFormCard ? { orderFormCard: options.orderFormCard } : {}),
+    ...(() => {
+      const cleanBtns = sanitizeMessageButtons(options?.buttons);
+      return cleanBtns.length > 0
+        ? {
+            buttons: cleanBtns,
+            ...(options?.buttonSetId ? { buttonSetId: options.buttonSetId } : {}),
+            ...(options?.buttonSetName ? { buttonSetName: options.buttonSetName } : {}),
+          }
+        : {};
+    })(),
     ...(options?.messageType ? { messageType: options.messageType } : {}),
     deliveryStatus: initialDeliveryStatus,
     syncStatus:
@@ -1015,6 +1048,8 @@ export function addUnifiedStaffReply(
       ...(seenEntry?.lastSeenIso ? { lastSeenAt: seenEntry.lastSeenIso } : {}),
       takenOverBy: preferredTakenOverBy || staffName,
       takenOverAt: c.takenOverAt || nowIso,
+      staffTyping: false,
+      staffTypingAt: undefined,
       ...(isConfirmedReply ? { lastStaffReplyAt: nowIso } : {}),
       messages: mergedMessages,
       updatedAt: nowIso,
@@ -1211,6 +1246,40 @@ export function recordUnifiedMerchantReply(params: {
     timestamp: params.timestamp,
     deliveryStatus: 'sent',
   });
+}
+
+export function setUnifiedTypingState(
+  convId: string,
+  actor: TypingActor,
+  isTyping: boolean,
+  timestampMs: number = getCalibratedNowMs()
+): ChatBotConversation | null {
+  if (!convId) return null;
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, convId);
+  let updatedPrimary: ChatBotConversation | null = null;
+  const tsIso = new Date(timestampMs).toISOString();
+  const nextList = list.map((c) => {
+    if (!isThreadMatchedBySelector(c, selector)) return c;
+    const nextConv: ChatBotConversation =
+      actor === 'customer'
+        ? {
+            ...c,
+            customerTyping: Boolean(isTyping),
+            customerTypingAt: tsIso,
+          }
+        : {
+            ...c,
+            staffTyping: Boolean(isTyping),
+            staffTypingAt: tsIso,
+          };
+    if (!updatedPrimary) updatedPrimary = nextConv;
+    return nextConv;
+  });
+  if (updatedPrimary) {
+    saveUnifiedBotConversations(nextList);
+  }
+  return updatedPrimary;
 }
 
 export function setUnifiedHumanTakeover(
@@ -1671,6 +1740,7 @@ export function reconcileUnifiedConversationFromServer(
           lastStaffReplyAt: effectiveHumanTakeover
             ? (serverConv.lastStaffReplyAt ?? c.lastStaffReplyAt)
             : null,
+          ...mergeTypingFields(c, serverConv),
           messages: mergedMessages.slice(-80),
           updatedAt:
             serverMs >= localMs && serverConv.updatedAt
@@ -1815,11 +1885,17 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
         const mergedReactions = mergeMessageReactions(prev.messageReactions, m.messageReactions);
         const prevErr = prev.deliveryError || prev.messengerError;
         const nextErr = m.deliveryError || m.messengerError;
+        const prevButtons = sanitizeMessageButtons(prev.buttons);
+        const nextButtons = sanitizeMessageButtons(m.buttons);
+        const keptButtons = nextButtons.length > 0 ? nextButtons : prevButtons;
         const nextMerged: ChatBotMessage = {
           ...prev,
           ...m,
           text: norm(m.text).length >= norm(prev.text).length ? m.text : prev.text,
           staffName: pickPreferredStaffName(m.staffName, prev.staffName),
+          ...(keptButtons.length > 0 ? { buttons: keptButtons } : {}),
+          ...(m.buttonSetId || prev.buttonSetId ? { buttonSetId: m.buttonSetId || prev.buttonSetId } : {}),
+          ...(m.buttonSetName || prev.buttonSetName ? { buttonSetName: m.buttonSetName || prev.buttonSetName } : {}),
           ...receiptFields,
           ...(mergedReactions.length > 0 ? { messageReactions: mergedReactions } : {}),
         };
@@ -2305,11 +2381,18 @@ function mergeMessagesPreservingFullText(
       const keepPrevText =
         prevText.length > nextText.length &&
         (nextText.length === 0 || prevText.normalize('NFC').includes(nextText.normalize('NFC')));
+      const keptButtons =
+        sanitizeMessageButtons(nm.buttons).length > 0
+          ? sanitizeMessageButtons(nm.buttons)
+          : sanitizeMessageButtons(pm.buttons);
       return enrichStaffMsg(
         {
           ...pm,
           ...nm,
           text: keepPrevText ? prevText : nextText,
+          ...(keptButtons.length > 0 ? { buttons: keptButtons } : {}),
+          ...(nm.buttonSetId || pm.buttonSetId ? { buttonSetId: nm.buttonSetId || pm.buttonSetId } : {}),
+          ...(nm.buttonSetName || pm.buttonSetName ? { buttonSetName: nm.buttonSetName || pm.buttonSetName } : {}),
           timestamp:
             nm.timestamp && !Number.isNaN(Date.parse(nm.timestamp))
               ? nm.timestamp
@@ -2458,6 +2541,7 @@ export function mergeConversationsWithUnified(
             humanRequested: preferLocalHumanState
               ? Boolean(prev.humanRequested)
               : (item.humanRequested ?? prev.humanRequested ?? false),
+            ...mergeTypingFields(prev, item),
             aiEnabled: preferLocalHumanState ? prev.aiEnabled : item.aiEnabled,
             takenOverBy: effectiveHumanTakeover
               ? pickPreferredStaffName(

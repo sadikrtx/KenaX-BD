@@ -248,6 +248,9 @@ export const HeroSlideFrame: React.FC<HeroSlideFrameProps> = ({
       <img
         src={src}
         alt={computedAlt}
+        width={forMobileSlot ? 720 : 1600}
+        height={forMobileSlot ? 900 : 700}
+        decoding={isFirstSlide ? 'sync' : 'async'}
         loading={isFirstSlide ? 'eager' : 'lazy'}
         fetchPriority={isFirstSlide ? 'high' : 'auto'}
         draggable={false}

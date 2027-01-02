@@ -4,7 +4,7 @@ import type {
   PromoCardDestinationType,
   PromoGridSettings,
 } from '../types';
-import { resolveOriginalImageMedia } from '../lib/firebase';
+import { resolveOriginalImageMedia } from '../lib/mediaResolverClient';
 import {
   getLiveStorefrontPromoCards,
   normalizePromoGridSettings,

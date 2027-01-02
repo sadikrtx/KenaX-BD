@@ -28,9 +28,17 @@ import {
   reconcileUnifiedConversationFromServer,
   setUnifiedCustomerBlocked,
   setUnifiedHumanTakeover,
+  setUnifiedTypingState,
   updateUnifiedStaffMessageDelivery,
   type ChatInboxFilterCounts,
 } from './chatBotUnifiedSync';
+import {
+  TYPING_THROTTLE_MS,
+} from './chatTypingAndPresence.ts';
+import {
+  sanitizeMessageButtons,
+  validateStaffButtonsDraft,
+} from './chatButtonSets.ts';
 import { applyPersistentReadState } from './chatReadState';
 import { normalizeConversationProfilePicture, resolveConversationProfilePicture } from './chatProfilePicture.ts';
 import {
@@ -59,6 +67,7 @@ import type {
   ChatBotSavedQA,
   ChatBotSessionMemory,
   ChatBotUnansweredItem,
+  ChatMessageButtonItem,
   ChatProductCardSnapshot,
   CommentKeywordMatchType,
   CommentKeywordRule,
@@ -76,6 +85,7 @@ export const HANDLER_ACTION_TIMEOUT_MS = 20_000;
 export const STAFF_PRODUCT_CARD_ENDPOINT = '/api/admin/chatbot/staff-product-card';
 export const STAFF_OFFER_CARD_ENDPOINT = '/api/admin/chatbot/staff-offer-card';
 export const STAFF_ORDER_FORM_ENDPOINT = '/api/admin/chatbot/staff-order-form';
+export const STAFF_BUTTONS_ENDPOINT = '/api/admin/chatbot/staff-buttons';
 export const MAX_STAFF_PRODUCT_CARDS = 6;
 export type StaffProductCardChannel = 'messenger' | 'website' | 'whatsapp';
 
@@ -222,7 +232,8 @@ function ensureUtf8JsonHeaders(init?: RequestInit): Headers | undefined {
 const backendFetch = async (
   input: string,
   init?: RequestInit,
-  timeoutMs = DEFAULT_CHATBOT_FETCH_TIMEOUT_MS
+  timeoutMs = DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+  skip401Retry = false
 ): Promise<Response> => {
   const url = input.startsWith('/api/') ? buildBackendApiUrl(input) : input;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -246,9 +257,10 @@ const backendFetch = async (
     // token (buildStaffAuthHeaders also waits for auth hydration). This is
     // what lets the knowledge panel recover by itself instead of showing
     // data-not-loaded until a manual retry. Idempotent GET/HEAD only —
-    // writes never replay blindly.
+    // writes never replay blindly unless routed through staffAuthedBackendFetch.
     const method = String(init?.method || 'GET').toUpperCase();
     if (
+      !skip401Retry &&
       res.status === 401 &&
       (method === 'GET' || method === 'HEAD') &&
       input.startsWith('/api/admin/') &&
@@ -280,6 +292,77 @@ const backendFetch = async (
   }
 };
 
+const RAW_AUTH_ERROR_PATTERN =
+  /missing_bearer|invalid_bearer|missing_token|bearer\s*(?:token|header)?\s*(?:missing|invalid)|jwt\s*(?:missing|expired|invalid)|unauthorized/i;
+
+/**
+ * Redact technical auth tokens/codes (e.g. `missing_bearer`) before showing
+ * any error message to the owner. Logs raw reason for diagnostics.
+ */
+export function sanitizeChatbotAuthErrorMessage(
+  raw: unknown,
+  fallbackBn = 'পাঠানো যায়নি, আবার চেষ্টা করুন'
+): string {
+  const text = String(raw ?? '').trim();
+  if (!text) return fallbackBn;
+  if (RAW_AUTH_ERROR_PATTERN.test(text)) {
+    console.warn('[chatbot-auth] request rejected:', text);
+    return fallbackBn;
+  }
+  return text;
+}
+
+function toPlainHeadersRecord(headers?: HeadersInit): Record<string, string> {
+  if (!headers) return {};
+  if (headers instanceof Headers) {
+    const out: Record<string, string> = {};
+    headers.forEach((v, k) => {
+      out[k] = v;
+    });
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    return Object.fromEntries(headers);
+  }
+  return { ...headers };
+}
+
+/**
+ * Authenticated fetch wrapper for admin chatbot endpoints.
+ * - Force-refreshes the current staff Firebase ID token before send
+ * - Attaches `Authorization: Bearer <token>`
+ * - Retries exactly ONCE on HTTP 401 with a fresh token
+ * - Never exposes raw `missing_bearer` errors to the UI
+ */
+async function staffAuthedBackendFetch(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+  _fallbackErrBn = 'পাঠানো যায়নি, আবার চেষ্টা করুন'
+): Promise<Response> {
+  const extraHeaders = toPlainHeadersRecord(init.headers);
+  delete extraHeaders.Authorization;
+  delete extraHeaders.authorization;
+
+  const headers = await buildStaffAuthHeaders(extraHeaders, true);
+  if (!headers['Authorization']) {
+    console.warn('[chatbot-auth] missing staff bearer token before request:', path);
+  }
+
+  let res = await backendFetch(path, { ...init, headers }, timeoutMs, true);
+  if (res.status === 401) {
+    console.warn('[chatbot-auth] 401 received, retrying once with refreshed bearer:', path);
+    const freshHeaders = await buildStaffAuthHeaders(extraHeaders, true);
+    if (freshHeaders['Authorization']) {
+      try {
+        await res.body?.cancel();
+      } catch {}
+      res = await backendFetch(path, { ...init, headers: freshHeaders }, timeoutMs, true);
+    }
+  }
+  return res;
+}
+
 export function notifyAiBrainsUpdated() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(AI_BRAINS_UPDATED_EVENT));
@@ -297,7 +380,7 @@ async function parseJsonResponseSafe<T>(res: Response, errMsg: string): Promise<
         serverErr = j?.error || j?.message || '';
       } catch {}
     }
-    throw new Error(serverErr || errMsg);
+    throw new Error(sanitizeChatbotAuthErrorMessage(serverErr, errMsg));
   }
   const data = await res.json();
   calibrateFromResponse(res, data);
@@ -950,10 +1033,9 @@ export async function fetchChatBotConversations(params: {
 export async function fetchSingleChatBotConversation(
   conversationId: string
 ): Promise<{ conversation: ChatBotConversation | null; deleted: boolean }> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(
+  const res = await staffAuthedBackendFetch(
     `/api/admin/chatbot/conversations/${encodeURIComponent(conversationId)}`,
-    { headers }
+    { method: 'GET' }
   );
   const parsed = await parseJsonResponseSafe<{ conversation: ChatBotConversation | null; deleted: boolean }>(
     res,
@@ -1335,15 +1417,14 @@ export async function sendStaffOfferCard(
 
   let res: Response;
   try {
-    const headers = await buildStaffAuthHeaders();
-    res = await backendFetch(
+    res = await staffAuthedBackendFetch(
       STAFF_OFFER_CARD_ENDPOINT,
       {
         method: 'POST',
-        headers,
         body: JSON.stringify(payload),
       },
-      STAFF_REPLY_TIMEOUT_MS
+      STAFF_REPLY_TIMEOUT_MS,
+      'পাঠানো যায়নি, আবার চেষ্টা করুন'
     );
 
     if (!res.ok || !isJsonContentResponse(res)) {
@@ -1352,11 +1433,15 @@ export async function sendStaffOfferCard(
         const errData = await res.json().catch(() => ({}));
         serverErr = String(errData?.message || errData?.error || '').trim();
       }
-      const errMsg =
-        serverErr ||
-        (res.status === 404
+      const fallbackErr =
+        res.status === 404
           ? 'অফার কার্ড পাঠানোর সার্ভার রুট এখনো চালু হয়নি (HTTP 404)'
-          : `অফার কার্ড পাঠানো যায়নি (HTTP ${res.status})`);
+          : res.status === 401
+            ? 'পাঠানো যায়নি, আবার চেষ্টা করুন'
+            : `অফার কার্ড পাঠানো যায়নি (HTTP ${res.status})`;
+      const errMsg = serverErr
+        ? sanitizeChatbotAuthErrorMessage(serverErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন')
+        : fallbackErr;
       throw createHttpStatusError(errMsg, res.status);
     }
 
@@ -1391,9 +1476,12 @@ export async function sendStaffOfferCard(
             ? 'WhatsApp-এ অফার কার্ড পাঠানো যায়নি'
             : channel === 'messenger'
               ? 'Messenger-এ অফার কার্ড পাঠানো যায়নি'
-              : 'অফার কার্ড পাঠানো যায়নি')
+              : 'পাঠানো যায়নি, আবার চেষ্টা করুন')
       ).trim();
-      throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
+      throw createHttpStatusError(
+        sanitizeChatbotAuthErrorMessage(failErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন'),
+        res.status >= 400 ? res.status : 502
+      );
     }
 
     const backendPending =
@@ -1406,6 +1494,7 @@ export async function sendStaffOfferCard(
           ? 'delivered'
           : 'sent';
 
+    const headers = await buildStaffAuthHeaders();
     if (siblingIds.length > 0) {
       void Promise.allSettled(
         siblingIds.map((sid) =>
@@ -1667,15 +1756,14 @@ export async function sendStaffOrderForm(
   };
 
   try {
-    const headers = await buildStaffAuthHeaders();
-    const res = await backendFetch(
+    const res = await staffAuthedBackendFetch(
       STAFF_ORDER_FORM_ENDPOINT,
       {
         method: 'POST',
-        headers,
         body: JSON.stringify(payload),
       },
-      STAFF_REPLY_TIMEOUT_MS
+      STAFF_REPLY_TIMEOUT_MS,
+      'পাঠানো যায়নি, আবার চেষ্টা করুন'
     );
 
     if (!res.ok || !isJsonContentResponse(res)) {
@@ -1684,11 +1772,15 @@ export async function sendStaffOrderForm(
         const errData = await res.json().catch(() => ({}));
         serverErr = String(errData?.message || errData?.error || '').trim();
       }
-      const errMsg =
-        serverErr ||
-        (res.status === 404
+      const fallbackErr =
+        res.status === 404
           ? 'অর্ডার ফর্ম পাঠানোর সার্ভার রুট এখনো চালু হয়নি (HTTP 404)'
-          : `অর্ডার ফর্ম পাঠানো যায়নি (HTTP ${res.status})`);
+          : res.status === 401
+            ? 'পাঠানো যায়নি, আবার চেষ্টা করুন'
+            : `অর্ডার ফর্ম পাঠানো যায়নি (HTTP ${res.status})`;
+      const errMsg = serverErr
+        ? sanitizeChatbotAuthErrorMessage(serverErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন')
+        : fallbackErr;
       throw createHttpStatusError(errMsg, res.status);
     }
 
@@ -1723,9 +1815,12 @@ export async function sendStaffOrderForm(
             ? 'WhatsApp-এ অর্ডার ফর্ম পাঠানো যায়নি'
             : channel === 'messenger'
               ? 'Messenger-এ অর্ডার ফর্ম পাঠানো যায়নি'
-              : 'অর্ডার ফর্ম পাঠানো যায়নি')
+              : 'পাঠানো যায়নি, আবার চেষ্টা করুন')
       ).trim();
-      throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
+      throw createHttpStatusError(
+        sanitizeChatbotAuthErrorMessage(failErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন'),
+        res.status >= 400 ? res.status : 502
+      );
     }
 
     const backendPending =
@@ -1738,6 +1833,7 @@ export async function sendStaffOrderForm(
           ? 'delivered'
           : 'sent';
 
+    const headers = await buildStaffAuthHeaders();
     if (siblingIds.length > 0) {
       void Promise.allSettled(
         siblingIds.map((sid) =>
@@ -1904,15 +2000,14 @@ export async function sendStaffProductCards(
 
   let res: Response;
   try {
-    const headers = await buildStaffAuthHeaders();
-    res = await backendFetch(
+    res = await staffAuthedBackendFetch(
       STAFF_PRODUCT_CARD_ENDPOINT,
       {
         method: 'POST',
-        headers,
         body: JSON.stringify(payload),
       },
-      STAFF_REPLY_TIMEOUT_MS
+      STAFF_REPLY_TIMEOUT_MS,
+      'পাঠানো যায়নি, আবার চেষ্টা করুন'
     );
 
     if (!res.ok || !isJsonContentResponse(res)) {
@@ -1921,11 +2016,15 @@ export async function sendStaffProductCards(
         const errData = await res.json().catch(() => ({}));
         serverErr = String(errData?.message || errData?.error || '').trim();
       }
-      const errMsg =
-        serverErr ||
-        (res.status === 404
+      const fallbackErr =
+        res.status === 404
           ? 'কার্ড পাঠানোর সার্ভার রুট এখনো চালু হয়নি (HTTP 404)'
-          : `পণ্য কার্ড পাঠানো যায়নি (HTTP ${res.status})`);
+          : res.status === 401
+            ? 'পাঠানো যায়নি, আবার চেষ্টা করুন'
+            : `পণ্য কার্ড পাঠানো যায়নি (HTTP ${res.status})`;
+      const errMsg = serverErr
+        ? sanitizeChatbotAuthErrorMessage(serverErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন')
+        : fallbackErr;
       throw createHttpStatusError(errMsg, res.status);
     }
 
@@ -1960,9 +2059,12 @@ export async function sendStaffProductCards(
             ? 'WhatsApp-এ পণ্য কার্ড পাঠানো যায়নি'
             : channel === 'messenger'
               ? 'Messenger-এ পণ্য কার্ড পাঠানো যায়নি'
-              : 'পণ্য কার্ড পাঠানো যায়নি')
+              : 'পাঠানো যায়নি, আবার চেষ্টা করুন')
       ).trim();
-      throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
+      throw createHttpStatusError(
+        sanitizeChatbotAuthErrorMessage(failErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন'),
+        res.status >= 400 ? res.status : 502
+      );
     }
 
     const backendPending =
@@ -1976,6 +2078,7 @@ export async function sendStaffProductCards(
           : 'sent';
 
     // Only pause siblings & sync XADIK after server confirmed sending the card
+    const headers = await buildStaffAuthHeaders();
     if (siblingIds.length > 0) {
       void Promise.allSettled(
         siblingIds.map((sid) =>
@@ -2145,11 +2248,11 @@ export async function takeoverConversation(
   const preConv = getUnifiedConversationById(conversationId);
   const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
   const primaryTargetId = targetIds[0] || conversationId;
-  const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(
+  const res = await staffAuthedBackendFetch(
     `/api/admin/chatbot/conversations/${encodeURIComponent(primaryTargetId)}/takeover`,
-    { method: 'POST', headers },
-    HANDLER_ACTION_TIMEOUT_MS
+    { method: 'POST' },
+    HANDLER_ACTION_TIMEOUT_MS,
+    'নিজে হ্যান্ডেল করা যায়নি, আবার চেষ্টা করুন'
   );
   if (!res.ok || !isJsonContentResponse(res)) {
     let serverErr = '';
@@ -2158,7 +2261,10 @@ export async function takeoverConversation(
       serverErr = String(j?.message || j?.error || '').trim();
     }
     throw createHttpStatusError(
-      serverErr || `কথোপকথন নেওয়া যায়নি (HTTP ${res.status})`,
+      sanitizeChatbotAuthErrorMessage(
+        serverErr,
+        `কথোপকথন নেওয়া যায়নি (HTTP ${res.status})`
+      ),
       res.status
     );
   }
@@ -2169,6 +2275,7 @@ export async function takeoverConversation(
     throw createHttpStatusError('সার্ভার থেকে টেকওভার নিশ্চিত হয়নি', res.status);
   }
 
+  const headers = await buildStaffAuthHeaders();
   if (targetIds.length > 1) {
     void Promise.allSettled(
       targetIds.slice(1).map((tid) =>
@@ -2278,15 +2385,14 @@ export async function releaseConversationToBot(
   const preConv = getUnifiedConversationById(conversationId);
   const targetIds = resolveAllServerSiblingIds(conversationId, mergedIds);
   const primaryTargetId = targetIds[0] || conversationId;
-  const headers = await buildStaffAuthHeaders();
 
-  const res = await backendFetch(
+  const res = await staffAuthedBackendFetch(
     `/api/admin/chatbot/conversations/${encodeURIComponent(primaryTargetId)}/release`,
     {
       method: 'POST',
-      headers,
     },
-    HANDLER_ACTION_TIMEOUT_MS
+    HANDLER_ACTION_TIMEOUT_MS,
+    'AI চালু করা যায়নি, আবার চেষ্টা করুন'
   );
 
   if (!res.ok || !isJsonContentResponse(res)) {
@@ -2296,7 +2402,10 @@ export async function releaseConversationToBot(
       serverErr = String(j?.message || j?.error || '').trim();
     }
     throw createHttpStatusError(
-      serverErr || `AI চালু করা যায়নি (HTTP ${res.status})`,
+      sanitizeChatbotAuthErrorMessage(
+        serverErr,
+        `AI চালু করা যায়নি (HTTP ${res.status})`
+      ),
       res.status
     );
   }
@@ -2308,6 +2417,7 @@ export async function releaseConversationToBot(
     throw createHttpStatusError('সার্ভার থেকে AI সক্রিয় অবস্থা নিশ্চিত হয়নি', res.status);
   }
 
+  const headers = await buildStaffAuthHeaders();
   if (targetIds.length > 1) {
     void Promise.allSettled(
       targetIds.slice(1).map((tid) =>
@@ -2381,6 +2491,8 @@ export type ReplyPoolExtraSlotParam =
   | 'replyPool9'
   | 'replyPool10';
 
+export type CustomEngineProviderParam = `customEngine_${string}`;
+
 export type AiAssistantProviderParam =
   | 'kenax_default'
   | 'gemini'
@@ -2391,6 +2503,7 @@ export type AiAssistantProviderParam =
   | 'xadik_ai'
   | 'photoVision'
   | ReplyPoolExtraSlotParam
+  | CustomEngineProviderParam
   | 'off';
 
 export async function fetchAiAssistantKeyStatus(): Promise<Record<string, AiProviderKeyStatus>> {
@@ -2410,6 +2523,8 @@ export async function saveAiAssistantProviderKey(payload: {
   model: string;
   apiKey?: string;
   customApiEndpoint?: string;
+  providerType?: string;
+  engineName?: string;
 }): Promise<{ ok: boolean; configured: boolean; maskedKey: string; updatedAt?: string; error?: string }> {
   const headers = await buildStaffAuthHeaders();
   const res = await fetch(buildBackendApiUrl('/api/admin/ai-assistant/save-key'), {
@@ -2442,8 +2557,10 @@ export async function deleteAiEngineConnection(
   const rawKey = String(providerKey || '').trim();
   const lowerKey = rawKey.toLowerCase();
   const replyPoolMatch = /^replypool(10|[1-9])$/.exec(lowerKey);
-  const key =
-    lowerKey === 'photovision'
+  const isCustomEngineKey = /^customEngine_[a-zA-Z0-9_-]{3,48}$/.test(rawKey);
+  const key = isCustomEngineKey
+    ? rawKey
+    : lowerKey === 'photovision'
       ? PHOTO_VISION_KEY_SLOT
       : replyPoolMatch
         ? `replyPool${replyPoolMatch[1]}`
@@ -2510,6 +2627,8 @@ export async function testAiAssistantConnection(payload: {
   model: string;
   apiKey?: string;
   customApiEndpoint?: string;
+  providerType?: string;
+  engineName?: string;
 }): Promise<{
   ok: boolean;
   message: string;
@@ -2645,6 +2764,8 @@ export async function logStorefrontChatExchangeToBackend(payload: {
   suggestedProductIds?: string[];
   aiEngine?: string;
   aiEngineLabel?: string;
+  botButtons?: import('../types').ChatMessageButtonItem[];
+  buttonSetId?: string;
 }): Promise<string | null> {
   try {
     const canonPhone = canonicalizeBdPhone(payload.customerPhone || '');
@@ -2760,10 +2881,11 @@ export async function fetchChatBotMemories(
   isStale?: boolean;
   lastSyncedAt?: string | null;
 }> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(
+  const res = await staffAuthedBackendFetch(
     `/api/admin/chatbot/memory${includeTest ? '?includeTest=true' : ''}`,
-    { headers }
+    { method: 'GET' },
+    DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+    'কাস্টমার মেমোরি লোড করা যায়নি, আবার চেষ্টা করুন'
   );
   const data = await parseJsonResponseSafe<{
     memories?: ChatBotCustomerMemory[];
@@ -2792,21 +2914,27 @@ export async function updateCustomerMemoryNoteApi(
   memory?: ChatBotCustomerMemory;
   xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string };
 }> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(`/api/admin/chatbot/memory/${encodeURIComponent(phone)}`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify(patch),
-  });
+  const res = await staffAuthedBackendFetch(
+    `/api/admin/chatbot/memory/${encodeURIComponent(phone)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    },
+    DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+    'কাস্টমার মেমরি নোট সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন'
+  );
   return parseJsonResponseSafe(res, 'কাস্টমার মেমরি নোট সংরক্ষণ ব্যর্থ');
 }
 
 export async function forgetCustomerMemoryApi(phone: string): Promise<boolean> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(`/api/admin/chatbot/memory/${encodeURIComponent(phone)}`, {
-    method: 'DELETE',
-    headers,
-  });
+  const res = await staffAuthedBackendFetch(
+    `/api/admin/chatbot/memory/${encodeURIComponent(phone)}`,
+    {
+      method: 'DELETE',
+    },
+    DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+    'কাস্টমার মেমোরি মুছে ফেলা যায়নি, আবার চেষ্টা করুন'
+  );
   return res.ok && isJsonContentResponse(res);
 }
 
@@ -3063,12 +3191,15 @@ export async function syncChatBotMemoryFromOrdersApi(
   memories: ChatBotCustomerMemory[];
   xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string };
 }> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch('/api/admin/chatbot/memory/sync', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ orders, force: Boolean(options?.force) }),
-  });
+  const res = await staffAuthedBackendFetch(
+    '/api/admin/chatbot/memory/sync',
+    {
+      method: 'POST',
+      body: JSON.stringify({ orders, force: Boolean(options?.force) }),
+    },
+    DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+    'কাস্টমার মেমোরি সিঙ্ক করা যায়নি, আবার চেষ্টা করুন'
+  );
   return parseJsonResponseSafe(res, 'কাস্টমার মেমোরি সিঙ্ক ব্যর্থ');
 }
 
@@ -3171,13 +3302,14 @@ export async function fetchChatBotKnowledge(params?: {
   xadikActive?: boolean;
   xadikConnected?: boolean;
 }> {
-  const headers = await buildStaffAuthHeaders();
   const qs = new URLSearchParams();
   if (params?.q) qs.set('q', params.q);
   if (params?.category && params.category !== 'all') qs.set('category', params.category);
-  const res = await backendFetch(
+  const res = await staffAuthedBackendFetch(
     `/api/admin/chatbot/knowledge${qs.toString() ? `?${qs.toString()}` : ''}`,
-    { headers }
+    { method: 'GET' },
+    DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+    'জ্ঞান ভান্ডার লোড করা যায়নি, আবার চেষ্টা করুন'
   );
   const data = await parseJsonResponseSafe<{
     ok: boolean;
@@ -3212,21 +3344,21 @@ export async function saveChatBotKnowledgeItem(
   count: number;
   xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string; error?: string };
 }> {
-  const headers = await buildStaffAuthHeaders();
   const isUpdate = Boolean(payload.id);
   const cleanPayload: Record<string, any> = {};
   Object.entries(payload).forEach(([k, v]) => {
     if (v !== undefined) cleanPayload[k] = v;
   });
-  const res = await backendFetch(
+  const res = await staffAuthedBackendFetch(
     isUpdate
       ? `/api/admin/chatbot/knowledge/${encodeURIComponent(String(payload.id))}`
       : '/api/admin/chatbot/knowledge',
     {
       method: isUpdate ? 'PUT' : 'POST',
-      headers,
       body: JSON.stringify(cleanPayload),
-    }
+    },
+    DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+    'জ্ঞান সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন'
   );
   const data = await parseJsonResponseSafe<{
     ok: boolean;
@@ -3246,10 +3378,11 @@ export async function deleteChatBotKnowledgeItem(id: string): Promise<{
   id: string;
   xadikSync?: { synced?: boolean; skipped?: boolean; reason?: string };
 }> {
-  const headers = await buildStaffAuthHeaders();
-  const res = await backendFetch(
+  const res = await staffAuthedBackendFetch(
     `/api/admin/chatbot/knowledge/${encodeURIComponent(id)}`,
-    { method: 'DELETE', headers }
+    { method: 'DELETE' },
+    DEFAULT_CHATBOT_FETCH_TIMEOUT_MS,
+    'জ্ঞান মুছে ফেলা যায়নি, আবার চেষ্টা করুন'
   );
   return parseJsonResponseSafe(res, 'জ্ঞান মুছে ফেলা যায়নি');
 }
@@ -4017,3 +4150,442 @@ export async function deleteCommentKeywordRuleApi(id: string): Promise<{ ok: boo
   }
   return { ok: true };
 }
+
+// ---------------------------------------------------------------------------
+// Prompt 146: Two-way throttled typing indicators (UI + best-effort Worker API)
+// ---------------------------------------------------------------------------
+
+const lastTypingSentAtMap = new Map<string, number>();
+
+export async function sendCustomerTypingSignal(params: {
+  conversationId?: string | null;
+  isTyping: boolean;
+  nowMs?: number;
+}): Promise<boolean> {
+  const convId = String(params.conversationId || '').trim();
+  if (!convId) return false;
+  const nowMs = params.nowMs ?? getCalibratedNowMs();
+  const key = `customer:${convId}`;
+
+  if (params.isTyping) {
+    const prevSent = lastTypingSentAtMap.get(key) || 0;
+    if (nowMs - prevSent < TYPING_THROTTLE_MS) {
+      return false;
+    }
+    lastTypingSentAtMap.set(key, nowMs);
+  } else {
+    lastTypingSentAtMap.delete(key);
+  }
+
+  setUnifiedTypingState(convId, 'customer', params.isTyping, nowMs);
+
+  try {
+    await backendFetch(
+      `/api/chatbot/conversation/${encodeURIComponent(convId)}/typing`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actor: 'customer',
+          isTyping: Boolean(params.isTyping),
+          customerTyping: Boolean(params.isTyping),
+          customerTypingAt: new Date(nowMs).toISOString(),
+        }),
+      },
+      4_500
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendStaffTypingSignal(params: {
+  conversationId?: string | null;
+  isTyping: boolean;
+  staffName?: string;
+  nowMs?: number;
+}): Promise<boolean> {
+  const convId = String(params.conversationId || '').trim();
+  if (!convId) return false;
+  const nowMs = params.nowMs ?? getCalibratedNowMs();
+  const key = `staff:${convId}`;
+
+  if (params.isTyping) {
+    const prevSent = lastTypingSentAtMap.get(key) || 0;
+    if (nowMs - prevSent < TYPING_THROTTLE_MS) {
+      return false;
+    }
+    lastTypingSentAtMap.set(key, nowMs);
+  } else {
+    lastTypingSentAtMap.delete(key);
+  }
+
+  setUnifiedTypingState(convId, 'staff', params.isTyping, nowMs);
+
+  try {
+    const headers = await buildStaffAuthHeaders();
+    await backendFetch(
+      `/api/admin/chatbot/conversations/${encodeURIComponent(convId)}/typing`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          actor: 'staff',
+          isTyping: Boolean(params.isTyping),
+          staffTyping: Boolean(params.isTyping),
+          staffTypingAt: new Date(nowMs).toISOString(),
+          ...(params.staffName ? { staffName: params.staffName } : {}),
+        }),
+      },
+      4_500
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Prompt 147: Staff Interactive Buttons Send
+// ---------------------------------------------------------------------------
+
+export interface SendStaffButtonsPayload {
+  conversationId: string;
+  channel: StaffProductCardChannel;
+  text: string;
+  buttons: ChatMessageButtonItem[];
+  buttonSetId?: string;
+  buttonSetName?: string;
+  staffName: string;
+  staffId?: string;
+  messageId: string;
+  timestamp: string;
+}
+
+export interface SendStaffButtonsResult {
+  ok: true;
+  messageId: string;
+  deliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending';
+  conversation: ChatBotConversation;
+  buttons: ChatMessageButtonItem[];
+  payload: SendStaffButtonsPayload;
+}
+
+export async function sendStaffButtonsMessage(
+  conversationId: string,
+  channel: string,
+  input: {
+    text: string;
+    buttons: Array<Partial<ChatMessageButtonItem>>;
+    buttonSetId?: string;
+    buttonSetName?: string;
+    staffName?: string;
+    staffId?: string;
+    messageId?: string;
+    timestamp?: string;
+    mergedIds?: string[];
+  }
+): Promise<SendStaffButtonsResult> {
+  if (!isStaffProductCardChannelSupported(channel)) {
+    throw createHttpStatusError('এই চ্যানেলে বাটন পাঠানো যাবে না', 400);
+  }
+
+  const validated = validateStaffButtonsDraft(input.text, input.buttons);
+  if (!validated.ok) {
+    throw createHttpStatusError(
+      'error' in validated ? validated.error : 'বাটনের তথ্য যাচাই করা যায়নি',
+      400
+    );
+  }
+
+  const msgId =
+    input.messageId ||
+    `staff-btn-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 6)}`;
+  const msgTs = input.timestamp || getCalibratedNowIso();
+  const staffName = String(input.staffName || 'Staff').trim() || 'Staff';
+
+  const targetIds = resolveAllServerSiblingIds(conversationId, input.mergedIds);
+  const primaryTargetId = targetIds[0] || conversationId;
+  const siblingIds = targetIds.slice(1);
+
+  const payload: SendStaffButtonsPayload = {
+    conversationId: primaryTargetId,
+    channel,
+    text: validated.text,
+    buttons: validated.buttons,
+    ...(input.buttonSetId ? { buttonSetId: input.buttonSetId } : {}),
+    ...(input.buttonSetName ? { buttonSetName: input.buttonSetName } : {}),
+    staffName,
+    ...(input.staffId ? { staffId: input.staffId } : {}),
+    messageId: msgId,
+    timestamp: msgTs,
+  };
+
+  let res: Response | null = null;
+  let routeUnavailableForWebsite = false;
+  try {
+    res = await staffAuthedBackendFetch(
+      STAFF_BUTTONS_ENDPOINT,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      STAFF_REPLY_TIMEOUT_MS,
+      'পাঠানো যায়নি, আবার চেষ্টা করুন'
+    );
+  } catch (err: any) {
+    if (channel === 'website' && (!err?.status || err?.status === 404)) {
+      routeUnavailableForWebsite = true;
+    } else {
+      throw err;
+    }
+  }
+
+  if (res && (!res.ok || !isJsonContentResponse(res))) {
+    if (channel === 'website' && res.status === 404) {
+      routeUnavailableForWebsite = true;
+    } else {
+      let serverErr = '';
+      if (isJsonContentResponse(res)) {
+        const errData = await res.json().catch(() => ({}));
+        serverErr = String(errData?.message || errData?.error || '').trim();
+      }
+      const fallbackErr =
+        res.status === 404
+          ? 'বাটন পাঠানোর সার্ভার রুট এখনো চালু হয়নি (HTTP 404)'
+          : res.status === 401
+            ? 'পাঠানো যায়নি, আবার চেষ্টা করুন'
+            : `বাটন পাঠানো যায়নি (HTTP ${res.status})`;
+      throw createHttpStatusError(
+        serverErr
+          ? sanitizeChatbotAuthErrorMessage(serverErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন')
+          : fallbackErr,
+        res.status
+      );
+    }
+  }
+
+  // Fallback for same-browser storefront Website chat when Worker route isn't deployed yet
+  if (routeUnavailableForWebsite) {
+    const existingBefore = getUnifiedConversationById(conversationId);
+    const localUpdated = addUnifiedStaffReply(conversationId, validated.text, staffName, undefined, {
+      messageId: msgId,
+      timestamp: msgTs,
+      staffId: input.staffId,
+      deliveryStatus: 'sent',
+      buttons: validated.buttons,
+      buttonSetId: input.buttonSetId,
+      buttonSetName: input.buttonSetName,
+      messageType: 'button_template',
+    });
+
+    const headers = await buildStaffAuthHeaders().catch(() => undefined);
+    if (headers) {
+      void syncXadikStateToBackend({
+        conversationId: primaryTargetId,
+        customerPhone: existingBefore?.customerPhone,
+        customerName: existingBefore?.customerName,
+        humanTakeover: true,
+        staffName,
+        timestamp: msgTs,
+        authHeaders: headers,
+      });
+    }
+
+    const baseReplyMs = Date.parse(msgTs) || getCalibratedNowMs();
+    const lagFallbackResumeIso = new Date(baseReplyMs + 6 * 60_000).toISOString();
+    const finalConv =
+      localUpdated ||
+      existingBefore || {
+        id: conversationId,
+        channel,
+        humanTakeover: true,
+        aiEnabled: false,
+        takenOverBy: staffName,
+        aiResumeAt: lagFallbackResumeIso,
+        lastStaffReplyAt: msgTs,
+        updatedAt: msgTs,
+        messages: [
+          {
+            id: msgId,
+            externalMessageId: msgId,
+            sender: 'staff' as const,
+            senderType: 'staff' as const,
+            staffName,
+            text: validated.text,
+            messageType: 'button_template',
+            buttons: validated.buttons,
+            deliveryStatus: 'sent' as const,
+            syncStatus: 'synced' as const,
+            timestamp: msgTs,
+          },
+        ],
+      };
+
+    return {
+      ok: true,
+      messageId: msgId,
+      deliveryStatus: 'sent',
+      conversation: finalConv as ChatBotConversation,
+      buttons: validated.buttons,
+      payload,
+    };
+  }
+
+  const data = await res!.json().catch(() => null);
+  if (!data || typeof data !== 'object') {
+    throw createHttpStatusError('সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি', res?.status);
+  }
+  calibrateFromResponse(res!, data);
+
+  const serverConv = (data?.conversation as ChatBotConversation | undefined) || null;
+  const returnedMsg =
+    (data?.message as any) ||
+    serverConv?.messages?.find((m: any) => m && (m.id === msgId || m.externalMessageId === msgId));
+
+  const backendFailed =
+    data?.ok === false ||
+    data?.messengerSend?.ok === false ||
+    data?.whatsappSend?.ok === false ||
+    returnedMsg?.deliveryStatus === 'failed';
+
+  if (backendFailed) {
+    const failErr = String(
+      data?.whatsappSend?.error ||
+        data?.messengerSend?.error ||
+        returnedMsg?.whatsappError ||
+        returnedMsg?.messengerError ||
+        data?.message ||
+        data?.error ||
+        (channel === 'whatsapp'
+          ? 'WhatsApp-এ বাটন পাঠানো যায়নি'
+          : channel === 'messenger'
+            ? 'Messenger-এ বাটন পাঠানো যায়নি'
+            : 'পাঠানো যায়নি, আবার চেষ্টা করুন')
+    ).trim();
+    throw createHttpStatusError(
+      sanitizeChatbotAuthErrorMessage(failErr, 'পাঠানো যায়নি, আবার চেষ্টা করুন'),
+      res && res.status >= 400 ? res.status : 502
+    );
+  }
+
+  const backendPending =
+    returnedMsg?.deliveryStatus === 'pending' || returnedMsg?.deliveryStatus === 'sending';
+  const confirmedDeliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending' = backendPending
+    ? 'sending'
+    : returnedMsg?.deliveryStatus === 'seen'
+      ? 'seen'
+      : returnedMsg?.deliveryStatus === 'delivered'
+        ? 'delivered'
+        : 'sent';
+
+  const headers = await buildStaffAuthHeaders();
+  if (siblingIds.length > 0) {
+    void Promise.allSettled(
+      siblingIds.map((sid) =>
+        backendFetch(
+          `/api/admin/chatbot/conversations/${encodeURIComponent(sid)}/takeover`,
+          { method: 'POST', headers },
+          6_000
+        )
+      )
+    );
+  }
+
+  const existingBefore = getUnifiedConversationById(conversationId);
+  void syncXadikStateToBackend({
+    conversationId: primaryTargetId,
+    customerPhone: existingBefore?.customerPhone || serverConv?.customerPhone,
+    customerName: existingBefore?.customerName || serverConv?.customerName,
+    humanTakeover: true,
+    staffName,
+    timestamp: msgTs,
+    authHeaders: headers,
+  });
+
+  const confirmedButtons =
+    sanitizeMessageButtons(returnedMsg?.buttons || data?.buttons).length > 0
+      ? sanitizeMessageButtons(returnedMsg?.buttons || data?.buttons)
+      : validated.buttons;
+
+  const confirmedReplyTs = returnedMsg?.timestamp || msgTs;
+  const baseReplyMs = Date.parse(confirmedReplyTs) || getCalibratedNowMs();
+  const lagFallbackResumeIso = new Date(baseReplyMs + 6 * 60_000).toISOString();
+  const confirmedAiResumeAt = serverConv?.aiResumeAt ?? lagFallbackResumeIso;
+
+  const localUpdated = addUnifiedStaffReply(conversationId, validated.text, staffName, undefined, {
+    messageId: msgId,
+    timestamp: confirmedReplyTs,
+    staffId: input.staffId,
+    deliveryStatus: confirmedDeliveryStatus,
+    buttons: confirmedButtons,
+    buttonSetId: input.buttonSetId,
+    buttonSetName: input.buttonSetName,
+    messageType: 'button_template',
+  });
+
+  const patchedServerConv: ChatBotConversation | null = serverConv
+    ? {
+        ...serverConv,
+        humanTakeover: true,
+        humanRequested: false,
+        aiEnabled: false,
+        takenOverBy: pickPreferredStaffName(staffName, serverConv.takenOverBy) || staffName,
+        aiResumeAt: confirmedAiResumeAt,
+        lastStaffReplyAt: confirmedReplyTs,
+        messages: (serverConv.messages || []).map((m: any) =>
+          m?.id === msgId || m?.externalMessageId === msgId
+            ? {
+                ...m,
+                sender: 'staff' as const,
+                senderType: 'staff' as const,
+                deliveryStatus: confirmedDeliveryStatus,
+                syncStatus: confirmedDeliveryStatus === 'sending' ? 'sending' : 'synced',
+                messageType: m.messageType || 'button_template',
+                buttons: sanitizeMessageButtons(m.buttons).length > 0 ? sanitizeMessageButtons(m.buttons) : confirmedButtons,
+              }
+            : m
+        ),
+      }
+    : null;
+
+  const finalConv =
+    patchedServerConv ||
+    localUpdated ||
+    getUnifiedConversationById(conversationId) || {
+      id: conversationId,
+      channel,
+      humanTakeover: true,
+      aiEnabled: false,
+      takenOverBy: staffName,
+      aiResumeAt: confirmedAiResumeAt,
+      lastStaffReplyAt: confirmedReplyTs,
+      updatedAt: confirmedReplyTs,
+      messages: [
+        {
+          id: msgId,
+          externalMessageId: msgId,
+          sender: 'staff' as const,
+          senderType: 'staff' as const,
+          staffName,
+          text: validated.text,
+          messageType: 'button_template',
+          buttons: confirmedButtons,
+          deliveryStatus: confirmedDeliveryStatus,
+          syncStatus: confirmedDeliveryStatus === 'sending' ? 'sending' : 'synced',
+          timestamp: confirmedReplyTs,
+        },
+      ],
+    };
+
+  return {
+    ok: true,
+    messageId: msgId,
+    deliveryStatus: confirmedDeliveryStatus,
+    conversation: finalConv as ChatBotConversation,
+    buttons: confirmedButtons,
+    payload,
+  };
+}
+

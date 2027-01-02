@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { Product, Category, SiteSettings, WebsiteSettings } from '../types';
 import { useLanguage } from '../context/LanguageContext';
-import { trackPixelSearch } from '../utils/pixelTracker';
 import { getOptimizedImageUrl } from '../utils/imageOptimizer';
 import {
   getRecentSearches,
@@ -212,7 +211,9 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({
     if (trimmed) {
       addRecentSearch(trimmed);
       try {
-        trackPixelSearch(trimmed, searchResult.products.length, siteSettings as SiteSettings | undefined);
+        void import('../utils/pixelTracker')
+          .then((m) => m.trackPixelSearch(trimmed, searchResult.products.length, siteSettings as SiteSettings | undefined))
+          .catch(() => {});
       } catch {}
     }
     setIsOpen(false);

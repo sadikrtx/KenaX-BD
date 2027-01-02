@@ -118,12 +118,18 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
   const [activeTab, setActiveTab] = useState<'products' | 'offers'>('products');
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(40);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setVisibleLimit(40);
+  }, [searchQuery]);
 
   useEffect(() => {
     if (!open) {
       setSearchQuery('');
       setSelectedOfferId(null);
+      setVisibleLimit(40);
       return;
     }
     if (!channelSupported || activeTab !== 'products') return;
@@ -224,13 +230,13 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
 
   return (
     <>
-      {/* Mobile sheet backdrop */}
+      {/* Backdrop (sheet scrim on mobile, subtle modal scrim on desktop) */}
       <div
         aria-hidden="true"
         onClick={() => {
           if (!sending) onClose();
         }}
-        className="fixed inset-0 z-40 bg-slate-950/45 sm:hidden"
+        className="fixed inset-0 z-40 bg-slate-950/45 sm:bg-slate-950/30"
       />
 
       <div
@@ -238,7 +244,8 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
         aria-modal="true"
         aria-label="পণ্য কার্ড পাঠান"
         data-testid="staff-product-picker"
-        className="fixed inset-x-0 bottom-0 z-50 max-h-[85vh] rounded-t-2xl sm:absolute sm:inset-x-auto sm:left-0 sm:bottom-11 sm:w-[400px] sm:max-w-[calc(100vw-2rem)] sm:max-h-[500px] sm:rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden"
+        data-no-translate="true"
+        className="fixed inset-x-0 bottom-0 z-50 max-h-[min(85dvh,calc(100dvh-1rem))] rounded-t-2xl sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:w-[440px] sm:max-w-[calc(100vw-2rem)] sm:max-h-[min(600px,calc(100dvh-2rem))] sm:rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Mobile grab bar */}
         <div className="pt-2 pb-0.5 flex justify-center sm:hidden shrink-0">
@@ -355,7 +362,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
 
             {activeTab === 'offers' ? (
               <>
-                <div className="flex-1 overflow-y-auto overscroll-contain min-h-[180px] p-3 space-y-2">
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2">
                   {offerItems.length === 0 ? (
                     <div
                       data-testid="offer-picker-empty"
@@ -488,7 +495,10 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                   </div>
                 )}
 
-                <div className="px-3.5 py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-end gap-2 shrink-0">
+                <div
+                  data-testid="offer-picker-footer"
+                  className="sticky bottom-0 z-10 px-3.5 py-2.5 sm:py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-end gap-2 shrink-0"
+                >
                   <button
                     type="button"
                     disabled={sending}
@@ -549,7 +559,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                 )}
               </div>
               <p className="mt-1.5 text-[11px] text-[#64748B] dark:text-slate-400">
-                দাম শুধু আপনার দেখার জন্য — গ্রাহকের কার্ডে দাম দেখাবে না
+                দাম শুধু আপনার দেখার জন্য — গ্রাহকের কার্ডে দাম দেখাবে না · সর্বোচ্চ {toBanglaDigits(maxSelect)}টি পণ্য
               </p>
             </div>
 
@@ -587,7 +597,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
             )}
 
             {/* Catalog List */}
-            <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-[#F1F5F9] dark:divide-slate-800/80 min-h-[180px]">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#F1F5F9] dark:divide-slate-800/80">
               {loading && activeCatalog.length === 0 ? (
                 <div className="p-3.5 space-y-2.5" data-testid="product-picker-loading">
                   {[0, 1, 2, 3].map((idx) => (
@@ -631,7 +641,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                   </p>
                 </div>
               ) : (
-                filteredProducts.map((product) => {
+                filteredProducts.slice(0, visibleLimit).map((product) => {
                   const isSelected = selectedSet.has(product.id);
                   const outOfStock = isProductManuallyOutOfStock(product);
                   const disabled = sending || (!isSelected && isMaxReached);
@@ -692,6 +702,18 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                   );
                 })
               )}
+              {!loading && !catalogError && filteredProducts.length > visibleLimit && (
+                <div className="px-3.5 py-2.5 flex justify-center border-t border-[#E5EAF1] dark:border-slate-800">
+                  <button
+                    type="button"
+                    data-testid="product-picker-load-more"
+                    onClick={() => setVisibleLimit((prev) => prev + 40)}
+                    className="h-8 px-4 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 text-[12px] font-semibold text-[#334155] dark:text-slate-200 cursor-pointer"
+                  >
+                    আরো দেখুন ({toBanglaDigits(filteredProducts.length - visibleLimit)})
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Inline send error banner (preserves selection) */}
@@ -719,7 +741,10 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
             )}
 
             {/* Footer */}
-            <div className="px-3.5 py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-end gap-2 shrink-0">
+            <div
+              data-testid="product-picker-footer"
+              className="sticky bottom-0 z-10 px-3 py-2.5 sm:px-3.5 sm:py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0"
+            >
               {onSendOrderForm && (
                 <button
                   type="button"
@@ -735,7 +760,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                       onSendOrderForm(selectedProducts[0]);
                     }
                   }}
-                  className={`h-9 px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 mr-auto transition-colors ${
+                  className={`h-9 px-2.5 sm:px-3 rounded-xl border text-[11.5px] sm:text-[12px] font-semibold inline-flex items-center gap-1 mr-auto whitespace-nowrap transition-colors ${
                     selectedProducts.length === 1 && !sending
                       ? 'border-[#0F766E] bg-[#0F766E]/[0.06] text-[#0F766E] dark:text-teal-300 hover:bg-[#0F766E]/12 cursor-pointer'
                       : 'border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800/60 text-[#94A3B8] cursor-not-allowed'
@@ -748,7 +773,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                 type="button"
                 disabled={sending}
                 onClick={onClose}
-                className="h-9 px-3.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[12.5px] font-medium text-[#475569] dark:text-slate-200 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                className="h-9 px-3 sm:px-3.5 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[12px] sm:text-[12.5px] font-medium text-[#475569] dark:text-slate-200 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
               >
                 বাতিল
               </button>
@@ -757,7 +782,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                 data-testid="product-picker-send-btn"
                 disabled={sending || selectedProducts.length === 0}
                 onClick={handleConfirmSend}
-                className={`h-9 px-4 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                className={`h-9 px-3 sm:px-4 rounded-xl text-[12px] sm:text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   selectedProducts.length > 0 && !sending
                     ? 'bg-[#B23A55] hover:bg-[#992F47] text-white cursor-pointer'
                     : 'bg-[#E2E8F0] dark:bg-slate-800 text-[#94A3B8] cursor-not-allowed'

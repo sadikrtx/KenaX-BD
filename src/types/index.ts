@@ -2150,8 +2150,12 @@ export interface SiteSettings {
   aiBotActiveBrainId?: string;
   aiBotProfiles?: Record<string, ChatBotProfileConfig>;
   engineEnabled?: EngineEnabledMap;
+  customAiEngines?: CustomAiEngineConfig[];
+  aiChannelRouting?: AiChannelRoutingConfig;
   replyKeyPool?: ReplyKeyPoolEntry[];
   messengerButtons?: MessengerButtonsConfig;
+  staffSavedButtonSets?: SavedStaffButtonSet[];
+  autoButtonRules?: Partial<Record<AutoButtonRuleCategory, AutoButtonRuleConfig>>;
   aiBotAutoHandover?: ChatBotAutoHandoverConfig;
   aiBotTone?: ChatBotToneConfig;
   aiBotCommentRules?: ChatBotCommentRule[];
@@ -2702,6 +2706,55 @@ export interface ReplyKeyPoolEntry {
   updatedAt?: string;
 }
 
+export type AiCustomEngineProviderType =
+  | 'gemini'
+  | 'openai'
+  | 'grok'
+  | 'claude'
+  | 'custom';
+
+export interface CustomAiEngineConfig {
+  id: string;
+  name: string;
+  providerType: AiCustomEngineProviderType;
+  model?: string;
+  customApiEndpoint?: string;
+  enabled: boolean;
+  hasKey?: boolean;
+  maskedKey?: string;
+  lastTestedAt?: string;
+  lastTestOk?: boolean;
+  lastTestMessage?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type AiGlobalRoutingMode =
+  | 'global'
+  | 'per_channel_single'
+  | 'per_channel_pool';
+
+export type AiRoutingChannelKey =
+  | 'storefront'
+  | 'messenger'
+  | 'comments'
+  | 'whatsapp'
+  | 'instagram';
+
+export type AiChannelAssignmentMode = 'single' | 'pool';
+
+export interface ChannelEngineAssignment {
+  mode: AiChannelAssignmentMode;
+  engineIds: string[];
+}
+
+export interface AiChannelRoutingConfig {
+  mode: AiGlobalRoutingMode;
+  globalOrder: string[];
+  channels: Record<AiRoutingChannelKey, ChannelEngineAssignment>;
+  updatedAt?: string;
+}
+
 export type MessengerIceBreakerReplyMode = 'fixed' | 'ai';
 
 export type MessengerButtonsSyncStatus =
@@ -2944,6 +2997,42 @@ export interface ChatBotMessage {
   messageReactions?: MessageReactionEntry[];
   /** Optional AI/Worker-provided single auto-reaction on a customer message. */
   aiReaction?: MessageReactionEntry | string;
+  /** Optional interactive action buttons attached to bot/staff replies (Prompt 147). */
+  buttons?: ChatMessageButtonItem[];
+  buttonSetId?: string;
+  buttonSetName?: string;
+}
+
+export type ChatButtonActionType = 'reply_text' | 'open_link' | 'order_form' | 'call';
+
+export interface ChatMessageButtonItem {
+  id: string;
+  label: string;
+  action: ChatButtonActionType;
+  replyText?: string;
+  url?: string;
+  productId?: string;
+  productName?: string;
+  phone?: string;
+}
+
+export interface SavedStaffButtonSet {
+  id: string;
+  name: string;
+  messageText?: string;
+  buttons: ChatMessageButtonItem[];
+  createdAt?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type AutoButtonRuleCategory = 'greeting' | 'order' | 'delivery';
+
+export interface AutoButtonRuleConfig {
+  enabled: boolean;
+  buttonSetId?: string;
+  buttons?: ChatMessageButtonItem[];
+  updatedAt?: string;
 }
 
 export type MessageReactionEmoji = '❤️' | '👍' | '😂' | '😮' | '😢' | '🙏';
@@ -3177,6 +3266,11 @@ export interface ChatBotConversation {
   linkedProductId?: string;
   lastSeenMessageId?: string;
   lastSeenAt?: string;
+  customerTyping?: boolean;
+  customerTypingAt?: string | number;
+  staffTyping?: boolean;
+  staffTypingAt?: string | number;
+  aiGenerating?: boolean;
   profilePictureUrl?: string;
   profilePicUrl?: string;
   avatarUrl?: string;

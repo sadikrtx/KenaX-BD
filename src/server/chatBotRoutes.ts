@@ -1868,6 +1868,42 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           ...(body.engineEnabled && typeof body.engineEnabled === 'object'
             ? { engineEnabled: body.engineEnabled }
             : {}),
+          ...(Array.isArray(body.customAiEngines)
+            ? {
+                customAiEngines: body.customAiEngines
+                  .filter((item: any) => item && /^customEngine_[a-zA-Z0-9_-]{3,48}$/.test(String(item?.id || '').trim()))
+                  .map((item: any) => {
+                    const id = String(item.id).trim();
+                    const pType = String(item.providerType || 'gemini').trim().toLowerCase();
+                    const validType =
+                      pType === 'openai' || pType === 'grok' || pType === 'claude' || pType === 'custom'
+                        ? pType
+                        : 'gemini';
+                    const rawMasked = String(item.maskedKey || '').trim();
+                    const tail = rawMasked.split('••••').pop()?.replace(/[^a-zA-Z0-9_-]/g, '').slice(-4) || '';
+                    const maskedKey = tail.length >= 2 ? `••••${tail}` : rawMasked ? '••••' : '';
+                    return {
+                      id,
+                      name: String(item.name || '').trim().slice(0, 60) || id,
+                      providerType: validType,
+                      ...(typeof item.model === 'string' && item.model.trim()
+                        ? { model: item.model.trim().slice(0, 80) }
+                        : {}),
+                      ...(typeof item.customApiEndpoint === 'string' && item.customApiEndpoint.trim()
+                        ? { customApiEndpoint: item.customApiEndpoint.trim().slice(0, 260) }
+                        : {}),
+                      enabled: item.enabled !== false,
+                      hasKey: Boolean(item.hasKey || maskedKey),
+                      ...(maskedKey ? { maskedKey } : {}),
+                      ...(typeof item.createdAt === 'string' ? { createdAt: item.createdAt } : {}),
+                      ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+                    };
+                  }),
+              }
+            : {}),
+          ...(body.aiChannelRouting && typeof body.aiChannelRouting === 'object'
+            ? { aiChannelRouting: body.aiChannelRouting }
+            : {}),
           ...(Array.isArray(body.replyKeyPool)
             ? {
                 replyKeyPool: body.replyKeyPool
@@ -2165,6 +2201,77 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   const PHOTO_VISION_SLOT = 'photoVision';
   const PHOTO_VISION_BRAIN_ID = 'ai-setup-photo-vision';
   const isReplyPoolSlot = (key: string): boolean => /^replyPool(10|[1-9])$/.test(key);
+  const isCustomEngineKey = (key: string): boolean => /^customEngine_[a-zA-Z0-9_-]{3,48}$/.test(key);
+
+  function resolveProviderMeta(
+    providerKey: string,
+    providerTypeHint?: unknown,
+    engineNameHint?: unknown
+  ): {
+    id: string;
+    brainProvider: AiBrainConfig['provider'];
+    label: string;
+    envKey?: string;
+    defaultBaseUrl?: string;
+    effectiveProbeType?: string;
+  } | undefined {
+    const staticMeta = PROVIDER_BRAIN_IDS[providerKey];
+    if (staticMeta) return staticMeta;
+    if (!isCustomEngineKey(providerKey)) return undefined;
+
+    const pt = String(providerTypeHint || '').trim().toLowerCase();
+    const cleanName = String(engineNameHint || '').trim().slice(0, 60) || providerKey;
+    if (pt === 'openai') {
+      return {
+        id: `ai-setup-${providerKey}`,
+        brainProvider: 'openai',
+        label: cleanName,
+        defaultBaseUrl: 'https://api.openai.com/v1',
+        effectiveProbeType: 'openai',
+      };
+    }
+    if (pt === 'grok' || pt === 'xai_grok') {
+      return {
+        id: `ai-setup-${providerKey}`,
+        brainProvider: 'openai_compatible',
+        label: cleanName,
+        defaultBaseUrl: 'https://api.x.ai/v1',
+        effectiveProbeType: 'xai_grok',
+      };
+    }
+    if (pt === 'claude' || pt === 'anthropic') {
+      return {
+        id: `ai-setup-${providerKey}`,
+        brainProvider: 'openai_compatible',
+        label: cleanName,
+        defaultBaseUrl: 'https://api.anthropic.com/v1',
+        effectiveProbeType: 'anthropic',
+      };
+    }
+    if (pt === 'custom' || pt === 'muse_custom') {
+      return {
+        id: `ai-setup-${providerKey}`,
+        brainProvider: 'openai_compatible',
+        label: cleanName,
+        effectiveProbeType: 'muse_custom',
+      };
+    }
+    return {
+      id: `ai-setup-${providerKey}`,
+      brainProvider: 'gemini_api',
+      label: cleanName,
+      effectiveProbeType: 'gemini',
+    };
+  }
+
+  function formatMaskedLast4(raw: string): string {
+    const tail = String(raw || '')
+      .split('••••')
+      .pop()
+      ?.replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(-4) || '';
+    return tail.length >= 2 ? `••••${tail}` : raw ? '••••' : '';
+  }
 
   function validateSafeExternalEndpoint(raw: unknown): string | undefined {
     if (typeof raw !== 'string') return undefined;
@@ -2195,6 +2302,8 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
 
   async function runProviderProbe(params: {
     providerKey: string;
+    providerTypeHint?: string;
+    engineNameHint?: string;
     model: string;
     apiKey: string;
     customApiEndpoint?: string;
@@ -2203,12 +2312,22 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     maxTokens?: number;
   }): Promise<{ ok: boolean; reply?: string; message: string; latencyMs: number; engineLabel: string }> {
     const start = Date.now();
-    const meta = PROVIDER_BRAIN_IDS[params.providerKey];
+    const meta = resolveProviderMeta(
+      params.providerKey,
+      params.providerTypeHint,
+      params.engineNameHint
+    );
     const engineLabel = meta?.label || params.providerKey;
 
     if (!meta) {
       return { ok: false, message: 'Invalid AI provider.', latencyMs: 0, engineLabel };
     }
+
+    const probeType =
+      meta.effectiveProbeType ||
+      (params.providerKey === PHOTO_VISION_SLOT || isReplyPoolSlot(params.providerKey)
+        ? 'gemini'
+        : params.providerKey);
 
     // KenaX Built-in AI uses existing server Gemini integration
     if (params.providerKey === 'kenax_default') {
@@ -2279,11 +2398,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     }
 
     try {
-      if (
-        params.providerKey === 'gemini' ||
-        params.providerKey === PHOTO_VISION_SLOT ||
-        isReplyPoolSlot(params.providerKey)
-      ) {
+      if (probeType === 'gemini') {
         const modelName = params.model || 'gemini-4-hydrogen';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
         const resp = await fetch(url, {
@@ -2325,13 +2440,15 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
               ? `ছবি চেনার কী সফলভাবে কাজ করছে (${modelName})`
               : isReplyPoolSlot(params.providerKey)
                 ? `রিপ্লাই কী সফলভাবে কাজ করছে (${modelName})`
-                : `Connected to Google Gemini (${modelName})`,
+                : isCustomEngineKey(params.providerKey)
+                  ? `${engineLabel} সফলভাবে সংযুক্ত হয়েছে (${modelName})`
+                  : `Connected to Google Gemini (${modelName})`,
           latencyMs: Date.now() - start,
           engineLabel,
         };
       }
 
-      if (params.providerKey === 'anthropic') {
+      if (probeType === 'anthropic') {
         const modelName = params.model || 'claude-sonnet-5-6';
         const resp = await fetch('https://api.anthropic.com/v1/messages', {
           method: 'POST',
@@ -2352,7 +2469,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           return { ok: false, message: data?.error?.message || `HTTP ${resp.status}`, latencyMs: Date.now() - start, engineLabel };
         }
         const reply = data?.content?.[0]?.text || 'OK';
-        return { ok: true, reply, message: `Connected to Anthropic Claude (${modelName})`, latencyMs: Date.now() - start, engineLabel };
+        return { ok: true, reply, message: `Connected to ${engineLabel} (${modelName})`, latencyMs: Date.now() - start, engineLabel };
       }
 
       // OpenAI, xAI Grok, Muse AI / Custom Provider (OpenAI-compatible)
@@ -2369,7 +2486,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       }
       const modelName =
         params.model ||
-        (params.providerKey === 'openai' ? 'gpt-4o-mini' : params.providerKey === 'xai_grok' ? 'grok-4.7' : 'default');
+        (probeType === 'openai' ? 'gpt-4o-mini' : probeType === 'xai_grok' ? 'grok-4.7' : 'default');
       const messages: Array<{ role: string; content: string }> = [];
       if (params.systemPrompt) messages.push({ role: 'system', content: params.systemPrompt });
       messages.push({ role: 'user', content: params.promptText || 'Reply with OK' });
@@ -2409,6 +2526,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
                 (b) =>
                   b.id !== PHOTO_VISION_BRAIN_ID &&
                   !b.id.startsWith('ai-setup-reply-pool-') &&
+                  !b.id.startsWith('ai-setup-customEngine_') &&
                   (b.id === 'ai-setup-gemini' || b.provider === 'gemini_api')
               )
             : undefined;
@@ -2426,6 +2544,18 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           updatedAt: match?.updatedAt,
         };
       }
+      for (const b of brains) {
+        if (!b.id.startsWith('ai-setup-customEngine_')) continue;
+        const ceKey = b.id.slice('ai-setup-'.length);
+        const hasRealKey = Boolean(b.hasKey);
+        providers[ceKey] = {
+          provider: ceKey,
+          configured: hasRealKey,
+          hasKey: hasRealKey,
+          maskedKey: formatMaskedLast4(b.maskedKey || ''),
+          updatedAt: b.updatedAt,
+        };
+      }
       res.json({ ok: true, providers });
     } catch (err: any) {
       res.status(500).json({ error: 'কী স্ট্যাটাস লোড ব্যর্থ', details: err.message });
@@ -2435,7 +2565,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   app.delete('/api/admin/ai-assistant/key/:provider', requireSuperAdminStaff, (req: any, res) => {
     try {
       const providerKey = String(req.params?.provider || '').trim();
-      const meta = PROVIDER_BRAIN_IDS[providerKey];
+      const meta = resolveProviderMeta(providerKey);
       if (!meta) return res.status(400).json({ ok: false, error: 'অবৈধ AI প্রোভাইডার' });
       store.clearBrainSecretKey(meta.id);
       recordServerActivityLog(
@@ -2463,12 +2593,14 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const providerKey = String(req.body?.provider || '').trim();
       const apiKey = String(req.body?.apiKey || '').trim();
       const model = String(req.body?.model || '').trim();
+      const providerTypeHint = req.body?.providerType;
+      const engineNameHint = req.body?.engineName;
       const rawEndpoint = req.body?.customApiEndpoint;
       const safeEndpoint = validateSafeExternalEndpoint(rawEndpoint);
       if (typeof rawEndpoint === 'string' && rawEndpoint.trim() && !safeEndpoint) {
         return res.status(400).json({ error: 'অবৈধ Custom API Endpoint URL (শুধুমাত্র পাবলিক HTTPS/HTTP অনুমোদিত)' });
       }
-      const meta = PROVIDER_BRAIN_IDS[providerKey];
+      const meta = resolveProviderMeta(providerKey, providerTypeHint, engineNameHint);
       if (!meta) return res.status(400).json({ error: 'অবৈধ AI প্রোভাইডার' });
       if (!apiKey || apiKey.length < 8) {
         return res.status(400).json({ error: 'সঠিক API কী লিখুন (কমপক্ষে ৮ অক্ষর)' });
@@ -2482,6 +2614,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         apiKey,
         ...(safeEndpoint ? { baseUrl: safeEndpoint } : {}),
       });
+      const maskedLast4 = formatMaskedLast4(saved.maskedKey || apiKey);
       const isEnvPreview = checkIsEnvPreview(req);
       recordServerActivityLog(
         {
@@ -2492,7 +2625,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           action: 'AI Assistant API Key Saved',
           module: 'Integrations',
           targetId: meta.id,
-          details: `${meta.label} এর API কী নিরাপদে সংরক্ষণ করা হয়েছে (${saved.maskedKey || 'masked'})`,
+          details: `${meta.label} এর API কী নিরাপদে সংরক্ষণ করা হয়েছে (${maskedLast4 || 'masked'})`,
           ipAddress: getRequestClientIp(req),
         },
         isEnvPreview
@@ -2501,7 +2634,7 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         ok: true,
         provider: providerKey,
         configured: Boolean(saved.hasKey),
-        maskedKey: saved.maskedKey || '••••',
+        maskedKey: isCustomEngineKey(providerKey) ? maskedLast4 : saved.maskedKey || '••••',
         updatedAt: saved.updatedAt,
       });
     } catch (err: any) {
@@ -2514,16 +2647,22 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const providerKey = String(req.body?.provider || 'kenax_default').trim();
       const model = String(req.body?.model || '').trim();
       const inlineKey = String(req.body?.apiKey || '').trim();
+      const providerTypeHint = typeof req.body?.providerType === 'string' ? req.body.providerType : undefined;
+      const engineNameHint = typeof req.body?.engineName === 'string' ? req.body.engineName : undefined;
       const customApiEndpoint = validateSafeExternalEndpoint(req.body?.customApiEndpoint);
-      const meta = PROVIDER_BRAIN_IDS[providerKey];
+      const meta = resolveProviderMeta(providerKey, providerTypeHint, engineNameHint);
       if (!meta) return res.status(400).json({ ok: false, message: 'Invalid AI provider.' });
 
+      const existingBrain = isCustomEngineKey(providerKey)
+        ? store.listBrains().find((b) => b.id === meta.id)
+        : undefined;
       const savedKey = store.getBrainSecretKey(meta.id);
       const envKey =
-        !isReplyPoolSlot(providerKey) && providerKey !== PHOTO_VISION_SLOT && meta.envKey
+        !isReplyPoolSlot(providerKey) && providerKey !== PHOTO_VISION_SLOT && meta.envKey && !isCustomEngineKey(providerKey)
           ? String(process.env[meta.envKey] || '').trim()
           : '';
       const resolvedKey = inlineKey || savedKey || envKey;
+      const resolvedEndpoint = customApiEndpoint || validateSafeExternalEndpoint(existingBrain?.baseUrl);
       if (providerKey === PHOTO_VISION_SLOT && !resolvedKey) {
         return res.json({
           ok: false,
@@ -2532,10 +2671,12 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           engineLabel: meta.label,
         });
       }
-      if (isReplyPoolSlot(providerKey) && !resolvedKey) {
+      if ((isReplyPoolSlot(providerKey) || isCustomEngineKey(providerKey)) && !resolvedKey) {
         return res.json({
           ok: false,
-          message: 'এই স্লটে কোনো API কী সংরক্ষিত নেই',
+          message: isCustomEngineKey(providerKey)
+            ? 'এই ইঞ্জিনে কোনো API কী সংরক্ষিত নেই'
+            : 'এই স্লটে কোনো API কী সংরক্ষিত নেই',
           latencyMs: 0,
           engineLabel: meta.label,
         });
@@ -2543,9 +2684,11 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
 
       const result = await runProviderProbe({
         providerKey,
+        providerTypeHint,
+        engineNameHint,
         model,
         apiKey: resolvedKey,
-        customApiEndpoint,
+        customApiEndpoint: resolvedEndpoint,
         promptText: 'Reply with OK',
         maxTokens: 16,
       });

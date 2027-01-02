@@ -18,11 +18,10 @@ import {
   formatMessengerInboxTime,
   getInboxConversationPreview,
   INBOX_SORT_OPTIONS,
-  isConversationAiHandling,
-  isConversationHumanHandling,
   resolveConversationLastActivityMs,
   type InboxSortKey,
 } from '../../../lib/inboxSortFilterHelpers';
+import { resolveCustomerPresence } from '../../../lib/inboxPresenceAndTime';
 import { toBanglaDigits } from '../../../utils/formatters';
 import { CustomerAvatar } from '../../chat/CustomerAvatar';
 
@@ -205,28 +204,30 @@ export interface InboxConversationRowProps {
   conv: ChatBotConversation;
   isSelected: boolean;
   isRecentlyUpdated?: boolean;
+  isCustomerTyping?: boolean;
   onSelect: (conv: ChatBotConversation) => void;
 }
 
 export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.memo(
-  ({ conv, isSelected, isRecentlyUpdated = false, onSelect }) => {
+  ({ conv, isSelected, isRecentlyUpdated = false, isCustomerTyping = false, onSelect }) => {
     const unreadCount = Math.max(0, Number(conv.unreadCount || 0) || 0);
     const isUnread = unreadCount > 0;
-    const isHuman = isConversationHumanHandling(conv);
-    const isAi = !isHuman && isConversationAiHandling(conv);
     const convChannel = resolveConversationChannel(conv);
     const displayName = resolveCustomerDisplayName(conv);
     const preview = getInboxConversationPreview(conv);
     const lastActivityMs = resolveConversationLastActivityMs(conv);
     const timeLabel = formatMessengerInboxTime(lastActivityMs);
+    const presence = resolveCustomerPresence(conv);
 
     return (
       <button
         type="button"
         data-testid={`chat-conv-row-${conv.id}`}
         data-unread={isUnread ? 'true' : 'false'}
+        data-active={presence.isActive ? 'true' : 'false'}
         data-last-activity-ms={String(lastActivityMs)}
         data-no-translate="true"
+        title={presence.tooltipBn || undefined}
         onClick={() => onSelect(conv)}
         className={`group w-full min-h-[72px] text-left px-3.5 py-3 border-b border-[#EEF2F7] dark:border-slate-800/80 flex items-center gap-3.5 transition-colors duration-150 motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40 ${
           isSelected
@@ -245,6 +246,8 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
           size="lg"
           showChannelBadge
           unread={false}
+          active={presence.isActive}
+          activeTooltip={presence.tooltipBn}
           loading="lazy"
           className="shrink-0"
         />
@@ -285,39 +288,57 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
           <div className="flex items-center justify-between gap-2 mt-1">
             <div
               className={`flex items-center gap-1 min-w-0 text-[13px] leading-snug ${
-                isUnread
-                  ? 'font-semibold text-[#0F172A] dark:text-white'
-                  : 'font-normal text-[#64748B] dark:text-slate-400'
+                isCustomerTyping
+                  ? 'font-semibold text-[#0F766E] dark:text-teal-400'
+                  : isUnread
+                    ? 'font-semibold text-[#0F172A] dark:text-white'
+                    : 'font-normal text-[#64748B] dark:text-slate-400'
               }`}
             >
-              {preview.prefix && (
+              {isCustomerTyping ? (
                 <span
-                  className={`shrink-0 ${
-                    isUnread
-                      ? 'font-bold text-[#0F172A] dark:text-slate-100'
-                      : 'font-medium text-[#475569] dark:text-slate-300'
-                  }`}
+                  data-testid={`chat-conv-typing-${conv.id}`}
+                  className="inline-flex items-center gap-1.5 min-w-0"
                 >
-                  {preview.prefix}
+                  <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-bounce [animation-delay:0.15s]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-bounce [animation-delay:0.3s]" />
+                  </span>
+                  <span className="truncate">লিখছেন...</span>
                 </span>
+              ) : (
+                <>
+                  {preview.prefix && (
+                    <span
+                      className={`shrink-0 ${
+                        isUnread
+                          ? 'font-bold text-[#0F172A] dark:text-slate-100'
+                          : 'font-medium text-[#475569] dark:text-slate-300'
+                      }`}
+                    >
+                      {preview.prefix}
+                    </span>
+                  )}
+                  {preview.mediaKind === 'voice' && (
+                    <Mic className="w-3.5 h-3.5 text-[#EA580C] shrink-0" aria-hidden="true" />
+                  )}
+                  {preview.mediaKind === 'photo' && (
+                    <ImageIcon className="w-3.5 h-3.5 text-[#EA580C] shrink-0" aria-hidden="true" />
+                  )}
+                  {preview.mediaKind === 'file' && (
+                    <FileText className="w-3.5 h-3.5 text-[#0F766E] shrink-0" aria-hidden="true" />
+                  )}
+                  {preview.mediaKind === 'product' && (
+                    <ShoppingBag className="w-3.5 h-3.5 text-[#B23A55] shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate">{preview.text}</span>
+                </>
               )}
-              {preview.mediaKind === 'voice' && (
-                <Mic className="w-3.5 h-3.5 text-[#EA580C] shrink-0" aria-hidden="true" />
-              )}
-              {preview.mediaKind === 'photo' && (
-                <ImageIcon className="w-3.5 h-3.5 text-[#EA580C] shrink-0" aria-hidden="true" />
-              )}
-              {preview.mediaKind === 'file' && (
-                <FileText className="w-3.5 h-3.5 text-[#0F766E] shrink-0" aria-hidden="true" />
-              )}
-              {preview.mediaKind === 'product' && (
-                <ShoppingBag className="w-3.5 h-3.5 text-[#B23A55] shrink-0" aria-hidden="true" />
-              )}
-              <span className="truncate">{preview.text}</span>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {isUnread && (
+            {isUnread && (
+              <div className="flex items-center shrink-0">
                 <span
                   data-testid={`chat-conv-unread-badge-${conv.id}`}
                   aria-label={`${toBanglaDigits(unreadCount)}টি অপঠিত মেসেজ`}
@@ -325,25 +346,8 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
                 >
                   {unreadCount > 99 ? '৯৯+' : toBanglaDigits(unreadCount)}
                 </span>
-              )}
-              {isHuman ? (
-                <span
-                  data-testid={`chat-conv-handler-dot-${conv.id}`}
-                  data-handler="human"
-                  title="মানুষ হ্যান্ডেল"
-                  aria-label="মানুষ হ্যান্ডেল"
-                  className="w-2 h-2 rounded-full bg-[#EA580C] shrink-0"
-                />
-              ) : isAi ? (
-                <span
-                  data-testid={`chat-conv-handler-dot-${conv.id}`}
-                  data-handler="ai"
-                  title="AI সক্রিয়"
-                  aria-label="AI সক্রিয়"
-                  className="w-2 h-2 rounded-full bg-[#0F766E] shrink-0"
-                />
-              ) : null}
-            </div>
+              </div>
+            )}
           </div>
 
           {(conv.customerBlocked || conv.isBlockedIp) && (

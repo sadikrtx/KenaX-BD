@@ -19,11 +19,15 @@ import {
 } from 'lucide-react';
 import type {
   AiBrainConfig,
+  AiChannelRoutingConfig,
   AiRotationEngineKey,
+  AutoButtonRuleCategory,
+  AutoButtonRuleConfig,
   ChatBotAutoHandoverConfig,
   ChatBotProfileConfig,
   ChatBotProfileTemplateTabs,
   ChatBotWorkingHoursConfig,
+  CustomAiEngineConfig,
   EngineEnabledMap,
   Product,
   SiteSettings,
@@ -65,9 +69,11 @@ import {
 } from '../../../lib/chatBotApiClient';
 import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
+import { EngineRoutingStudioSection } from './EngineRoutingStudioSection';
 import { PhotoVisionKeySection } from './PhotoVisionKeySection';
 import { ReplyKeyPoolSection } from './ReplyKeyPoolSection';
 import { MessengerButtonsSection } from './MessengerButtonsSection';
+import { AutoButtonRulesSection } from './AutoButtonRulesSection';
 import { WhatsAppCatalogStatusCard } from './WhatsAppCatalogStatusCard';
 
 export interface ChatBotSettingsDraft {
@@ -82,6 +88,8 @@ export interface ChatBotSettingsDraft {
   aiBotActiveBrainId: string;
   aiBotProfiles: Record<string, ChatBotProfileConfig>;
   engineEnabled: EngineEnabledMap;
+  customAiEngines: CustomAiEngineConfig[];
+  aiChannelRouting: AiChannelRoutingConfig;
 }
 
 interface ChatBotSettingsPanelProps {
@@ -126,6 +134,9 @@ interface ChatBotSettingsPanelProps {
   onSaveReplyKeyPool?: (nextPool: import('../../../types').ReplyKeyPoolEntry[]) => Promise<boolean>;
   onSaveMessengerButtons?: (
     nextConfig: import('../../../types').MessengerButtonsConfig
+  ) => Promise<boolean>;
+  onSaveAutoButtonRules?: (
+    nextRules: Record<AutoButtonRuleCategory, AutoButtonRuleConfig>
   ) => Promise<boolean>;
 }
 
@@ -364,6 +375,7 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   onDeleteEngineConnection,
   onSaveReplyKeyPool,
   onSaveMessengerButtons,
+  onSaveAutoButtonRules,
 }) => {
   const storeChannels = useMemo(() => resolveStoreProfileChannels(siteSettings), [siteSettings]);
 
@@ -1905,6 +1917,21 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
                       : 'বন্ধ'}
                   </dd>
                 </div>
+                <div className="py-2.5 flex items-center justify-between gap-3">
+                  <dt className="text-slate-600 dark:text-slate-400 font-medium">
+                    রাউটিং মোড
+                  </dt>
+                  <dd
+                    data-testid="summary-routing-mode-value"
+                    className="font-semibold text-[#0F766E] dark:text-teal-300 text-right"
+                  >
+                    {draft.aiChannelRouting?.mode === 'per_channel_single'
+                      ? 'প্রতি চ্যানেলে ১টি'
+                      : draft.aiChannelRouting?.mode === 'per_channel_pool'
+                        ? 'প্রতি চ্যানেলে পুল'
+                        : 'গ্লোবাল রোটেশন'}
+                  </dd>
+                </div>
               </dl>
             </div>
           </div>
@@ -1912,6 +1939,49 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
 
         {/* LEFT MAIN COLUMN (~62% on desktop >=1100px, SECOND on mobile) */}
         <div className="order-2 min-[1100px]:order-1 min-w-0 space-y-6">
+          {/* 0. UNLIMITED ENGINES & PER-CHANNEL ROUTING STUDIO (Prompt 148) */}
+          <EngineRoutingStudioSection
+            brains={brains}
+            aiKeyStatuses={aiKeyStatuses}
+            engineCooldowns={engineCooldowns}
+            engineEnabled={engineEnabled}
+            customAiEngines={draft.customAiEngines || []}
+            aiChannelRouting={draft.aiChannelRouting}
+            onUpdateCustomEnginesAndRouting={(next) => {
+              setJustSaved(false);
+              setSaveError(null);
+              onChangeDraft((prev) => ({
+                ...prev,
+                ...(next.customAiEngines !== undefined
+                  ? { customAiEngines: next.customAiEngines }
+                  : {}),
+                ...(next.aiChannelRouting !== undefined
+                  ? { aiChannelRouting: next.aiChannelRouting }
+                  : {}),
+              }));
+            }}
+            onToggleCoreEngine={onToggleEngineEnabled}
+            togglingCoreKey={togglingEngineKey}
+            onDeleteCoreEngineConnection={onDeleteEngineConnection}
+            onFocusCoreEngine={(coreId) => {
+              const targetBrainId =
+                coreId === 'xadik_ai'
+                  ? 'brain-xadik-ai'
+                  : coreId === 'gemini'
+                    ? 'brain-gemini'
+                    : 'brain-kenax-default';
+              userToggledAccordionRef.current = true;
+              setOpenAccordion(`engine:${targetBrainId}`);
+              window.setTimeout(() => {
+                sectionRefs.current[`engine:${targetBrainId}`]?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'center',
+                });
+              }, 80);
+            }}
+            onRefreshOverview={onRefreshOverview}
+          />
+
           {/* 1. PRIMARY ENGINES (3 Rich Rows: XADIK AI, Google Gemini, KenaX Built-in) */}
           <section className="space-y-3" aria-label="প্রধান ইঞ্জিন">
             <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
@@ -2211,6 +2281,14 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
               siteSettings={siteSettings}
               currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
               onSave={onSaveMessengerButtons}
+            />
+          )}
+
+          {/* 2C-2. AUTO-BUTTON RULES — Category-triggered automatic buttons */}
+          {onSaveAutoButtonRules && (
+            <AutoButtonRulesSection
+              siteSettings={siteSettings}
+              onSaveAutoButtonRules={onSaveAutoButtonRules}
             />
           )}
 

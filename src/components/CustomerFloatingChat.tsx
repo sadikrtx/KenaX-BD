@@ -37,12 +37,14 @@ import { ChatOfferCard } from './chat/ChatOfferCard';
 import { normalizeMessageOfferCards } from '../lib/chatBotOfferCards';
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { buildBackendApiUrl } from '../lib/appEnv';
+import { ChatMessageButtons } from './chat/ChatMessageButtons';
 import {
   captureCustomerMemoryApi,
   ensureServerClockCalibrated,
   recordBotOrderLink,
   flagConversationHumanRequest,
   logStorefrontChatExchangeToBackend,
+  sendCustomerTypingSignal,
   syncInboundXadikMerchantEvents,
 } from '../lib/chatBotApiClient';
 import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper';
@@ -160,10 +162,17 @@ import {
   pruneSeenIdSet,
   setCustomerChatSoundEnabled,
 } from '../lib/chatNotificationSound';
+import type { ChatMessageButtonItem } from '../types';
 import {
   normalizeAutoHandoverConfig,
   resolveAutoAiHandoverState,
 } from '../lib/chatAutoHandover';
+import { isTypingSignalActive, TYPING_TTL_MS } from '../lib/chatTypingAndPresence';
+import {
+  isValidButtonOpenUrl,
+  resolveAutoButtonsForBotReply,
+  sanitizeMessageButtons,
+} from '../lib/chatButtonSets';
 
 interface CustomerFloatingChatProps {
   currentCustomer: CustomerRecord | null;
@@ -220,6 +229,9 @@ interface ChatMessage {
   productCards?: any[];
   offerCard?: any;
   offerCards?: any[];
+  buttons?: ChatMessageButtonItem[];
+  buttonSetId?: string;
+  buttonSetName?: string;
   productSectionTitle?: string;
   productTitleChips?: string[];
   categoryChips?: string[];
@@ -672,6 +684,24 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     return undefined;
   });
   const [isHumanTakeoverActive, setIsHumanTakeoverActive] = useState(false);
+  const [staffTypingState, setStaffTypingState] = useState<{ active: boolean; atMs: number | null }>({
+    active: false,
+    atMs: null,
+  });
+  const [serverAiGenerating, setServerAiGenerating] = useState(false);
+
+  useEffect(() => {
+    if (!staffTypingState.active || !staffTypingState.atMs) return;
+    const remaining = staffTypingState.atMs + TYPING_TTL_MS + 40 - Date.now();
+    if (remaining <= 0) {
+      setStaffTypingState({ active: false, atMs: null });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setStaffTypingState({ active: false, atMs: null });
+    }, remaining);
+    return () => window.clearTimeout(timer);
+  }, [staffTypingState]);
   const setServerConversationId = (nextId: string | undefined) => {
     setServerConversationIdState(nextId);
     if (typeof window === 'undefined') return;
@@ -788,6 +818,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const cleanStaffName = isStaff ? 'সাপোর্ট টিম' : undefined;
       const msgCards = normalizeMessageProductCards(m);
       const msgOfferCards = normalizeMessageOfferCards(m);
+      const msgButtons = sanitizeMessageButtons(m.buttons);
       const rawQuote = resolveMessageQuote(m);
       const mappedQuote = rawQuote ? normalizeStorefrontQuoteSender(rawQuote) : undefined;
       const mappedReactions = normalizeMessageReactions(m);
@@ -809,6 +840,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         ...(msgOfferCards.length > 0
           ? { offerCard: msgOfferCards[0], offerCards: msgOfferCards }
           : {}),
+        ...(msgButtons.length > 0 ? { buttons: msgButtons } : {}),
+        ...(m.buttonSetId ? { buttonSetId: String(m.buttonSetId) } : {}),
+        ...(m.buttonSetName ? { buttonSetName: String(m.buttonSetName) } : {}),
         ...(m.productSectionTitle ? { productSectionTitle: String(m.productSectionTitle) } : {}),
         ...(mappedQuote ? { replyTo: mappedQuote, replyToMessageId: mappedQuote.messageId } : {}),
         ...(mappedReactions.length > 0 ? { messageReactions: mappedReactions } : {}),
@@ -827,6 +861,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 (Array.isArray(x.productCards) && x.productCards.length > 0) ||
                 (Array.isArray(x.suggestedProducts) && x.suggestedProducts.length > 0) ||
                 (Array.isArray(x.offerCards) && x.offerCards.length > 0) ||
+                (Array.isArray(x.buttons) && x.buttons.length > 0) ||
                 Boolean(x.offerCard))
           )
         );
@@ -899,6 +934,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               mergedCards.length > 0 && existingCards.length === 0;
             const nextSectionTitle =
               incoming.productSectionTitle || existing.productSectionTitle;
+            const nextButtons =
+              incoming.buttons && incoming.buttons.length > 0
+                ? incoming.buttons
+                : existing.buttons;
+            const buttonsChanged =
+              JSON.stringify(nextButtons || []) !== JSON.stringify(existing.buttons || []);
             const rawMergedQuote = incoming.replyTo || existing.replyTo;
             const nextReplyTo = rawMergedQuote
               ? normalizeStorefrontQuoteSender(rawMergedQuote)
@@ -924,6 +965,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               nextSourceLabel !== existing.sourceBotLabel ||
               nextSeq !== existing.seq ||
               cardsNewlyAdded ||
+              buttonsChanged ||
               quoteChanged ||
               reactionsChanged ||
               receiptChanged ||
@@ -941,6 +983,13 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                 staffName: incoming.staffName || existing.staffName,
                 ...(mergedCards.length > 0
                   ? { suggestedProducts: mergedCards, productCards: mergedCards }
+                  : {}),
+                ...(nextButtons && nextButtons.length > 0 ? { buttons: nextButtons } : {}),
+                ...(incoming.buttonSetId || existing.buttonSetId
+                  ? { buttonSetId: incoming.buttonSetId || existing.buttonSetId }
+                  : {}),
+                ...(incoming.buttonSetName || existing.buttonSetName
+                  ? { buttonSetName: incoming.buttonSetName || existing.buttonSetName }
                   : {}),
                 ...(nextSectionTitle ? { productSectionTitle: nextSectionTitle } : {}),
                 ...(nextReplyTo ? { replyTo: nextReplyTo, replyToMessageId: nextReplyTo.messageId } : {}),
@@ -965,6 +1014,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         return sorted;
       });
 
+      if (newlyAddedStaff) {
+        setStaffTypingState({ active: false, atMs: null });
+      }
       if (newlyAddedStaff && isPoll) {
         if (activeChatModal === 'none' && widgetUnreadEnabled) {
           setHasUnread(true);
@@ -979,6 +1031,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       if (conv) {
         const nextTakeover = Boolean(conv.humanTakeover);
         setIsHumanTakeoverActive((prev) => (prev === nextTakeover ? prev : nextTakeover));
+        const staffTypingNow = isTypingSignalActive(conv, 'staff', Date.now());
+        const parsedStaffAt =
+          typeof conv.staffTypingAt === 'number'
+            ? conv.staffTypingAt
+            : Date.parse(String(conv.staffTypingAt || '')) || Date.now();
+        setStaffTypingState((prev) => {
+          const nextAt = staffTypingNow ? parsedStaffAt : null;
+          if (prev.active === staffTypingNow && prev.atMs === nextAt) return prev;
+          return { active: staffTypingNow, atMs: nextAt };
+        });
+        if (typeof conv.aiGenerating === 'boolean') {
+          setServerAiGenerating(conv.aiGenerating);
+        }
         if (conv.messages?.length) {
           mergeThreadMessages(conv.messages, true);
           const hasIncomingSupport = conv.messages.some((m) => m.sender !== 'customer');
@@ -1054,6 +1119,23 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
             prev === payload.humanTakeover ? prev : payload.humanTakeover
           );
         }
+        if (
+          typeof payload?.staffTyping === 'boolean' ||
+          payload?.staffTypingAt !== undefined
+        ) {
+          const pollStaffActive = isTypingSignalActive(payload, 'staff', Date.now());
+          const pollStaffAt =
+            typeof payload?.staffTypingAt === 'number'
+              ? payload.staffTypingAt
+              : Date.parse(String(payload?.staffTypingAt || '')) || Date.now();
+          setStaffTypingState({
+            active: pollStaffActive,
+            atMs: pollStaffActive ? pollStaffAt : null,
+          });
+        }
+        if (typeof payload?.aiGenerating === 'boolean') {
+          setServerAiGenerating(payload.aiGenerating);
+        }
         const hasPayloadMessages = Array.isArray(payload?.messages) && payload.messages.length > 0;
         if (payload?.found || payload?.exists || hasPayloadMessages) {
           if (hasPayloadMessages) {
@@ -1093,6 +1175,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
               messages: hasPayloadMessages ? payload.messages : existingLocal?.messages || [],
               createdAt: existingLocal?.createdAt || getCalibratedNowIso(),
               updatedAt: payload?.serverTime || getCalibratedNowIso(),
+              staffTyping: payload?.staffTyping,
+              staffTypingAt: payload?.staffTypingAt,
+              aiGenerating: payload?.aiGenerating,
               isTest: isPreviewEnvironment(),
             });
           }
@@ -1265,6 +1350,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       customWelcome ||
       `আসসালামু আলাইকুম স্যার! **${safeStoreName}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
     const welcomeIso = getCalibratedNowIso();
+    const initialWelcomeAutoBtns = resolveAutoButtonsForBotReply({
+      category: 'greeting',
+      replyText: initialWelcomeText,
+      siteSettings,
+      meta: { isWelcome: true },
+    });
     return [
       {
         id: `welcome-${Date.now()}`,
@@ -1276,6 +1367,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         seq: 0,
         timestamp: formatDhakaTime(welcomeIso),
         status: 'read',
+        ...(initialWelcomeAutoBtns?.buttons?.length
+          ? {
+              buttons: initialWelcomeAutoBtns.buttons,
+              buttonSetId: initialWelcomeAutoBtns.buttonSetId,
+            }
+          : {}),
       },
     ];
   });
@@ -1321,7 +1418,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     }
   }, [aiMessages, customerSoundEnabled]);
 
-  // Sync un-interacted welcome bubble text when active engine / XADIK state changes
+  // Sync un-interacted welcome bubble text when active engine / XADIK / auto-buttons state changes
   useEffect(() => {
     setAiMessages((prev) => {
       if (prev.length !== 1 || !prev[0]?.id?.startsWith('welcome-')) return prev;
@@ -1330,10 +1427,18 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         customWelcome ||
         `আসসালামু আলাইকুম স্যার! **${safeStoreName}**-তে আপনাকে স্বাগতম। আমি আপনার ব্যক্তিগত শপিং অ্যাসিস্ট্যান্ট **${botName}**।\n\nআজ আপনাকে কীভাবে সহায়তা করতে পারি বলুন? আপনি কি কোনো নির্দিষ্ট পণ্য সম্পর্কে জানতে চান নাকি আমাদের আকর্ষণীয় কালেকশন দেখতে চান?`;
       const nowTime = formatDhakaTime();
+      const nextAutoWelcome = resolveAutoButtonsForBotReply({
+        category: 'greeting',
+        replyText: nextWelcomeText,
+        siteSettings,
+        meta: { isWelcome: true },
+      });
+      const nextWelcomeBtns = nextAutoWelcome?.buttons || [];
       if (
         prev[0].text === nextWelcomeText &&
         prev[0].sourceBot === effectiveProviderKey &&
-        prev[0].timestamp === nowTime
+        prev[0].timestamp === nowTime &&
+        JSON.stringify(prev[0].buttons || []) === JSON.stringify(nextWelcomeBtns)
       ) {
         return prev;
       }
@@ -1344,10 +1449,18 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           sourceBot: effectiveProviderKey,
           sourceBotLabel: effectiveSourceLabel,
           timestamp: nowTime,
+          buttons: nextWelcomeBtns.length > 0 ? nextWelcomeBtns : undefined,
+          buttonSetId: nextAutoWelcome?.buttonSetId,
         },
       ];
     });
-  }, [safeStoreName, botName, effectiveProviderKey, effectiveSourceLabel, siteSettings.aiAssistantSettings?.welcomeMessage]);
+  }, [
+    safeStoreName,
+    botName,
+    effectiveProviderKey,
+    effectiveSourceLabel,
+    siteSettings,
+  ]);
 
   const [aiInput, setAiInput] = useState('');
   const [pendingReplyQuote, setPendingReplyQuote] = useState<MessageQuoteSnapshot | null>(null);
@@ -2197,6 +2310,17 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     [handleSelectProductForOrder]
   );
 
+  const resolveStorefrontTypingConvId = useCallback(() => {
+    if (serverConversationId) return serverConversationId;
+    const rawPhone =
+      currentCustomer?.mobile ||
+      currentCustomer?.phone ||
+      orderCustomerMobile ||
+      '';
+    const canon = canonicalizeBdPhone(rawPhone);
+    return canon ? getUnifiedConversationByPhone(canon)?.id : undefined;
+  }, [serverConversationId, currentCustomer?.mobile, currentCustomer?.phone, orderCustomerMobile]);
+
   // Helper for Order Status Bangla details
   const getStatusBanglaDetails = (status: string = 'pending') => {
     const s = String(status).toLowerCase();
@@ -2330,6 +2454,10 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
   const handleSendAiMessage = async (customText?: string, explicitTargetProduct?: any) => {
     const textToSend = (customText || aiInput).trim();
     if (!textToSend || isAiThinking) return;
+    const typingConvId = resolveStorefrontTypingConvId();
+    if (typingConvId) {
+      void sendCustomerTypingSignal({ conversationId: typingConvId, isTyping: false });
+    }
     const normQuickKey = textToSend.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
     const tapNowMs = Date.now();
     if (
@@ -2672,6 +2800,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         const botMsgId = `ai-b-${botMsgMs}`;
         const botMsgTsIso = new Date(botMsgMs).toISOString();
         const ruleCardSnapshots = toProductCardSnapshots(suggestedProds, 6);
+        const ruleAutoButtons = resolveAutoButtonsForBotReply({
+          userText: textToSend,
+          replyText: ruleMatch.replyText,
+          siteSettings,
+          meta: {
+            isOrder: isOrderOrProductQuery || ruleCardSnapshots.length > 0,
+            ruleId: ruleMatch.matchedRule?.id,
+            ruleActionType: ruleMatch.actionType,
+          },
+        });
         const botMsg: ChatMessage = {
           id: botMsgId,
           sender: 'bot',
@@ -2682,6 +2820,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           actionLinks: actionLinks.length > 0 ? actionLinks : undefined,
           suggestedProducts: ruleCardSnapshots.length > 0 ? ruleCardSnapshots : undefined,
           productCards: ruleCardSnapshots.length > 0 ? ruleCardSnapshots : undefined,
+          ...(ruleAutoButtons?.buttons?.length
+            ? {
+                buttons: ruleAutoButtons.buttons,
+                buttonSetId: ruleAutoButtons.buttonSetId,
+              }
+            : {}),
         };
 
         const rawRulePhone = currentCustomer?.mobile || currentCustomer?.phone || orderCustomerMobile || '';
@@ -2709,6 +2853,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           isTest: isPreviewEnvironment(),
           suggestedProducts: ruleCardSnapshots.length > 0 ? ruleCardSnapshots : undefined,
           suggestedProductIds: ruleCardSnapshots.length > 0 ? ruleCardSnapshots.map((c) => c.id) : undefined,
+          ...(ruleAutoButtons?.buttons?.length
+            ? {
+                botButtons: ruleAutoButtons.buttons,
+                buttonSetId: ruleAutoButtons.buttonSetId,
+              }
+            : {}),
           ...(activeReplyQuote ? { customerReplyTo: activeReplyQuote } : {}),
           ...(aiAutoReactionEntry ? { customerAiReaction: aiAutoReactionEntry } : {}),
         });
@@ -2734,6 +2884,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           isTest: isPreviewEnvironment(),
           suggestedProducts: ruleCardSnapshots.length > 0 ? ruleCardSnapshots : undefined,
           suggestedProductIds: ruleCardSnapshots.length > 0 ? ruleCardSnapshots.map((c) => c.id) : undefined,
+          ...(ruleAutoButtons?.buttons?.length
+            ? {
+                botButtons: ruleAutoButtons.buttons,
+                buttonSetId: ruleAutoButtons.buttonSetId,
+              }
+            : {}),
         })
           .then((backendConvId) => {
             if (backendConvId && backendConvId !== serverConversationId) {
@@ -3486,6 +3642,14 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const finalCardSnapshots = toProductCardSnapshots(suggestedProds, 6);
       const finalCardIds = finalCardSnapshots.length > 0 ? finalCardSnapshots.map((c) => c.id) : undefined;
       const botMsgId = `ai-b-${exchangeTsMs}`;
+      const aiAutoButtons = resolveAutoButtonsForBotReply({
+        userText: textToSend,
+        replyText: botReply,
+        siteSettings,
+        meta: {
+          isOrder: isOrderOrProductQuery || finalCardSnapshots.length > 0 || Boolean(finalOrderData),
+        },
+      });
       const botMsg: ChatMessage = {
         id: botMsgId,
         sender: 'bot',
@@ -3502,6 +3666,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         actionLinks,
         quickReplies: dynamicQuickReplies.length > 0 ? dynamicQuickReplies : undefined,
         orderData: finalOrderData,
+        ...(aiAutoButtons?.buttons?.length
+          ? {
+              buttons: aiAutoButtons.buttons,
+              buttonSetId: aiAutoButtons.buttonSetId,
+            }
+          : {}),
       };
 
       const rawExchangePhone =
@@ -3550,6 +3720,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         isTest: isPreviewEnvironment(),
         suggestedProducts: finalCardSnapshots.length > 0 ? finalCardSnapshots : undefined,
         suggestedProductIds: finalCardIds,
+        ...(aiAutoButtons?.buttons?.length
+          ? {
+              botButtons: aiAutoButtons.buttons,
+              buttonSetId: aiAutoButtons.buttonSetId,
+            }
+          : {}),
       });
       if (!serverConversationId && savedConvId) {
         setServerConversationId(savedConvId);
@@ -3630,6 +3806,12 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
           isTest: isPreviewEnvironment(),
           suggestedProducts: finalCardSnapshots.length > 0 ? finalCardSnapshots : undefined,
           suggestedProductIds: finalCardIds,
+          ...(aiAutoButtons?.buttons?.length
+            ? {
+                botButtons: aiAutoButtons.buttons,
+                buttonSetId: aiAutoButtons.buttonSetId,
+              }
+            : {}),
         }).then((backendConvId) => {
           if (backendConvId && backendConvId !== serverConversationId) {
             setServerConversationId(backendConvId);
@@ -4976,6 +5158,33 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                         </div>
                       );
                     })()}
+                    {msg.sender !== 'customer' && Array.isArray(msg.buttons) && msg.buttons.length > 0 && (
+                      <ChatMessageButtons
+                        buttons={msg.buttons}
+                        mode="storefront"
+                        disabled={isAiThinking}
+                        onReplyText={(btn) => {
+                          void handleSendAiMessage(btn.replyText || btn.label);
+                        }}
+                        onOrderForm={(btn) => {
+                          const targetProd =
+                            (btn.productId
+                              ? catalogPoolRef.current.find((p) => String(p.id) === String(btn.productId))
+                              : null) ||
+                            activeOrderProduct ||
+                            lastActiveOrderProduct ||
+                            catalogPoolRef.current[0] ||
+                            null;
+                          if (targetProd) {
+                            handleSelectProductForOrder(targetProd);
+                          } else if (isValidButtonOpenUrl(btn.url)) {
+                            window.location.assign(String(btn.url).trim());
+                          } else {
+                            void handleSendAiMessage('আমি একটি পণ্য অর্ডার করতে চাই');
+                          }
+                        }}
+                      />
+                    )}
                     <div className={`flex items-center gap-1.5 mt-0.5 px-1 ${msg.sender === 'customer' ? 'justify-end' : 'justify-start'}`}>
                       <span className="text-[9px] text-slate-400">{msg.timestamp}</span>
                       {msg.sender === 'customer' && msg.id === latestCustomerOutgoingId && (
@@ -5698,12 +5907,19 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   );
                 })()}
 
-                {isAiThinking && (
-                  <div className="flex items-center gap-2 p-2.5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-fit text-xs text-slate-500 dark:text-slate-300 shadow-sm">
+                {(isAiThinking || serverAiGenerating || staffTypingState.active) && (
+                  <div
+                    data-testid="storefront-typing-indicator"
+                    className="flex items-center gap-2 p-2.5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-fit text-xs text-slate-600 dark:text-slate-300 shadow-sm"
+                  >
                     <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
                     <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:0.2s]" />
                     <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:0.4s]" />
-                    <span className="text-[11px] font-medium">{botName} ভাবছে...</span>
+                    <span className="text-[11px] font-medium">
+                      {staffTypingState.active
+                        ? 'সাপোর্ট টিম লিখছেন...'
+                        : `${botName} লিখছেন...`}
+                    </span>
                   </div>
                 )}
                 </div>
@@ -5913,7 +6129,26 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                   ref={aiInputRef}
                   type="text"
                   value={aiInput}
-                  onChange={(e) => setAiInput(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAiInput(val);
+                    const convId = resolveStorefrontTypingConvId();
+                    if (convId) {
+                      void sendCustomerTypingSignal({
+                        conversationId: convId,
+                        isTyping: val.trim().length > 0,
+                      });
+                    }
+                  }}
+                  onBlur={() => {
+                    const convId = resolveStorefrontTypingConvId();
+                    if (convId) {
+                      void sendCustomerTypingSignal({
+                        conversationId: convId,
+                        isTyping: false,
+                      });
+                    }
+                  }}
                   onKeyDown={(e) => e.key === 'Enter' && handleSendAiMessage()}
                   placeholder={
                     selectedLanguage === 'en'

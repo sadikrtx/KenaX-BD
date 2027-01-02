@@ -1,4 +1,5 @@
 import type { Coupon, Product, SiteSettings } from '../types';
+import { findProductBySlugOrId } from '../utils/urlRouter';
 
 export const MESSENGER_ORDER_FORM_PATH = '/order-form';
 export const MAX_ORDER_FORM_QTY = 20;
@@ -69,7 +70,9 @@ export function buildOrderFormUrl(
 export function parseOrderFormParams(search: string): OrderFormQueryParams {
   const raw = String(search || '').replace(/^\?/, '');
   const p = new URLSearchParams(raw);
-  const product = String(p.get('product') || p.get('productId') || p.get('p') || '').trim();
+  const product = String(
+    p.get('product') || p.get('productId') || p.get('p') || p.get('slug') || p.get('id') || ''
+  ).trim();
   const variant = String(p.get('variant') || '').trim() || undefined;
   let color = String(p.get('color') || p.get('colour') || '').trim() || undefined;
   let size = String(p.get('size') || '').trim() || undefined;
@@ -99,22 +102,60 @@ export function parseOrderFormParams(search: string): OrderFormQueryParams {
   return { product, variant, color, size, qty, coupon, conv, channel, src };
 }
 
+/**
+ * Resolves a product from URL parameter (accepts product ID, explicit slug, name-derived slug, or SKU).
+ */
+export function resolveOrderFormProduct<T extends Product>(
+  productParam: string,
+  products: T[]
+): T | null {
+  const active = (Array.isArray(products) ? products : []).filter(
+    (p) => p && p.id && p.status !== 'draft' && (p as any).status !== 'archived'
+  );
+  const q = String(productParam || '').trim();
+  if (!q) return null;
+  return findProductBySlugOrId(q, active) || null;
+}
+
 export function resolveOrderFormDeliveryCharge(
   area: OrderFormArea,
   siteSettings?: Partial<SiteSettings> | null
 ): number {
-  const insideRaw = Number(
-    (siteSettings as any)?.insideDhakaDeliveryCharge ??
-      (siteSettings as any)?.deliveryChargeInsideDhaka ??
-      (siteSettings as any)?.shippingCostInsideDhaka ??
-      70
+  const s = (siteSettings || {}) as any;
+  const rawZones = Array.isArray(s.deliveryZones) ? s.deliveryZones : [];
+  const insideZone = rawZones.find(
+    (z: any) =>
+      z &&
+      (z.id === 'inside_dhaka' || String(z.name || '').toLowerCase().includes('inside dhaka'))
   );
-  const outsideRaw = Number(
-    (siteSettings as any)?.outsideDhakaDeliveryCharge ??
-      (siteSettings as any)?.deliveryChargeOutsideDhaka ??
-      (siteSettings as any)?.shippingCostOutsideDhaka ??
-      130
+  const outsideZone = rawZones.find(
+    (z: any) =>
+      z &&
+      (z.id === 'outside_dhaka' || String(z.name || '').toLowerCase().includes('outside dhaka'))
   );
+
+  const insideCandidate =
+    s.insideDhakaDeliveryCharge ??
+    (insideZone && Number.isFinite(Number(insideZone.charge)) ? insideZone.charge : undefined) ??
+    s.insideDhakaDeliveryFee ??
+    s.deliveryInsideDhaka ??
+    s.deliveryChargeInsideDhaka ??
+    s.shippingCostInsideDhaka ??
+    s.deliveryCharges?.insideDhaka ??
+    70;
+
+  const outsideCandidate =
+    s.outsideDhakaDeliveryCharge ??
+    (outsideZone && Number.isFinite(Number(outsideZone.charge)) ? outsideZone.charge : undefined) ??
+    s.outsideDhakaDeliveryFee ??
+    s.deliveryOutsideDhaka ??
+    s.deliveryChargeOutsideDhaka ??
+    s.shippingCostOutsideDhaka ??
+    s.deliveryCharges?.outsideDhaka ??
+    130;
+
+  const insideRaw = Number(insideCandidate);
+  const outsideRaw = Number(outsideCandidate);
   const inside = Number.isFinite(insideRaw) && insideRaw >= 0 ? Math.round(insideRaw) : 70;
   const outside = Number.isFinite(outsideRaw) && outsideRaw >= 0 ? Math.round(outsideRaw) : 130;
   return area === 'inside_dhaka' ? inside : outside;

@@ -187,17 +187,17 @@ async function run() {
   // 6. UI structural invariants
   const panelSrc = read('src/components/admin/chatbot/ChatBotConversationsPanel.tsx');
   assert.ok(panelSrc.includes("...MESSAGE_CHANNEL_ORDER, 'comments'"), 'কমেন্ট icon must be in the same channel row');
-  assert.ok(panelSrc.includes('grid-cols-8'), 'Channel row must hold all 8 icons including কমেন্ট');
+  assert.ok(panelSrc.includes('chat-message-channel-row') && panelSrc.includes('কমেন্ট'), 'Channel row must hold all channels including labelled কমেন্ট');
   assert.ok(panelSrc.includes('data-testid="inbox-header-count-pill"'), 'Header count pill beside title missing');
   assert.ok(!panelSrc.includes('টি কথোপকথন`'), 'Old second-line count text must be removed');
   assert.ok(!panelSrc.includes('<span>ফিল্টার</span>') && !panelSrc.includes('ফিল্টার\n'), 'Old grey Filters box must be removed');
-  assert.ok(panelSrc.includes('overflow-x-auto no-scrollbar'), 'Row 4 status strip must scroll horizontally');
+  assert.ok(panelSrc.includes('flex-wrap items-center gap-1 py-0.5'), 'Row 4 status strip must wrap cleanly so all chips stay visible');
   assert.ok(panelSrc.includes('placeholder={\n                    isCommentsView') && panelSrc.includes('কাস্টমার, ফোন বা মেসেজ খুঁজুন...'), 'Search placeholder missing');
 
   const primSrc = read('src/components/admin/chatbot/InboxSortAndRowPrimitives.tsx');
   assert.ok(primSrc.includes('size="lg"'), 'Conversation rows must use larger avatar');
   assert.ok(primSrc.includes('text-[15px]'), 'Customer name must be 15px');
-  assert.ok(primSrc.includes('chat-conv-handler-dot-'), 'AI/মানুষ tiny status dot missing');
+  assert.ok(!primSrc.includes('chat-conv-handler-dot-'), 'Prompt 141 removes AI/human dots from inbox rows');
   assert.ok(primSrc.includes('border-b border-[#EEF2F7]'), 'Clean hairline divider missing');
   assert.ok(!primSrc.includes('border-l-[3px]'), 'Old thick left border should be gone');
 

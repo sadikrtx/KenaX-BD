@@ -15,12 +15,11 @@ import {
 } from 'lucide-react';
 import { KenaXLogo } from './KenaXLogo';
 import { Category, Product, SiteSettings } from '../types';
-import { saveNewsletterSubscriber } from '../lib/firebase';
 import { useLanguage } from '../context/LanguageContext';
 import { countProductsForCategory } from '../utils/storefrontHelpers';
 import { getVisibleStorefrontCategories } from '../utils/categoryTaxonomy';
 import { DEFAULT_STORE_POLICIES } from '../data/defaultPolicies';
-import { getStorefrontFooterPolicies } from '../utils/policyRichTextEngine';
+import { getStorefrontFooterPoliciesLite as getStorefrontFooterPolicies } from '../utils/policySlugHelper';
 import { OfficialSocialIcons } from './OfficialSocialIcons';
 import { FooterPaymentMarks } from './FooterPaymentMarks';
 import {
@@ -117,8 +116,11 @@ export const Footer: React.FC<FooterProps> = React.memo(({
         }, 1200);
       });
 
+      const fbPromise = import('../lib/firebase').then((m) =>
+        m.saveNewsletterSubscriber(cleanEmail, 'footer')
+      );
       await Promise.race([
-        Promise.allSettled([serverPromise, saveNewsletterSubscriber(cleanEmail, 'footer')]),
+        Promise.allSettled([serverPromise, fbPromise]),
         timeoutPromise,
       ]);
       setStatus('success');

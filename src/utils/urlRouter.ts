@@ -28,6 +28,7 @@ export type ParsedRouteKind =
   | 'register'
   | 'cart'
   | 'checkout'
+  | 'order-form'
   | 'order-success'
   | 'product'
   | 'category'
@@ -331,6 +332,31 @@ export function parseStorefrontRoute(
       kind: 'order-success',
       isLegacyQuery: urlView === 'order-success',
       canonicalRedirectPath: urlView === 'order-success' ? '/order-success' : null,
+    };
+  }
+
+  // 3b. Messenger / Webview Order Form (/order-form or ?view=order-form)
+  // Must run BEFORE landing-page and product checks so ?product=<slug|id> never redirects to /product/...
+  if (lowerPath === '/order-form' || urlView === 'order-form') {
+    const formProduct =
+      (params.get('product') ||
+        params.get('productId') ||
+        params.get('p') ||
+        params.get('slug') ||
+        params.get('id') ||
+        '').trim() || null;
+    let canonicalRedirectPath: string | null = null;
+    if (lowerPath !== '/order-form') {
+      const nextParams = new URLSearchParams(params);
+      nextParams.delete('view');
+      const qs = nextParams.toString();
+      canonicalRedirectPath = `/order-form${qs ? `?${qs}` : ''}`;
+    }
+    return {
+      kind: 'order-form',
+      productSlug: formProduct,
+      isLegacyQuery: lowerPath !== '/order-form' && urlView === 'order-form',
+      canonicalRedirectPath,
     };
   }
 

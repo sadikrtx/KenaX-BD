@@ -1,6 +1,4 @@
 import { Order, Product, StockLog, StockMovementType } from '../types';
-import { addNotificationToDB } from '../lib/firebase';
-import { getWhatsAppSettingsFromDB, sendWhatsAppReply } from '../lib/whatsappService';
 import {
   classifyStockStatus,
   getEffectivePhysicalStock,
@@ -612,6 +610,7 @@ export async function triggerLowStockAlertIfCrossed(params: {
 
   let notificationCreated = false;
   try {
+    const { addNotificationToDB } = await import('../lib/firebase');
     await addNotificationToDB({
       type: 'stock',
       title,
@@ -630,6 +629,7 @@ export async function triggerLowStockAlertIfCrossed(params: {
   // through `sendWhatsAppReply` to the pinned admin number without building a second alert system.
   let whatsappDispatched = false;
   try {
+    const { getWhatsAppSettingsFromDB, sendWhatsAppReply } = await import('../lib/whatsappService');
     const waSettings = await getWhatsAppSettingsFromDB();
     if (waSettings?.enabled && waSettings.pinnedAdminNumber && waSettings.autoSendToPinnedAdmin !== false) {
       const res = await sendWhatsAppReply({

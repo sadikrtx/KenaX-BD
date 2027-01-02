@@ -45,6 +45,10 @@ import {
   resolveActiveTemplateId,
   resolveTemplateSettingsMap,
 } from './storefrontTemplates.ts';
+import {
+  normalizeAiChannelRouting,
+  normalizeCustomAiEngines,
+} from '../lib/channelEngineRouting.ts';
 
 /**
  * Ensures any raw or saved SiteSettings object is completely safe and sound,
@@ -418,6 +422,27 @@ export function sanitizeSiteSettings(raw: any, customLogoFallback?: string): Sit
   withAuthorizedIdentity.midPromoBanners = resolveMidPromoBannersList(withAuthorizedIdentity);
   withAuthorizedIdentity.activeStorefrontTemplateId = resolveActiveTemplateId(withAuthorizedIdentity);
   withAuthorizedIdentity.storefrontTemplateSettings = resolveTemplateSettingsMap(withAuthorizedIdentity);
+
+  if (raw.customAiEngines !== undefined) {
+    const cleanCustomEngines = normalizeCustomAiEngines(raw.customAiEngines);
+    withAuthorizedIdentity.customAiEngines = cleanCustomEngines;
+    if (raw.aiChannelRouting !== undefined) {
+      withAuthorizedIdentity.aiChannelRouting = normalizeAiChannelRouting(
+        raw.aiChannelRouting,
+        [
+          { id: 'xadik_ai' },
+          { id: 'gemini' },
+          { id: 'kenax' },
+          ...cleanCustomEngines.map((e) => ({ id: e.id })),
+        ]
+      );
+    }
+  } else if (raw.aiChannelRouting !== undefined) {
+    withAuthorizedIdentity.aiChannelRouting = normalizeAiChannelRouting(
+      raw.aiChannelRouting,
+      [{ id: 'xadik_ai' }, { id: 'gemini' }, { id: 'kenax' }]
+    );
+  }
 
   return withAuthorizedIdentity as SiteSettings;
 }

@@ -56,18 +56,18 @@
   ],
   "paymentInstructionsNotice": "Please verify all transaction details and send correct amount to avoid order delays.",
   "heroSideBanner": {
-    "bgType": "gradient",
-    "title": "Cash on Delivery Nationwide",
-    "footerText": "100% Guaranteed",
     "buttonText": "Order Now",
-    "bgImage": "",
     "buttonVariant": "secondary",
-    "showButton": true,
+    "bgType": "gradient",
     "tagText": "Nationwide Delivery",
+    "bgImage": "",
     "buttonLink": "shop",
-    "description": "Order directly to your doorstep, inspect your package, and pay safely upon delivery anywhere in Bangladesh.",
+    "bgColor": "from-sky-700 via-blue-800 to-slate-900",
+    "footerText": "100% Guaranteed",
     "enabled": true,
-    "bgColor": "from-sky-700 via-blue-800 to-slate-900"
+    "description": "Order directly to your doorstep, inspect your package, and pay safely upon delivery anywhere in Bangladesh.",
+    "title": "Cash on Delivery Nationwide",
+    "showButton": true
   },
   "aiBotName": "KenaX AI Bot",
   "steadfastWebhookEnabled": false,
@@ -75,171 +75,171 @@
   "whatsappSuperAdminNumber": "01887713212",
   "advertiserSettings": {
     "meta": {
-      "status": "partial",
-      "additionalPixelIds": [],
-      "catalogUpdateFrequency": "hourly",
       "datasetId": "1860090335274653",
-      "enabled": true,
+      "additionalPixelIds": [],
+      "testEventCode": "TEST94136",
+      "pixelId": "1860090335274653",
+      "excludeAdminStaffTraffic": true,
+      "capiEnabled": true,
+      "apiVersion": "v19.0",
+      "hasCapiToken": true,
+      "capiTokenLast4": "erer",
+      "catalogFeedEnabled": true,
       "catalogBrandFallback": "KenaX BD",
+      "status": "partial",
+      "domainVerification": "",
+      "catalogUpdateFrequency": "hourly",
       "events": {
-        "initiateCheckout": true,
-        "purchase": true,
         "contact": true,
         "pageView": true,
-        "addToCart": true,
         "viewContent": true,
-        "search": true
-      },
-      "testEventCode": "TEST94136",
-      "enableAdvancedMatching": true,
-      "capiEnabled": true,
-      "capiTokenLast4": "erer",
-      "domainVerification": "",
-      "pixelId": "1860090335274653",
-      "catalogFeedEnabled": true,
-      "hasCapiToken": true,
-      "excludeAdminStaffTraffic": true,
-      "apiVersion": "v19.0"
-    },
-    "tiktok": {
-      "appId": "",
-      "events": {
-        "viewContent": false,
-        "contact": false,
-        "purchase": false,
-        "search": false,
-        "initiateCheckout": false,
-        "completeRegistration": false,
-        "addToCart": false,
-        "pageView": false
+        "purchase": true,
+        "addToCart": true,
+        "search": true,
+        "initiateCheckout": true
       },
       "enabled": true,
-      "apiVersion": "v1.3",
-      "status": "connected",
-      "catalogBrandFallback": "KenaX BD",
-      "additionalPixelIds": [],
-      "catalogUpdateFrequency": "hourly",
-      "pixelId": "DCQDKD3C77U8UQDTDI3G",
-      "catalogFeedEnabled": true,
-      "testEventCode": "",
       "enableAdvancedMatching": true
     },
     "google": {
-      "gtmContainerId": "",
-      "googleAdsConversionId": "AW-16462478261",
       "enabled": true,
-      "googleAdsPurchaseLabel": "5jFnCNuw-5IZELX39ak9",
-      "googleAdsBeginCheckoutLabel": "vyq5CKy2tdgdELX39ak9",
-      "ga4MeasurementId": "G-KDV8ZLYXZS",
       "enableEnhancedEcommerce": true,
+      "gtmContainerId": "",
+      "googleAdsBeginCheckoutLabel": "vyq5CKy2tdgdELX39ak9",
       "events": {
-        "viewItemList": true,
-        "generateLead": true,
+        "removeFromCart": true,
         "selectItem": true,
         "search": true,
-        "addToCart": true,
-        "viewItem": true,
-        "purchase": true,
-        "pageView": true,
-        "addPaymentInfo": true,
         "beginCheckout": true,
-        "removeFromCart": true,
-        "signUp": true
+        "viewItem": true,
+        "addPaymentInfo": true,
+        "pageView": true,
+        "purchase": true,
+        "viewItemList": true,
+        "signUp": true,
+        "addToCart": true,
+        "generateLead": true
       },
+      "googleAdsPurchaseLabel": "5jFnCNuw-5IZELX39ak9",
       "googleAdsViewItemLabel": "Pz63CK-2tdgdELX39ak9",
+      "ga4MeasurementId": "G-KDV8ZLYXZS",
       "enableEnhancedConversions": true,
-      "googleAdsAddToCartLabel": "-SbCCKm2tdgdELX39ak9"
+      "googleAdsAddToCartLabel": "-SbCCKm2tdgdELX39ak9",
+      "googleAdsConversionId": "AW-16462478261"
+    },
+    "tiktok": {
+      "testEventCode": "",
+      "pixelId": "DCQDKD3C77U8UQDTDI3G",
+      "catalogBrandFallback": "KenaX BD",
+      "additionalPixelIds": [],
+      "apiVersion": "v1.3",
+      "enabled": true,
+      "status": "connected",
+      "catalogFeedEnabled": true,
+      "appId": "",
+      "events": {
+        "viewContent": false,
+        "completeRegistration": false,
+        "initiateCheckout": false,
+        "addToCart": false,
+        "contact": false,
+        "pageView": false,
+        "purchase": false,
+        "search": false
+      },
+      "catalogUpdateFrequency": "hourly",
+      "enableAdvancedMatching": true
     }
   },
   "autoUpdateOrderStatusFromWebhook": true,
   "courierKhataData": {
-    "claims": [],
     "profiles": {
-      "pathao": {
-        "defaultCourierFeeInside": 65,
-        "alertThreshold": 50000,
-        "defaultCourierFeeOutside": 130,
-        "zoneRates": {
-          "outside_dhaka": 130,
-          "inside_dhaka": 65,
-          "sub_dhaka": 105
-        },
-        "hubName": "Pathao গুলশান / তেজগাঁও হাব",
-        "courierId": "pathao",
-        "returnFeePerOrder": 30,
-        "starRating": 4,
-        "defaultCourierFeeSub": 105,
-        "hubAddress": "তেজগাঁও শিল্প এলাকা, ঢাকা",
-        "codPercentage": 1,
-        "hubPhone": "09610-003030",
-        "privateNote": "ঢাকার ভেতরে দ্রুত ডেলিভারির জন্য উপযোগী।"
-      },
       "redx": {
-        "codPercentage": 1,
-        "hubPhone": "09610-007339",
-        "courierId": "redx",
         "defaultCourierFeeOutside": 125,
-        "defaultCourierFeeSub": 100,
-        "starRating": 4,
-        "privateNote": "জেলা পর্যায়ে কভারেজ ভালো।",
-        "zoneRates": {
-          "sub_dhaka": 100,
-          "outside_dhaka": 125,
-          "inside_dhaka": 60
-        },
-        "hubAddress": "তেজগাঁও, ঢাকা",
-        "defaultCourierFeeInside": 60,
         "returnFeePerOrder": 0,
         "hubName": "RedX তেজগাঁও সেন্ট্রাল হাব",
-        "alertThreshold": 40000
-      },
-      "steadfast": {
-        "courierId": "steadfast",
-        "privateNote": "দ্রুত COD পেমেন্ট ও প্যাকজি এপিআই সংযুক্ত।",
-        "defaultCourierFeeInside": 60,
-        "alertThreshold": 50000,
         "codPercentage": 1,
+        "hubAddress": "তেজগাঁও, ঢাকা",
         "defaultCourierFeeSub": 100,
-        "defaultCourierFeeOutside": 120,
-        "hubAddress": "ঢাকা মেট্রো হাব",
-        "hubPhone": "09678-045045",
-        "starRating": 5,
-        "hubName": "SteadFast মিরপুর / মেইন হাব",
-        "returnFeePerOrder": 0,
         "zoneRates": {
-          "outside_dhaka": 120,
           "sub_dhaka": 100,
-          "inside_dhaka": 60
-        }
+          "inside_dhaka": 60,
+          "outside_dhaka": 125
+        },
+        "alertThreshold": 40000,
+        "hubPhone": "09610-007339",
+        "defaultCourierFeeInside": 60,
+        "courierId": "redx",
+        "starRating": 4,
+        "privateNote": "জেলা পর্যায়ে কভারেজ ভালো।"
       },
       "carrybee": {
-        "privateNote": "বিকল্প কুরিয়ার পার্টনার।",
-        "courierId": "carrybee",
-        "defaultCourierFeeInside": 60,
-        "returnFeePerOrder": 0,
-        "defaultCourierFeeSub": 95,
-        "alertThreshold": 30000,
-        "hubPhone": "",
         "defaultCourierFeeOutside": 120,
-        "starRating": 3,
+        "defaultCourierFeeInside": 60,
         "hubAddress": "ঢাকা",
+        "privateNote": "বিকল্প কুরিয়ার পার্টনার।",
+        "alertThreshold": 30000,
+        "defaultCourierFeeSub": 95,
+        "starRating": 3,
+        "hubPhone": "",
         "zoneRates": {
-          "outside_dhaka": 120,
+          "inside_dhaka": 60,
           "sub_dhaka": 95,
+          "outside_dhaka": 120
+        },
+        "codPercentage": 1,
+        "returnFeePerOrder": 0,
+        "hubName": "Carrybee ঢাকা হাব",
+        "courierId": "carrybee"
+      },
+      "pathao": {
+        "defaultCourierFeeSub": 105,
+        "hubName": "Pathao গুলশান / তেজগাঁও হাব",
+        "zoneRates": {
+          "sub_dhaka": 105,
+          "inside_dhaka": 65,
+          "outside_dhaka": 130
+        },
+        "returnFeePerOrder": 30,
+        "starRating": 4,
+        "courierId": "pathao",
+        "privateNote": "ঢাকার ভেতরে দ্রুত ডেলিভারির জন্য উপযোগী।",
+        "defaultCourierFeeInside": 65,
+        "alertThreshold": 50000,
+        "hubPhone": "09610-003030",
+        "defaultCourierFeeOutside": 130,
+        "hubAddress": "তেজগাঁও শিল্প এলাকা, ঢাকা",
+        "codPercentage": 1
+      },
+      "steadfast": {
+        "defaultCourierFeeInside": 60,
+        "hubAddress": "ঢাকা মেট্রো হাব",
+        "hubPhone": "09678-045045",
+        "defaultCourierFeeOutside": 120,
+        "hubName": "SteadFast মিরপুর / মেইন হাব",
+        "courierId": "steadfast",
+        "defaultCourierFeeSub": 100,
+        "zoneRates": {
+          "sub_dhaka": 100,
+          "outside_dhaka": 120,
           "inside_dhaka": 60
         },
-        "hubName": "Carrybee ঢাকা হাব",
-        "codPercentage": 1
+        "starRating": 5,
+        "privateNote": "দ্রুত COD পেমেন্ট ও প্যাকজি এপিআই সংযুক্ত।",
+        "alertThreshold": 50000,
+        "codPercentage": 1,
+        "returnFeePerOrder": 0
       }
     },
+    "claims": [],
+    "settlements": [],
     "orderLedgerMap": {
       "KB-404403": {
-        "orderId": "KB-404403",
+        "rtoReceivedBack": true,
         "rtoReceivedAt": "2026-11-23T17:47:38.582Z",
-        "rtoReceivedBack": true
+        "orderId": "KB-404403"
       }
-    },
-    "settlements": []
+    }
   },
   "heroFeatures": [
     {
@@ -270,95 +270,10 @@
   "privacyPolicy": "## 1. Information We Collect\nAt KenaX BD, we value your trust and privacy. When you visit our website, place an order, or create an account, we collect only the necessary personal information to process and fulfill your orders smoothly:\n- **Contact & Identification Data**: Your full name, delivery address, mobile number, and email address (optional).\n- **Order & Transaction Data**: Purchased items, delivery address details, order total, payment method (Cash on Delivery, bKash, Nagad, Rocket), and transaction reference numbers.\n- **Technical & Device Information**: Browser storage used strictly to keep your shopping cart, language preference, and wishlist working smoothly.\n\n## 2. How We Use Your Information\nWe use your information solely for legitimate store operations:\n- To verify, pack, and deliver your orders accurately to your doorstep.\n- To send order confirmations, dispatch notices, courier tracking details, and delivery updates.\n- To prevent duplicate or fraudulent orders and ensure reliable Cash on Delivery service.\n- To provide prompt customer support and process approved exchanges, returns, or refunds.\n\n## 3. Data Protection & Sharing\n- We **NEVER** sell, rent, or trade your personal information to any third-party marketing companies.\n- Your delivery details (name, address, phone number) are shared strictly with our authorized courier partners (such as Steadfast Courier, Pathao, and RedX) solely to deliver your parcel.\n- Mobile financial transactions (bKash, Nagad, Rocket) are verified by transaction ID only; we never ask for or store your private PINs or OTPs.\n\n## 4. Security & Storage\nWe use industry-standard SSL/TLS encryption, hashed passwords, and role-based access control to keep your personal details safe.\n\n## 5. Contact Us Regarding Your Privacy\nIf you have any questions or wish to request data updates or deletion, contact our team at:\n- **Email**: kenaxbd@gmail.com\n- **Phone / WhatsApp**: +880 1887-713212\n- **Address**: Tangail, Bangladesh.",
   "fraudAlertThresholdPercent": 70,
   "courierCredentials": {
-    "khataData": {
-      "settlements": [],
-      "claims": [],
-      "orderLedgerMap": {
-        "KB-404403": {
-          "rtoReceivedBack": true,
-          "rtoReceivedAt": "2026-11-23T17:47:38.582Z",
-          "orderId": "KB-404403"
-        }
-      },
-      "profiles": {
-        "carrybee": {
-          "privateNote": "বিকল্প কুরিয়ার পার্টনার।",
-          "hubName": "Carrybee ঢাকা হাব",
-          "defaultCourierFeeSub": 95,
-          "courierId": "carrybee",
-          "defaultCourierFeeOutside": 120,
-          "codPercentage": 1,
-          "hubPhone": "",
-          "defaultCourierFeeInside": 60,
-          "starRating": 3,
-          "zoneRates": {
-            "inside_dhaka": 60,
-            "sub_dhaka": 95,
-            "outside_dhaka": 120
-          },
-          "alertThreshold": 30000,
-          "returnFeePerOrder": 0,
-          "hubAddress": "ঢাকা"
-        },
-        "steadfast": {
-          "defaultCourierFeeOutside": 120,
-          "returnFeePerOrder": 0,
-          "alertThreshold": 50000,
-          "defaultCourierFeeInside": 60,
-          "zoneRates": {
-            "sub_dhaka": 100,
-            "inside_dhaka": 60,
-            "outside_dhaka": 120
-          },
-          "privateNote": "দ্রুত COD পেমেন্ট ও প্যাকজি এপিআই সংযুক্ত।",
-          "hubAddress": "ঢাকা মেট্রো হাব",
-          "hubPhone": "09678-045045",
-          "courierId": "steadfast",
-          "codPercentage": 1,
-          "hubName": "SteadFast মিরপুর / মেইন হাব",
-          "defaultCourierFeeSub": 100,
-          "starRating": 5
-        },
-        "pathao": {
-          "alertThreshold": 50000,
-          "courierId": "pathao",
-          "codPercentage": 1,
-          "defaultCourierFeeInside": 65,
-          "hubPhone": "09610-003030",
-          "defaultCourierFeeOutside": 130,
-          "defaultCourierFeeSub": 105,
-          "privateNote": "ঢাকার ভেতরে দ্রুত ডেলিভারির জন্য উপযোগী।",
-          "returnFeePerOrder": 30,
-          "zoneRates": {
-            "sub_dhaka": 105,
-            "outside_dhaka": 130,
-            "inside_dhaka": 65
-          },
-          "starRating": 4,
-          "hubAddress": "তেজগাঁও শিল্প এলাকা, ঢাকা",
-          "hubName": "Pathao গুলশান / তেজগাঁও হাব"
-        },
-        "redx": {
-          "courierId": "redx",
-          "returnFeePerOrder": 0,
-          "privateNote": "জেলা পর্যায়ে কভারেজ ভালো।",
-          "defaultCourierFeeOutside": 125,
-          "defaultCourierFeeInside": 60,
-          "hubPhone": "09610-007339",
-          "alertThreshold": 40000,
-          "codPercentage": 1,
-          "hubName": "RedX তেজগাঁও সেন্ট্রাল হাব",
-          "hubAddress": "তেজগাঁও, ঢাকা",
-          "starRating": 4,
-          "defaultCourierFeeSub": 100,
-          "zoneRates": {
-            "inside_dhaka": 60,
-            "outside_dhaka": 125,
-            "sub_dhaka": 100
-          }
-        }
-      }
-    },
+    "pathaoClientId": "",
+    "carrybeeBaseUrl": "https://api.carrybee.com/v1",
+    "lastSavedAt": "2026-11-23T17:29:07.822Z",
+    "pathaoUsername": "",
     "weightTiers": [
       {
         "minKg": 0,
@@ -382,16 +297,10 @@
         "extraFee": 40
       }
     ],
-    "pathaoBaseUrl": "https://api-hermes.pathao.com",
-    "weightTierEnabled": false,
-    "pathaoUsername": "",
-    "zoneDefaultCouriers": {},
-    "lastSavedAt": "2026-11-23T17:29:07.822Z",
-    "steadfastBaseUrl": "https://portal.packzy.com/api/v1",
-    "carrybeeClientId": "",
     "verifications": {},
+    "carrybeeClientId": "",
+    "weightTierEnabled": false,
     "redxBaseUrl": "https://openapi.redx.com.bd/v1.0.0-beta",
-    "carrybeeBaseUrl": "https://api.carrybee.com/v1",
     "subDhakaAreas": [
       "Savar",
       "Keraniganj",
@@ -415,6 +324,100 @@
       "গাজীপুর",
       "টঙ্গী"
     ],
+    "zoneDefaultCouriers": {},
+    "pathaoStoreId": "",
+    "carrybeeStoreId": "",
+    "steadfastBaseUrl": "https://portal.packzy.com/api/v1",
+    "pathaoBaseUrl": "https://api-hermes.pathao.com",
+    "khataData": {
+      "orderLedgerMap": {
+        "KB-404403": {
+          "rtoReceivedAt": "2026-11-23T17:47:38.582Z",
+          "rtoReceivedBack": true,
+          "orderId": "KB-404403"
+        }
+      },
+      "settlements": [],
+      "claims": [],
+      "profiles": {
+        "steadfast": {
+          "zoneRates": {
+            "sub_dhaka": 100,
+            "outside_dhaka": 120,
+            "inside_dhaka": 60
+          },
+          "defaultCourierFeeOutside": 120,
+          "hubAddress": "ঢাকা মেট্রো হাব",
+          "returnFeePerOrder": 0,
+          "hubName": "SteadFast মিরপুর / মেইন হাব",
+          "privateNote": "দ্রুত COD পেমেন্ট ও প্যাকজি এপিআই সংযুক্ত।",
+          "courierId": "steadfast",
+          "defaultCourierFeeSub": 100,
+          "codPercentage": 1,
+          "defaultCourierFeeInside": 60,
+          "starRating": 5,
+          "hubPhone": "09678-045045",
+          "alertThreshold": 50000
+        },
+        "redx": {
+          "defaultCourierFeeOutside": 125,
+          "hubName": "RedX তেজগাঁও সেন্ট্রাল হাব",
+          "hubPhone": "09610-007339",
+          "hubAddress": "তেজগাঁও, ঢাকা",
+          "returnFeePerOrder": 0,
+          "privateNote": "জেলা পর্যায়ে কভারেজ ভালো।",
+          "defaultCourierFeeSub": 100,
+          "defaultCourierFeeInside": 60,
+          "codPercentage": 1,
+          "starRating": 4,
+          "courierId": "redx",
+          "alertThreshold": 40000,
+          "zoneRates": {
+            "sub_dhaka": 100,
+            "inside_dhaka": 60,
+            "outside_dhaka": 125
+          }
+        },
+        "carrybee": {
+          "returnFeePerOrder": 0,
+          "starRating": 3,
+          "courierId": "carrybee",
+          "hubAddress": "ঢাকা",
+          "codPercentage": 1,
+          "hubPhone": "",
+          "alertThreshold": 30000,
+          "zoneRates": {
+            "outside_dhaka": 120,
+            "inside_dhaka": 60,
+            "sub_dhaka": 95
+          },
+          "privateNote": "বিকল্প কুরিয়ার পার্টনার।",
+          "defaultCourierFeeOutside": 120,
+          "defaultCourierFeeSub": 95,
+          "defaultCourierFeeInside": 60,
+          "hubName": "Carrybee ঢাকা হাব"
+        },
+        "pathao": {
+          "privateNote": "ঢাকার ভেতরে দ্রুত ডেলিভারির জন্য উপযোগী।",
+          "hubPhone": "09610-003030",
+          "defaultCourierFeeInside": 65,
+          "hubAddress": "তেজগাঁও শিল্প এলাকা, ঢাকা",
+          "defaultCourierFeeSub": 105,
+          "hubName": "Pathao গুলশান / তেজগাঁও হাব",
+          "alertThreshold": 50000,
+          "codPercentage": 1,
+          "courierId": "pathao",
+          "returnFeePerOrder": 30,
+          "defaultCourierFeeOutside": 130,
+          "zoneRates": {
+            "outside_dhaka": 130,
+            "sub_dhaka": 105,
+            "inside_dhaka": 65
+          },
+          "starRating": 4
+        }
+      }
+    },
     "webhookLogs": [
       {
         "invoice": "KB-SAMPLE",
@@ -430,99 +433,97 @@
         "httpStatus": 200,
         "delivery_status": "Delivered"
       }
-    ],
-    "pathaoStoreId": "",
-    "pathaoClientId": "",
-    "carrybeeStoreId": ""
+    ]
   },
   "messengerLink": "https://m.me/kenaxbd",
   "seoSettings": {
-    "ogTitle": "KenaX BD - Fashion & Lifestyle Shopping in Bangladesh",
-    "metaDescription": "Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD.",
-    "ogImageAlt": "KenaX BD Logo",
-    "metaTitle": "KenaX BD - Fashion & Lifestyle Shopping in Bangladesh",
-    "twitterTitle": "",
-    "twitterCard": "summary_large_image",
-    "twitterImage": "",
-    "ogUrl": "https://gen-lang-client-0077501500.web.app/",
-    "twitterDescription": "",
-    "robotsFollow": true,
-    "ogLocale": "bn_BD",
-    "metaKeywords": "KenaX BD, kenaxbd, কেনা এক্স বিডি, fashion bangladesh, lifestyle shopping bd, online shopping bangladesh, cash on delivery bd",
-    "ogImage": "https://gen-lang-client-0077501500.web.app/logo.png",
-    "ogSiteName": "KenaX BD",
-    "ogDescription": "Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD.",
-    "ogType": "website",
     "googleSiteVerification": "oDWELWT2DC5Y0wsoDioQaSks9CW8jsZ-GEZy-wZcwDA",
+    "ogTitle": "KenaX BD - Fashion & Lifestyle Shopping in Bangladesh",
+    "ogSiteName": "KenaX BD",
+    "metaDescription": "Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD.",
+    "twitterCard": "summary_large_image",
+    "ogDescription": "Shop quality fashion, apparel, and lifestyle essentials in Bangladesh with fast Cash on Delivery across all 64 districts from KenaX BD.",
     "robotsIndex": true,
+    "twitterImage": "",
+    "ogLocale": "bn_BD",
+    "twitterDescription": "",
+    "updatedAt": "2026-11-26T09:37:26.656Z",
+    "robotsFollow": true,
+    "metaTitle": "KenaX BD - Fashion & Lifestyle Shopping in Bangladesh",
+    "ogImage": "https://gen-lang-client-0077501500.web.app/logo.png",
+    "twitterTitle": "",
+    "ogUrl": "https://gen-lang-client-0077501500.web.app/",
     "canonicalUrl": "https://gen-lang-client-0077501500.web.app/",
-    "updatedAt": "2026-11-26T09:37:26.656Z"
+    "ogImageAlt": "KenaX BD Logo",
+    "ogType": "website",
+    "metaKeywords": "KenaX BD, kenaxbd, কেনা এক্স বিডি, fashion bangladesh, lifestyle shopping bd, online shopping bangladesh, cash on delivery bd"
   },
   "announcementBarText": "সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি | হটলাইন: +880 1887-713212",
   "flashSaleBanner": {
+    "couponCode": "",
+    "countdownEnabled": false,
+    "badge": "CURATED COLLECTION",
+    "panelTheme": "warm_ivory",
     "mobileImage": "",
+    "textAlign": "left",
+    "discount": "SPECIAL DEALS",
+    "buttonLink": "shop",
+    "countdownEndAt": "",
+    "destinationValue": "shop",
+    "discountTag": "SPECIAL DEALS",
+    "scheduleEndAt": "",
+    "scheduleStartAt": "",
+    "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
+    "deviceTarget": "all",
+    "overlayOpacity": 45,
+    "destinationType": "shop",
+    "textColorPreset": "white",
+    "panelSide": "image_right",
+    "layout": "image_beside",
     "title": "Curated Fashion & Home Essentials Delivered Nationwide",
-    "subtitle": "Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.",
-    "enabled": true,
+    "customBgColor": "#0E6B5C",
     "focalPoint": {
       "y": 50,
       "x": 50
     },
-    "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
-    "discountTag": "SPECIAL DEALS",
     "textPosition": "center-left",
-    "scheduleEndAt": "",
-    "badge": "CURATED COLLECTION",
-    "customBgColor": "#0E6B5C",
-    "textAlign": "left",
-    "textColorPreset": "white",
-    "destinationLabel": "শপ",
-    "countdownEndAt": "",
-    "couponCode": "",
-    "destinationType": "shop",
-    "discount": "SPECIAL DEALS",
-    "destinationValue": "shop",
-    "customTextColor": "",
-    "deviceTarget": "all",
-    "panelTheme": "warm_ivory",
-    "overlayOpacity": 45,
-    "panelSide": "image_right",
+    "subtitle": "Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.",
     "bgPreset": "deep_teal",
-    "buttonText": "Shop Collection",
-    "countdownEnabled": false,
-    "buttonLink": "shop",
-    "layout": "image_beside",
-    "scheduleStartAt": ""
+    "enabled": true,
+    "customTextColor": "",
+    "destinationLabel": "শপ",
+    "buttonText": "Shop Collection"
   },
   "promoGrid": {
+    "updatedAt": "2026-12-18T06:31:47.644Z",
+    "layout": "classic_1_2",
+    "showOnMobile": true,
+    "sectionTitle": "",
     "placements": {
-      "tagFilterMode": "all",
-      "showOnShopPage": false,
-      "categoryPosition": "top_above_products",
-      "shopPosition": "between_categories_and_products",
-      "showOnHomepage": true,
-      "flashSalePosition": "top_below_countdown",
-      "selectedCategoryNames": [
-        "Electronics & Gadgets",
-        "Fashion & Clothing"
-      ],
-      "showOnTagPages": false,
-      "showOnCategoryPages": false,
-      "homepagePosition": "after_category_nav",
       "showOnFlashSalePage": false,
-      "tagPosition": "top_above_products",
-      "categoryFilterMode": "all",
+      "showOnHomepage": true,
+      "shopPosition": "between_categories_and_products",
+      "showOnCategoryPages": false,
+      "categoryPosition": "top_above_products",
+      "flashSalePosition": "top_below_countdown",
+      "homepagePosition": "after_category_nav",
+      "showOnTagPages": false,
       "selectedTags": [
         "Flash Sale",
         "Trending",
         "New Arrivals"
+      ],
+      "tagPosition": "top_above_products",
+      "showOnShopPage": false,
+      "tagFilterMode": "all",
+      "categoryFilterMode": "all",
+      "selectedCategoryNames": [
+        "Electronics & Gadgets",
+        "Fashion & Clothing"
       ]
     },
     "enabled": true,
-    "updatedAt": "2026-12-18T06:31:47.644Z",
-    "sectionTitle": "",
     "showOnDesktop": true,
-    "showOnMobile": true,
     "banners": [
       {
         "subtitle": "Curated Quality | Nationwide COD",
@@ -629,8 +630,7 @@
         "customTextColor": "",
         "title": "ঘরের জন্য সেরা"
       }
-    ],
-    "layout": "classic_1_2"
+    ]
   },
   "navigationItems": [
     {
@@ -778,24 +778,24 @@
   "aiBotAllowOrdering": true,
   "whatsappNumber": "01887713212",
   "storageSettings": {
-    "maxFileSizeMB": 5,
-    "googleDriveEnabled": true,
-    "allowedSellerPlans": [
+    "allowedResellerPlans": [
       "premium"
     ],
-    "individualResellerOverrides": {},
-    "cloudSellerUploadEnabled": false,
+    "cloudResellerUploadEnabled": false,
     "allowedFileTypes": [
       "image/jpeg",
       "image/png",
       "image/webp",
       "image/gif"
     ],
-    "individualSellerOverrides": {},
-    "allowedResellerPlans": [
+    "individualResellerOverrides": {},
+    "allowedSellerPlans": [
       "premium"
     ],
-    "cloudResellerUploadEnabled": false
+    "individualSellerOverrides": {},
+    "maxFileSizeMB": 5,
+    "cloudSellerUploadEnabled": false,
+    "googleDriveEnabled": true
   },
   "emailNotificationsEnabled": true,
   "pathaoStoreId": "",
@@ -1013,7 +1013,7 @@
         "titleEn": "Limited-Time Exclusive Deal for You!",
         "subtitle": "আমাদের যেকোনো ট্রেন্ডি স্মার্ট গ্যাজেট ও অ্যাক্সেসরিজ অর্ডারে উপভোগ করুন আকর্ষণীয় ক্যাশব্যাক ও ফ্ল্যাট ডিসকাউন্ট।",
         "title": "সীমিত সময়ের জন্য বিশেষ এক্সক্লুসিভ অফার!",
-        "viewsCount": 8,
+        "viewsCount": 9,
         "buttonText": "🛍️ এখনই অফারটি উপভোগ করুন",
         "enabled": true,
         "couponDiscountTextEn": "Up to 50% OFF",
@@ -1035,7 +1035,7 @@
         "customHighlightTitle": "⚡ অফার শেষ হতে বাকি:",
         "subtitle": "স্টক সীমিত! আপনার পছন্দের স্মার্ট ওয়াচ ও হেডফোন লুফে নিন সেরা মূল্যে ক্যাশ অন ডেলিভারিতে।",
         "buttonText": "⚡ ফ্ল্যাশ সেল পণ্যগুলো দেখুন",
-        "viewsCount": 2,
+        "viewsCount": 3,
         "titleEn": "Today’s Flash Deals Ending Very Soon!",
         "countdownHours": 12,
         "buttonTextEn": "⚡ View Flash Sale Items",
@@ -1096,24 +1096,24 @@
     "kenaxbd@gmail.com"
   ],
   "maintenanceMode": {
-    "expectedReturnAt": "2026-12-11T14:10:39.516Z",
-    "allowStaffBypass": true,
-    "scheduleStart": "",
-    "isSuggestedText": true,
-    "estimatedEndTime": "",
-    "enabled": false,
-    "scheduleEnd": "2026-12-11T14:10:39.516Z",
+    "currentSessionVisitCount": 0,
     "mode": "order_only",
     "bengaliMessage": "আপনাদের আরও ভালো অভিজ্ঞতা দিতে আমরা দোকানে সংক্ষিপ্ত কাজ করছি। খুব শীঘ্রই আমরা আবার ফিরছি — আমাদের সাথে থাকার জন্য ধন্যবাদ।",
-    "currentSessionVisitCount": 0,
+    "isSuggestedText": true,
+    "expectedReturnAt": "2026-12-11T14:10:39.516Z",
+    "scheduleStart": "",
+    "allowStaffBypass": true,
+    "estimatedEndTime": "",
     "title": "দোকানে কিছুক্ষণ রক্ষণাবেক্ষণের কাজ চলছে",
+    "scheduleEnd": "2026-12-11T14:10:39.516Z",
+    "enabled": false,
     "message": "আপনাদের আরও ভালো অভিজ্ঞতা দিতে আমরা দোকানে সংক্ষিপ্ত কাজ করছি। খুব শীঘ্রই আমরা আবার ফিরছি — আমাদের সাথে থাকার জন্য ধন্যবাদ।"
   },
   "productThumbnailPosition": "left",
   "announcementBarEnabled": false,
   "instagramUrl": "",
   "siteNameBn": "কেনাক্স বিডি",
-  "updatedAt": "2027-01-02T09:55:18.862Z",
+  "updatedAt": "2027-01-02T13:10:24.629Z",
   "heroSectionEnabled": true,
   "footerShowPayVerify": false,
   "supportHours": "সকাল ৯টা – রাত ১০টা",
@@ -1125,203 +1125,99 @@
   "emailFooterHotline": "+880 1887-713212",
   "emailFooterAddress": "Tangail, Bangladesh",
   "storePageBuilder": {
-    "orderSuccess": [
+    "productCard": {
+      "showName": true,
+      "showOriginalPriceAndDiscount": true,
+      "showRating": true,
+      "showPrice": true,
+      "showImage": true,
+      "showStockText": true,
+      "orderButtonLabel": "অর্ডার করুন",
+      "buttonMode": "both",
+      "cartButtonLabel": "কার্ট"
+    },
+    "checkout": [
       {
-        "useStoreNative": true,
-        "id": "success-headline",
-        "nameBn": "সাকসেস শিরোনাম",
-        "body": "ধন্যবাদ! আপনার অর্ডারটি আমরা পেয়ে গেছি।",
-        "typeLabelBn": "সাকসেস ব্লক",
-        "type": "success_headline",
+        "type": "checkout_name",
         "enabled": true,
-        "heading": "অর্ডার সফল হয়েছে!"
+        "nameBn": "নাম",
+        "mandatory": true,
+        "typeLabelBn": "আবশ্যিক ফিল্ড",
+        "id": "chk-name"
       },
       {
-        "useStoreNative": true,
-        "typeLabelBn": "সাকসেস ব্লক",
-        "nameBn": "ঘূর্ণায়মান বার্তা (সাকসেস কার্ড)",
-        "heading": "ঘূর্ণায়মান বার্তা",
+        "typeLabelBn": "আবশ্যিক ফিল্ড",
+        "nameBn": "ফোন",
+        "validateBdPhone": true,
+        "id": "chk-phone",
+        "type": "checkout_phone",
         "enabled": true,
-        "type": "success_rotating_messages",
-        "steps": [
-          "রিভিউ দিতে ভুলবেন না",
-          "অর্ডার ট্র্যাক করুন যেকোনো সময়",
-          "সাহায্যে কল করুন: 01887-713212",
-          "আবার স্বাগতম KenaX BD-তে"
-        ],
-        "id": "success-rotating-messages"
+        "mandatory": true
       },
       {
-        "typeLabelBn": "সাকসেস ব্লক",
         "enabled": true,
-        "heading": "অর্ডার আইডি",
-        "useStoreNative": true,
-        "id": "success-order-number",
-        "type": "success_order_number",
-        "nameBn": "অর্ডার নম্বর"
+        "mandatory": true,
+        "type": "checkout_address",
+        "typeLabelBn": "আবশ্যিক ফিল্ড",
+        "id": "chk-address",
+        "nameBn": "ঠিকানা"
       },
       {
-        "heading": "পেমেন্ট সারসংক্ষেপ",
-        "enabled": true,
-        "id": "success-payment-summary",
-        "useStoreNative": true,
-        "nameBn": "পেমেন্ট সারসংক্ষেপ",
-        "typeLabelBn": "সাকসেস ব্লক",
-        "type": "success_payment_summary"
-      },
-      {
-        "type": "success_delivery_eta",
-        "body": "",
-        "nameBn": "ডেলিভারি সময় (ETA)",
-        "heading": "সম্ভাব্য ডেলিভারি সময়",
         "enabled": false,
-        "useStoreNative": true,
-        "typeLabelBn": "সাকসেস ব্লক",
-        "id": "success-delivery-eta"
+        "id": "chk-division",
+        "typeLabelBn": "লোকেশন সিলেক্টর",
+        "type": "checkout_division",
+        "nameBn": "Division"
       },
       {
-        "nameBn": "প্রোডাক্টের তথ্য",
-        "useStoreNative": true,
-        "type": "success_product_info",
-        "id": "success-product-info",
-        "enabled": true,
-        "heading": "অর্ডারের বিবরণ",
-        "typeLabelBn": "সাকসেস ব্লক"
+        "enabled": false,
+        "nameBn": "District",
+        "id": "chk-district",
+        "typeLabelBn": "লোকেশন সিলেক্টর",
+        "type": "checkout_district"
       },
       {
-        "useStoreNative": true,
-        "id": "success-customer-info",
-        "type": "success_customer_info",
-        "nameBn": "কাস্টমারের তথ্য",
-        "enabled": true,
-        "heading": "গ্রাহকের তথ্য",
-        "typeLabelBn": "সাকসেস ব্লক"
+        "nameBn": "Thana",
+        "enabled": false,
+        "id": "chk-thana",
+        "type": "checkout_thana",
+        "typeLabelBn": "লোকেশন সিলেক্টর"
       },
       {
-        "type": "success_whats_next",
-        "heading": "এরপর কী হবে",
-        "nameBn": "\"এরপর কী হবে\" লেখা",
+        "nameBn": "অর্ডার নোট",
+        "typeLabelBn": "ঐচ্ছিক ফিল্ড",
         "enabled": true,
-        "steps": [
-          "১) আমরা কল করে আপনার অর্ডারটি নিশ্চিত করব",
-          "২) পণ্যটি প্যাক করে কুরিয়ারে পাঠিয়ে দেব",
-          "৩) পণ্য হাতে পেয়ে ডেলিভারি ম্যানকে টাকা পরিশোধ করুন"
-        ],
-        "useStoreNative": true,
-        "id": "success-whats-next",
-        "typeLabelBn": "সাকসেস ব্লক"
+        "id": "chk-order-note",
+        "type": "checkout_order_note"
       },
       {
-        "typeLabelBn": "বাটন",
-        "primaryButtonDest": "track",
-        "secondaryButtonDest": "shop",
-        "type": "success_buttons",
-        "buttonLabel": "অর্ডার ট্র্যাক করুন",
-        "useStoreNative": true,
-        "nameBn": "বাটনসমূহ",
-        "enabled": true,
-        "secondaryButtonLabel": "আরও শপিং করুন",
-        "id": "success-buttons"
-      }
-    ],
-    "home": [
-      {
-        "nameBn": "হিরো স্লাইড",
-        "enabled": true,
-        "type": "hero_slider",
-        "id": "home-hero",
-        "typeLabelBn": "হিরো স্লাইডার",
-        "useStoreNative": true
+        "type": "checkout_delivery_instructions",
+        "nameBn": "ডেলিভারি নির্দেশনা",
+        "enabled": false,
+        "typeLabelBn": "ঐচ্ছিক ফিল্ড",
+        "id": "chk-delivery-instructions"
       },
       {
-        "useStoreNative": true,
-        "nameBn": "ক্যাটাগরি অনুযায়ী শপ করুন",
-        "heading": "ক্যাটাগরি অনুযায়ী শপ করুন",
-        "enabled": true,
-        "type": "category_showcase",
-        "id": "home-category-showcase",
-        "selectedCategoryNames": [],
-        "typeLabelBn": "ক্যাটাগরি শোকেস"
+        "enabled": false,
+        "id": "chk-email",
+        "type": "checkout_email",
+        "nameBn": "ইমেইল",
+        "typeLabelBn": "ঐচ্ছিক ফিল্ড"
       },
       {
-        "type": "product_slider",
-        "sliderData": {
-          "title": "পপুলার / ট্রেন্ডিং / ফ্যাশন",
-          "limit": 12,
-          "source": "tabbed_section1"
-        },
-        "id": "home-slider-1",
-        "useStoreNative": true,
-        "enabled": true,
-        "nameBn": "পণ্য স্লাইডার (জনপ্রিয় ও ট্রেন্ডিং)",
-        "typeLabelBn": "পণ্য স্লাইডার"
+        "id": "chk-delivery-time",
+        "enabled": false,
+        "nameBn": "ডেলিভারির সময়ের পছন্দ",
+        "typeLabelBn": "ঐচ্ছিক ফিল্ড",
+        "type": "checkout_delivery_time"
       },
       {
-        "useStoreNative": true,
-        "typeLabelBn": "পণ্য স্লাইডার",
+        "mandatory": true,
+        "type": "checkout_payment",
+        "typeLabelBn": "আবশ্যিক ফিল্ড",
+        "nameBn": "পেমেন্ট",
         "enabled": true,
-        "nameBn": "পণ্য স্লাইডার (সেরা বিক্রয় ও হট ডিল)",
-        "id": "home-slider-2",
-        "sliderData": {
-          "title": "বেস্ট সেলস / হট ডিল",
-          "limit": 12,
-          "source": "tabbed_section2"
-        },
-        "type": "product_slider"
-      },
-      {
-        "id": "home-mid-promo",
-        "useStoreNative": true,
-        "enabled": true,
-        "nameBn": "মিড প্রোমো ব্যানার",
-        "typeLabelBn": "প্রোমো ব্যানার",
-        "type": "mid_promo_banner"
-      },
-      {
-        "enabled": true,
-        "id": "home-promo-grid",
-        "typeLabelBn": "প্রোমো গ্রিড",
-        "type": "promo_grid",
-        "nameBn": "প্রোমো কার্ড (গ্রিড)",
-        "useStoreNative": true
-      },
-      {
-        "whyShopItems": [
-          {
-            "titleBn": "যাচাইকৃত কোয়ালিটি",
-            "id": "why-quality",
-            "image": "https://images.unsplash.com/photo-1616401784845-180882ba9ba8?auto=format&fit=crop&w=900&q=80",
-            "icon": "shield",
-            "descriptionBn": "পাঠানোর আগে প্রতিটি পণ্যের মান ব্যক্তিগতভাবে যাচাই করা হয়।",
-            "title": "Curated Quality",
-            "description": "Every single product is personally quality-checked before dispatch."
-          },
-          {
-            "image": "https://images.unsplash.com/photo-1566576912321-d58ddd7a6088?auto=format&fit=crop&w=900&q=80",
-            "description": "Order with confidence — inspect your package and pay at your doorstep.",
-            "icon": "truck",
-            "title": "Cash on Delivery Nationwide",
-            "titleBn": "সারাদেশে ক্যাশ অন ডেলিভারি",
-            "descriptionBn": "নিশ্চিন্তে অর্ডার করুন — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করুন।",
-            "id": "why-cod"
-          },
-          {
-            "id": "why-return",
-            "description": "No-hassle exchange or refund within 7 days if something isn’t right.",
-            "icon": "rotate",
-            "descriptionBn": "কোনো সমস্যা হলে ৭ দিনের মধ্যে ঝামেলামুক্ত এক্সচেঞ্জ বা রিফান্ড।",
-            "title": "7-Day Easy Return",
-            "titleBn": "৭ দিনে সহজ রিটার্ন",
-            "image": "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=900&q=80"
-          }
-        ],
-        "useStoreNative": true,
-        "enabled": true,
-        "heading": "কেন KenaX BD থেকে কিনবেন",
-        "nameBn": "কেন KenaX BD থেকে কিনবেন",
-        "typeLabelBn": "ট্রাস্ট সেকশন",
-        "type": "why_shop_with_us",
-        "id": "home-why-shop"
+        "id": "chk-payment"
       }
     ],
     "footer": [
@@ -1484,141 +1380,241 @@
         "typeLabelBn": "প্রোডাক্ট ব্লক"
       }
     ],
-    "productCard": {
-      "showImage": true,
-      "showRating": true,
-      "buttonMode": "both",
-      "showPrice": true,
-      "showName": true,
-      "orderButtonLabel": "অর্ডার করুন",
-      "cartButtonLabel": "কার্ট",
-      "showOriginalPriceAndDiscount": true,
-      "showStockText": true
-    },
-    "checkout": [
+    "orderSuccess": [
       {
-        "type": "checkout_name",
+        "useStoreNative": true,
+        "id": "success-headline",
+        "nameBn": "সাকসেস শিরোনাম",
+        "body": "ধন্যবাদ! আপনার অর্ডারটি আমরা পেয়ে গেছি।",
+        "typeLabelBn": "সাকসেস ব্লক",
+        "type": "success_headline",
         "enabled": true,
-        "nameBn": "নাম",
-        "mandatory": true,
-        "typeLabelBn": "আবশ্যিক ফিল্ড",
-        "id": "chk-name"
+        "heading": "অর্ডার সফল হয়েছে!"
       },
       {
-        "typeLabelBn": "আবশ্যিক ফিল্ড",
-        "nameBn": "ফোন",
-        "validateBdPhone": true,
-        "id": "chk-phone",
-        "type": "checkout_phone",
+        "useStoreNative": true,
+        "typeLabelBn": "সাকসেস ব্লক",
+        "nameBn": "ঘূর্ণায়মান বার্তা (সাকসেস কার্ড)",
+        "heading": "ঘূর্ণায়মান বার্তা",
         "enabled": true,
-        "mandatory": true
+        "type": "success_rotating_messages",
+        "steps": [
+          "রিভিউ দিতে ভুলবেন না",
+          "অর্ডার ট্র্যাক করুন যেকোনো সময়",
+          "সাহায্যে কল করুন: 01887-713212",
+          "আবার স্বাগতম KenaX BD-তে"
+        ],
+        "id": "success-rotating-messages"
       },
       {
+        "typeLabelBn": "সাকসেস ব্লক",
         "enabled": true,
-        "mandatory": true,
-        "type": "checkout_address",
-        "typeLabelBn": "আবশ্যিক ফিল্ড",
-        "id": "chk-address",
-        "nameBn": "ঠিকানা"
+        "heading": "অর্ডার আইডি",
+        "useStoreNative": true,
+        "id": "success-order-number",
+        "type": "success_order_number",
+        "nameBn": "অর্ডার নম্বর"
       },
       {
-        "enabled": false,
-        "id": "chk-division",
-        "typeLabelBn": "লোকেশন সিলেক্টর",
-        "type": "checkout_division",
-        "nameBn": "Division"
-      },
-      {
-        "enabled": false,
-        "nameBn": "District",
-        "id": "chk-district",
-        "typeLabelBn": "লোকেশন সিলেক্টর",
-        "type": "checkout_district"
-      },
-      {
-        "nameBn": "Thana",
-        "enabled": false,
-        "id": "chk-thana",
-        "type": "checkout_thana",
-        "typeLabelBn": "লোকেশন সিলেক্টর"
-      },
-      {
-        "nameBn": "অর্ডার নোট",
-        "typeLabelBn": "ঐচ্ছিক ফিল্ড",
+        "heading": "পেমেন্ট সারসংক্ষেপ",
         "enabled": true,
-        "id": "chk-order-note",
-        "type": "checkout_order_note"
+        "id": "success-payment-summary",
+        "useStoreNative": true,
+        "nameBn": "পেমেন্ট সারসংক্ষেপ",
+        "typeLabelBn": "সাকসেস ব্লক",
+        "type": "success_payment_summary"
       },
       {
-        "type": "checkout_delivery_instructions",
-        "nameBn": "ডেলিভারি নির্দেশনা",
+        "type": "success_delivery_eta",
+        "body": "",
+        "nameBn": "ডেলিভারি সময় (ETA)",
+        "heading": "সম্ভাব্য ডেলিভারি সময়",
         "enabled": false,
-        "typeLabelBn": "ঐচ্ছিক ফিল্ড",
-        "id": "chk-delivery-instructions"
+        "useStoreNative": true,
+        "typeLabelBn": "সাকসেস ব্লক",
+        "id": "success-delivery-eta"
       },
       {
-        "enabled": false,
-        "id": "chk-email",
-        "type": "checkout_email",
-        "nameBn": "ইমেইল",
-        "typeLabelBn": "ঐচ্ছিক ফিল্ড"
-      },
-      {
-        "id": "chk-delivery-time",
-        "enabled": false,
-        "nameBn": "ডেলিভারির সময়ের পছন্দ",
-        "typeLabelBn": "ঐচ্ছিক ফিল্ড",
-        "type": "checkout_delivery_time"
-      },
-      {
-        "mandatory": true,
-        "type": "checkout_payment",
-        "typeLabelBn": "আবশ্যিক ফিল্ড",
-        "nameBn": "পেমেন্ট",
+        "nameBn": "প্রোডাক্টের তথ্য",
+        "useStoreNative": true,
+        "type": "success_product_info",
+        "id": "success-product-info",
         "enabled": true,
-        "id": "chk-payment"
+        "heading": "অর্ডারের বিবরণ",
+        "typeLabelBn": "সাকসেস ব্লক"
+      },
+      {
+        "useStoreNative": true,
+        "id": "success-customer-info",
+        "type": "success_customer_info",
+        "nameBn": "কাস্টমারের তথ্য",
+        "enabled": true,
+        "heading": "গ্রাহকের তথ্য",
+        "typeLabelBn": "সাকসেস ব্লক"
+      },
+      {
+        "type": "success_whats_next",
+        "heading": "এরপর কী হবে",
+        "nameBn": "\"এরপর কী হবে\" লেখা",
+        "enabled": true,
+        "steps": [
+          "১) আমরা কল করে আপনার অর্ডারটি নিশ্চিত করব",
+          "২) পণ্যটি প্যাক করে কুরিয়ারে পাঠিয়ে দেব",
+          "৩) পণ্য হাতে পেয়ে ডেলিভারি ম্যানকে টাকা পরিশোধ করুন"
+        ],
+        "useStoreNative": true,
+        "id": "success-whats-next",
+        "typeLabelBn": "সাকসেস ব্লক"
+      },
+      {
+        "typeLabelBn": "বাটন",
+        "primaryButtonDest": "track",
+        "secondaryButtonDest": "shop",
+        "type": "success_buttons",
+        "buttonLabel": "অর্ডার ট্র্যাক করুন",
+        "useStoreNative": true,
+        "nameBn": "বাটনসমূহ",
+        "enabled": true,
+        "secondaryButtonLabel": "আরও শপিং করুন",
+        "id": "success-buttons"
       }
     ],
-    "updatedAt": "2026-12-22T09:23:08.242Z"
+    "updatedAt": "2026-12-22T09:23:08.242Z",
+    "home": [
+      {
+        "nameBn": "হিরো স্লাইড",
+        "enabled": true,
+        "type": "hero_slider",
+        "id": "home-hero",
+        "typeLabelBn": "হিরো স্লাইডার",
+        "useStoreNative": true
+      },
+      {
+        "useStoreNative": true,
+        "nameBn": "ক্যাটাগরি অনুযায়ী শপ করুন",
+        "heading": "ক্যাটাগরি অনুযায়ী শপ করুন",
+        "enabled": true,
+        "type": "category_showcase",
+        "id": "home-category-showcase",
+        "selectedCategoryNames": [],
+        "typeLabelBn": "ক্যাটাগরি শোকেস"
+      },
+      {
+        "type": "product_slider",
+        "sliderData": {
+          "title": "পপুলার / ট্রেন্ডিং / ফ্যাশন",
+          "limit": 12,
+          "source": "tabbed_section1"
+        },
+        "id": "home-slider-1",
+        "useStoreNative": true,
+        "enabled": true,
+        "nameBn": "পণ্য স্লাইডার (জনপ্রিয় ও ট্রেন্ডিং)",
+        "typeLabelBn": "পণ্য স্লাইডার"
+      },
+      {
+        "useStoreNative": true,
+        "typeLabelBn": "পণ্য স্লাইডার",
+        "enabled": true,
+        "nameBn": "পণ্য স্লাইডার (সেরা বিক্রয় ও হট ডিল)",
+        "id": "home-slider-2",
+        "sliderData": {
+          "title": "বেস্ট সেলস / হট ডিল",
+          "limit": 12,
+          "source": "tabbed_section2"
+        },
+        "type": "product_slider"
+      },
+      {
+        "id": "home-mid-promo",
+        "useStoreNative": true,
+        "enabled": true,
+        "nameBn": "মিড প্রোমো ব্যানার",
+        "typeLabelBn": "প্রোমো ব্যানার",
+        "type": "mid_promo_banner"
+      },
+      {
+        "enabled": true,
+        "id": "home-promo-grid",
+        "typeLabelBn": "প্রোমো গ্রিড",
+        "type": "promo_grid",
+        "nameBn": "প্রোমো কার্ড (গ্রিড)",
+        "useStoreNative": true
+      },
+      {
+        "whyShopItems": [
+          {
+            "titleBn": "যাচাইকৃত কোয়ালিটি",
+            "id": "why-quality",
+            "image": "https://images.unsplash.com/photo-1616401784845-180882ba9ba8?auto=format&fit=crop&w=900&q=80",
+            "icon": "shield",
+            "descriptionBn": "পাঠানোর আগে প্রতিটি পণ্যের মান ব্যক্তিগতভাবে যাচাই করা হয়।",
+            "title": "Curated Quality",
+            "description": "Every single product is personally quality-checked before dispatch."
+          },
+          {
+            "image": "https://images.unsplash.com/photo-1566576912321-d58ddd7a6088?auto=format&fit=crop&w=900&q=80",
+            "description": "Order with confidence — inspect your package and pay at your doorstep.",
+            "icon": "truck",
+            "title": "Cash on Delivery Nationwide",
+            "titleBn": "সারাদেশে ক্যাশ অন ডেলিভারি",
+            "descriptionBn": "নিশ্চিন্তে অর্ডার করুন — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করুন।",
+            "id": "why-cod"
+          },
+          {
+            "id": "why-return",
+            "description": "No-hassle exchange or refund within 7 days if something isn’t right.",
+            "icon": "rotate",
+            "descriptionBn": "কোনো সমস্যা হলে ৭ দিনের মধ্যে ঝামেলামুক্ত এক্সচেঞ্জ বা রিফান্ড।",
+            "title": "7-Day Easy Return",
+            "titleBn": "৭ দিনে সহজ রিটার্ন",
+            "image": "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=900&q=80"
+          }
+        ],
+        "useStoreNative": true,
+        "enabled": true,
+        "heading": "কেন KenaX BD থেকে কিনবেন",
+        "nameBn": "কেন KenaX BD থেকে কিনবেন",
+        "typeLabelBn": "ট্রাস্ট সেকশন",
+        "type": "why_shop_with_us",
+        "id": "home-why-shop"
+      }
+    ]
   },
   "homeSliderSections": {
+    "section1": {
+      "enabled": true,
+      "titleEn": "Popular Collection",
+      "titleBn": "জনপ্রিয় কালেকশন"
+    },
     "showRecentlyViewedOnHome": true,
     "section2": {
       "titleBn": "বেস্ট সেলস ও হট ডিল",
-      "titleEn": "Best Sales & Hot Deals",
-      "enabled": true
-    },
-    "section1": {
-      "titleBn": "জনপ্রিয় কালেকশন",
-      "titleEn": "Popular Collection",
-      "enabled": true
+      "enabled": true,
+      "titleEn": "Best Sales & Hot Deals"
     }
   },
   "storeProfilePreviousSnapshot": {
-    "phone": "+880 1887-713212",
+    "siteNameEn": "KenaX BD",
+    "youtubeUrl": "",
+    "instagramUrl": "",
+    "announcementBarText": "সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি | হটলাইন: +880 1887-713212",
+    "messengerLink": "https://m.me/kenaxbd",
+    "primaryPhoneLabel": "whatsapp",
     "tiktokUrl": "",
     "footerShowCod": true,
-    "footerAboutLine": "KenaX BD — সারা বাংলাদেশে বিশ্বস্ত অনলাইন শপিং, অরিজিনাল পণ্য ও দ্রুত ক্যাশ অন ডেলিভারি।",
-    "tagline": "Smart Shopping, Better Living",
-    "primaryPhoneLabel": "whatsapp",
-    "supportHours": "সকাল ৯টা – রাত ১০টা",
-    "siteNameBn": "কেনাক্স বিডি",
-    "email": "kenaxbd@gmail.com",
-    "secondaryPhoneLabel": "whatsapp",
-    "messengerLink": "https://m.me/kenaxbd",
-    "whatsappNumber": "01887713212",
-    "announcementBarStyle": "normal",
-    "announcementBarEnabled": false,
-    "tradeLicenceNumber": "",
-    "footerShowBkash": true,
     "footerShowNagad": true,
+    "announcementBarStyle": "normal",
     "siteName": "KenaX BD",
-    "announcementBarText": "সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি | হটলাইন: +880 1887-713212",
-    "instagramUrl": "",
-    "youtubeUrl": "",
-    "address": "Tangail, Bangladesh",
-    "siteNameEn": "KenaX BD",
+    "siteNameBn": "কেনাক্স বিডি",
+    "footerShowBkash": true,
+    "footerAboutLine": "KenaX BD — সারা বাংলাদেশে বিশ্বস্ত অনলাইন শপিং, অরিজিনাল পণ্য ও দ্রুত ক্যাশ অন ডেলিভারি।",
+    "phone": "+880 1887-713212",
+    "tradeLicenceNumber": "",
+    "supportHours": "সকাল ৯টা – রাত ১০টা",
+    "announcementBarEnabled": false,
     "facebookUrl": "",
+    "whatsappNumber": "01887713212",
     "weeklyHours": [
       {
         "labelBn": "শনিবার",
@@ -1677,8 +1673,12 @@
         "closeTime": "22:00"
       }
     ],
+    "address": "Tangail, Bangladesh",
+    "email": "kenaxbd@gmail.com",
     "showQrContactCard": false,
-    "secondaryPhone": ""
+    "secondaryPhoneLabel": "whatsapp",
+    "secondaryPhone": "",
+    "tagline": "Smart Shopping, Better Living"
   },
   "secondaryPhone": "",
   "showQrContactCard": false,
@@ -2005,16 +2005,282 @@
   "headerStyle": "classic",
   "aiBotActiveBrainId": "brain-xadik-ai",
   "brandColors": {
-    "presetId": "kenax_default",
     "primary": "#0F766E",
+    "presetId": "kenax_default",
+    "footerBg": "#FFFFFF",
     "headerBg": "#FFFFFF",
-    "accent": "#F2A007",
-    "footerBg": "#FFFFFF"
+    "accent": "#F2A007"
   },
   "storefrontTemplateSettings": {
-    "current": {
+    "softvally": {
+      "banner": {
+        "heroBanners": [
+          {
+            "order": 1,
+            "badge": "Welcome to KenaX BD",
+            "compressionInfo": {
+              "mobile": {
+                "width": 900,
+                "height": 675,
+                "afterKb": 78,
+                "beforeKb": 175
+              },
+              "desktop": {
+                "beforeKb": 192,
+                "width": 1600,
+                "afterKb": 125,
+                "height": 640
+              }
+            },
+            "image": "",
+            "badgeColor": "sky",
+            "mobileImage": "",
+            "viewsCount": 3,
+            "buttonText": "Shop Now",
+            "id": "slide-1",
+            "title": "Smart Shopping",
+            "bengali": "দেশজুড়ে দ্রুততম ডেলিভারি ও অরিজিনাল কোয়ালিটি নিশ্চয়তা।",
+            "mediaType": "image",
+            "buttonLink": "custom:https://gen-lang-client-0077501500.web.app/?view=shop&cat=Fashion+%26+Clothing",
+            "badges": [
+              {
+                "id": "b-1",
+                "color": "rose",
+                "icon": "flame",
+                "text": "🔥 Hot Deals"
+              },
+              {
+                "color": "sky",
+                "id": "b-2",
+                "icon": "truck",
+                "text": "🚚 Nationwide Delivery"
+              }
+            ],
+            "sampledPanelColor": "#D9D8D1",
+            "buttons": [
+              {
+                "id": "btn-1",
+                "link": "custom:https://gen-lang-client-0077501500.web.app/?view=shop&cat=Fashion+%26+Clothing",
+                "text": "Shop Now",
+                "variant": "primary"
+              }
+            ],
+            "subtitle": "Better Living",
+            "theme": "from-blue-900 via-sky-900 to-slate-950",
+            "clicksCount": 0,
+            "overlayOpacity": 38,
+            "description": "Your Need, Our Promise. Genuine Products Delivered Nationwide.",
+            "slideType": "image_only"
+          },
+          {
+            "compressionInfo": {
+              "mobile": {
+                "height": 675,
+                "beforeKb": 168,
+                "width": 900,
+                "afterKb": 75
+              },
+              "desktop": {
+                "afterKb": 122,
+                "height": 640,
+                "beforeKb": 187,
+                "width": 1600
+              }
+            },
+            "bengali": "ফ্যাশন ও হোম এসেনশিয়ালস দেশজুড়ে দ্রুত ক্যাশ অন ডেলিভারিতে।",
+            "buttons": [
+              {
+                "id": "btn-3",
+                "text": "Explore Collection",
+                "variant": "primary",
+                "link": "shop"
+              },
+              {
+                "variant": "secondary",
+                "link": "new-arrivals",
+                "id": "btn-4",
+                "text": "New Arrivals"
+              }
+            ],
+            "buttonLink": "",
+            "clicksCount": 0,
+            "mediaType": "image",
+            "badgeColor": "sky",
+            "theme": "from-indigo-900 via-slate-900 to-sky-950",
+            "viewsCount": 2,
+            "buttonText": "Explore Collection",
+            "description": "Handpicked apparel and home essentials delivered nationwide with Cash on Delivery.",
+            "title": "Everyday Fashion & Home",
+            "id": "slide-2",
+            "sampledPanelColor": "#DCDDD6",
+            "mobileImage": "",
+            "badges": [
+              {
+                "icon": "zap",
+                "text": "✨ Fresh Arrivals",
+                "id": "b-3",
+                "color": "amber"
+              },
+              {
+                "text": "⭐ Quality Checked",
+                "color": "emerald",
+                "icon": "shield",
+                "id": "b-4"
+              }
+            ],
+            "badge": "Curated Collection",
+            "order": 2,
+            "subtitle": "Quality Essentials",
+            "overlayOpacity": 38,
+            "image": "",
+            "slideType": "image_only"
+          },
+          {
+            "viewsCount": 0,
+            "clicksCount": 0,
+            "sampledPanelColor": "#D9DAD3",
+            "slideType": "image_only",
+            "overlayOpacity": 0,
+            "buttonStyle": "filled",
+            "badges": [],
+            "contentAlignment": "center",
+            "subtitle": "",
+            "theme": "from-blue-900 via-sky-900 to-slate-950",
+            "textPosition": "center-center",
+            "mediaType": "image",
+            "focalPoint": {
+              "y": 50,
+              "x": 50
+            },
+            "id": "hero-tpl-img-1797575310617",
+            "enabled": true,
+            "textColorMode": "light",
+            "order": 3,
+            "buttonText": "",
+            "badgeColor": "sky",
+            "compressionInfo": {
+              "mobile": {
+                "height": 675,
+                "afterKb": 84,
+                "beforeKb": 188,
+                "width": 900
+              },
+              "desktop": {
+                "height": 640,
+                "width": 1600,
+                "afterKb": 134,
+                "beforeKb": 205
+              }
+            },
+            "description": "",
+            "buttonLink": "category:Home & Living",
+            "kenBurns": false,
+            "durationSeconds": 5,
+            "title": "",
+            "image": "",
+            "bengali": "",
+            "mobileImage": "",
+            "buttons": [],
+            "badge": ""
+          }
+        ],
+        "promoGridEnabled": true,
+        "flashSaleBanner": {
+          "destinationValue": "shop",
+          "textAlign": "left",
+          "buttonText": "Shop Collection",
+          "customTextColor": "",
+          "countdownEnabled": false,
+          "subtitle": "Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.",
+          "title": "Curated Fashion & Home Essentials Delivered Nationwide",
+          "overlayOpacity": 45,
+          "discountTag": "SPECIAL DEALS",
+          "deviceTarget": "all",
+          "layout": "image_beside",
+          "mobileImage": "",
+          "bgPreset": "deep_teal",
+          "focalPoint": {
+            "y": 50,
+            "x": 50
+          },
+          "scheduleEndAt": "",
+          "countdownEndAt": "",
+          "scheduleStartAt": "",
+          "destinationType": "shop",
+          "panelSide": "image_right",
+          "badge": "CURATED COLLECTION",
+          "textColorPreset": "white",
+          "discount": "SPECIAL DEALS",
+          "customBgColor": "#0E6B5C",
+          "destinationLabel": "শপ",
+          "textPosition": "center-left",
+          "buttonLink": "shop",
+          "enabled": true,
+          "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
+          "panelTheme": "warm_ivory",
+          "couponCode": ""
+        }
+      },
+      "widgets": {
+        "showMobileBottomNav": true,
+        "showChatButton": true
+      },
+      "sectionOrder": [
+        "sec-hero",
+        "sec-top-offer-bar",
+        "sec-promo-grid",
+        "sec-slider-popular",
+        "sec-slider-trending",
+        "sec-slider-fashion",
+        "sec-slider-best-sales",
+        "sec-slider-hot-deals",
+        "sec-mid-promo",
+        "sec-trust-strip",
+        "sec-recently-viewed",
+        "sec-slider-1795974687864",
+        "sec-slider-1795974881083"
+      ],
+      "announcement": {
+        "bgColor": "#BE3E6D",
+        "text": "সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি | হটলাইন: +880 1887-713212",
+        "enabled": true
+      },
+      "templateId": "softvally",
+      "colors": {
+        "footerBg": "#20151C",
+        "headerBg": "#FFFBFD",
+        "background": "#FFF7F9",
+        "accent": "#BE3E6D",
+        "primary": "#BE3E6D"
+      },
+      "homeSections": [
+        {
+          "enabled": true,
+          "id": "categories"
+        },
+        {
+          "enabled": true,
+          "id": "trending"
+        },
+        {
+          "enabled": true,
+          "id": "promo_strip"
+        },
+        {
+          "enabled": true,
+          "id": "arrivals"
+        },
+        {
+          "enabled": true,
+          "id": "reviews"
+        },
+        {
+          "id": "newsletter",
+          "enabled": true
+        }
+      ],
       "heroOptions": {
-        "autoplay": true,
+        "showDots": true,
         "bannerOrder": [
           "slide-1",
           "slide-2",
@@ -2025,45 +2291,105 @@
           "slide-2",
           "hero-tpl-img-1797575310617"
         ],
-        "showDots": true
+        "autoplay": true
       },
+      "productCard": {
+        "showDiscountBadge": true,
+        "showWishlistHeart": true,
+        "showBuyNowButton": true
+      }
+    },
+    "current": {
+      "heroOptions": {
+        "selectedBannerIds": [
+          "slide-1",
+          "slide-2",
+          "hero-tpl-img-1797575310617"
+        ],
+        "showDots": true,
+        "bannerOrder": [
+          "slide-1",
+          "slide-2",
+          "hero-tpl-img-1797575310617"
+        ],
+        "autoplay": true
+      },
+      "productCard": {
+        "showBuyNowButton": true,
+        "showWishlistHeart": true,
+        "showDiscountBadge": true
+      },
+      "homeSections": [
+        {
+          "id": "categories",
+          "enabled": true
+        },
+        {
+          "id": "trending",
+          "enabled": true
+        },
+        {
+          "id": "promo_strip",
+          "enabled": true
+        },
+        {
+          "id": "arrivals",
+          "enabled": true
+        },
+        {
+          "enabled": true,
+          "id": "reviews"
+        },
+        {
+          "enabled": true,
+          "id": "newsletter"
+        }
+      ],
+      "colors": {
+        "background": "#FAF6F0",
+        "accent": "#F2A007",
+        "primary": "#0F766E",
+        "headerBg": "#FFFFFF",
+        "footerBg": "#FFFFFF"
+      },
+      "templateId": "current",
       "banner": {
-        "promoGridEnabled": true,
         "flashSaleBanner": {
-          "overlayOpacity": 45,
-          "subtitle": "Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.",
+          "textAlign": "left",
           "focalPoint": {
             "x": 50,
             "y": 50
           },
-          "textAlign": "left",
-          "countdownEnabled": false,
-          "title": "Curated Fashion & Home Essentials Delivered Nationwide",
-          "textColorPreset": "white",
-          "layout": "image_beside",
-          "couponCode": "",
-          "destinationValue": "shop",
-          "badge": "CURATED COLLECTION",
-          "destinationType": "shop",
-          "deviceTarget": "all",
-          "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
-          "discount": "SPECIAL DEALS",
-          "panelTheme": "warm_ivory",
+          "subtitle": "Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.",
+          "scheduleEndAt": "",
+          "bgPreset": "deep_teal",
           "destinationLabel": "শপ",
           "customTextColor": "",
-          "panelSide": "image_right",
-          "mobileImage": "",
-          "enabled": true,
-          "bgPreset": "deep_teal",
-          "buttonLink": "shop",
-          "customBgColor": "#0E6B5C",
-          "scheduleEndAt": "",
-          "discountTag": "SPECIAL DEALS",
-          "buttonText": "Shop Collection",
           "textPosition": "center-left",
+          "buttonText": "Shop Collection",
+          "mobileImage": "",
+          "title": "Curated Fashion & Home Essentials Delivered Nationwide",
+          "discountTag": "SPECIAL DEALS",
+          "panelTheme": "warm_ivory",
+          "destinationValue": "shop",
+          "couponCode": "",
+          "countdownEndAt": "",
+          "layout": "image_beside",
+          "deviceTarget": "all",
+          "panelSide": "image_right",
+          "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
+          "discount": "SPECIAL DEALS",
+          "countdownEnabled": false,
+          "buttonLink": "shop",
+          "textColorPreset": "white",
+          "destinationType": "shop",
+          "overlayOpacity": 45,
+          "customBgColor": "#0E6B5C",
+          "enabled": true,
           "scheduleStartAt": "",
-          "countdownEndAt": ""
+          "badge": "CURATED COLLECTION"
         },
+        "promoGridEnabled": true,
         "heroBanners": [
           {
             "description": "Your Need, Our Promise. Genuine Products Delivered Nationwide.",
@@ -2235,41 +2561,11 @@
           }
         ]
       },
-      "widgets": {
-        "showMobileBottomNav": true,
-        "showChatButton": true
-      },
       "announcement": {
         "bgColor": "#0F766E",
         "text": "সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি | হটলাইন: +880 1887-713212",
         "enabled": true
       },
-      "homeSections": [
-        {
-          "id": "categories",
-          "enabled": true
-        },
-        {
-          "id": "trending",
-          "enabled": true
-        },
-        {
-          "id": "promo_strip",
-          "enabled": true
-        },
-        {
-          "id": "arrivals",
-          "enabled": true
-        },
-        {
-          "enabled": true,
-          "id": "reviews"
-        },
-        {
-          "enabled": true,
-          "id": "newsletter"
-        }
-      ],
       "sectionOrder": [
         "sec-hero",
         "sec-top-offer-bar",
@@ -2285,323 +2581,27 @@
         "sec-slider-1795974687864",
         "sec-slider-1795974881083"
       ],
-      "colors": {
-        "primary": "#0F766E",
-        "background": "#FAF6F0",
-        "footerBg": "#FFFFFF",
-        "accent": "#F2A007",
-        "headerBg": "#FFFFFF"
-      },
-      "productCard": {
-        "showDiscountBadge": true,
-        "showBuyNowButton": true,
-        "showWishlistHeart": true
-      },
-      "templateId": "current"
-    },
-    "softvally": {
-      "colors": {
-        "headerBg": "#FFFBFD",
-        "background": "#FFF7F9",
-        "footerBg": "#20151C",
-        "primary": "#BE3E6D",
-        "accent": "#BE3E6D"
-      },
-      "announcement": {
-        "enabled": true,
-        "bgColor": "#BE3E6D",
-        "text": "সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি | হটলাইন: +880 1887-713212"
-      },
-      "heroOptions": {
-        "showDots": true,
-        "bannerOrder": [
-          "slide-1",
-          "slide-2",
-          "hero-tpl-img-1797575310617"
-        ],
-        "autoplay": true,
-        "selectedBannerIds": [
-          "slide-1",
-          "slide-2",
-          "hero-tpl-img-1797575310617"
-        ]
-      },
-      "templateId": "softvally",
-      "homeSections": [
-        {
-          "enabled": true,
-          "id": "categories"
-        },
-        {
-          "enabled": true,
-          "id": "trending"
-        },
-        {
-          "enabled": true,
-          "id": "promo_strip"
-        },
-        {
-          "enabled": true,
-          "id": "arrivals"
-        },
-        {
-          "enabled": true,
-          "id": "reviews"
-        },
-        {
-          "id": "newsletter",
-          "enabled": true
-        }
-      ],
-      "productCard": {
-        "showDiscountBadge": true,
-        "showWishlistHeart": true,
-        "showBuyNowButton": true
-      },
       "widgets": {
-        "showMobileBottomNav": true,
-        "showChatButton": true
-      },
-      "banner": {
-        "promoGridEnabled": true,
-        "heroBanners": [
-          {
-            "order": 1,
-            "badge": "Welcome to KenaX BD",
-            "compressionInfo": {
-              "mobile": {
-                "width": 900,
-                "height": 675,
-                "afterKb": 78,
-                "beforeKb": 175
-              },
-              "desktop": {
-                "beforeKb": 192,
-                "width": 1600,
-                "afterKb": 125,
-                "height": 640
-              }
-            },
-            "image": "",
-            "badgeColor": "sky",
-            "mobileImage": "",
-            "viewsCount": 3,
-            "buttonText": "Shop Now",
-            "id": "slide-1",
-            "title": "Smart Shopping",
-            "bengali": "দেশজুড়ে দ্রুততম ডেলিভারি ও অরিজিনাল কোয়ালিটি নিশ্চয়তা।",
-            "mediaType": "image",
-            "buttonLink": "custom:https://gen-lang-client-0077501500.web.app/?view=shop&cat=Fashion+%26+Clothing",
-            "badges": [
-              {
-                "id": "b-1",
-                "color": "rose",
-                "icon": "flame",
-                "text": "🔥 Hot Deals"
-              },
-              {
-                "color": "sky",
-                "id": "b-2",
-                "icon": "truck",
-                "text": "🚚 Nationwide Delivery"
-              }
-            ],
-            "sampledPanelColor": "#D9D8D1",
-            "buttons": [
-              {
-                "id": "btn-1",
-                "link": "custom:https://gen-lang-client-0077501500.web.app/?view=shop&cat=Fashion+%26+Clothing",
-                "text": "Shop Now",
-                "variant": "primary"
-              }
-            ],
-            "subtitle": "Better Living",
-            "theme": "from-blue-900 via-sky-900 to-slate-950",
-            "clicksCount": 0,
-            "overlayOpacity": 38,
-            "description": "Your Need, Our Promise. Genuine Products Delivered Nationwide.",
-            "slideType": "image_only"
-          },
-          {
-            "compressionInfo": {
-              "mobile": {
-                "height": 675,
-                "beforeKb": 168,
-                "width": 900,
-                "afterKb": 75
-              },
-              "desktop": {
-                "afterKb": 122,
-                "height": 640,
-                "beforeKb": 187,
-                "width": 1600
-              }
-            },
-            "bengali": "ফ্যাশন ও হোম এসেনশিয়ালস দেশজুড়ে দ্রুত ক্যাশ অন ডেলিভারিতে।",
-            "buttons": [
-              {
-                "id": "btn-3",
-                "text": "Explore Collection",
-                "variant": "primary",
-                "link": "shop"
-              },
-              {
-                "variant": "secondary",
-                "link": "new-arrivals",
-                "id": "btn-4",
-                "text": "New Arrivals"
-              }
-            ],
-            "buttonLink": "",
-            "clicksCount": 0,
-            "mediaType": "image",
-            "badgeColor": "sky",
-            "theme": "from-indigo-900 via-slate-900 to-sky-950",
-            "viewsCount": 2,
-            "buttonText": "Explore Collection",
-            "description": "Handpicked apparel and home essentials delivered nationwide with Cash on Delivery.",
-            "title": "Everyday Fashion & Home",
-            "id": "slide-2",
-            "sampledPanelColor": "#DCDDD6",
-            "mobileImage": "",
-            "badges": [
-              {
-                "icon": "zap",
-                "text": "✨ Fresh Arrivals",
-                "id": "b-3",
-                "color": "amber"
-              },
-              {
-                "text": "⭐ Quality Checked",
-                "color": "emerald",
-                "icon": "shield",
-                "id": "b-4"
-              }
-            ],
-            "badge": "Curated Collection",
-            "order": 2,
-            "subtitle": "Quality Essentials",
-            "overlayOpacity": 38,
-            "image": "",
-            "slideType": "image_only"
-          },
-          {
-            "viewsCount": 0,
-            "clicksCount": 0,
-            "sampledPanelColor": "#D9DAD3",
-            "slideType": "image_only",
-            "overlayOpacity": 0,
-            "buttonStyle": "filled",
-            "badges": [],
-            "contentAlignment": "center",
-            "subtitle": "",
-            "theme": "from-blue-900 via-sky-900 to-slate-950",
-            "textPosition": "center-center",
-            "mediaType": "image",
-            "focalPoint": {
-              "y": 50,
-              "x": 50
-            },
-            "id": "hero-tpl-img-1797575310617",
-            "enabled": true,
-            "textColorMode": "light",
-            "order": 3,
-            "buttonText": "",
-            "badgeColor": "sky",
-            "compressionInfo": {
-              "mobile": {
-                "height": 675,
-                "afterKb": 84,
-                "beforeKb": 188,
-                "width": 900
-              },
-              "desktop": {
-                "height": 640,
-                "width": 1600,
-                "afterKb": 134,
-                "beforeKb": 205
-              }
-            },
-            "description": "",
-            "buttonLink": "category:Home & Living",
-            "kenBurns": false,
-            "durationSeconds": 5,
-            "title": "",
-            "image": "",
-            "bengali": "",
-            "mobileImage": "",
-            "buttons": [],
-            "badge": ""
-          }
-        ],
-        "flashSaleBanner": {
-          "destinationLabel": "শপ",
-          "overlayOpacity": 45,
-          "discountTag": "SPECIAL DEALS",
-          "mobileImage": "",
-          "customTextColor": "",
-          "panelSide": "image_right",
-          "focalPoint": {
-            "x": 50,
-            "y": 50
-          },
-          "textPosition": "center-left",
-          "subtitle": "Shop handpicked clothing, accessories, and everyday home essentials with verified Cash on Delivery across all 64 districts.",
-          "title": "Curated Fashion & Home Essentials Delivered Nationwide",
-          "enabled": true,
-          "image": "https://images.unsplash.com/photo-1441984904996-e0b6ba687e04?w=1400&auto=format&fit=crop&q=85",
-          "couponCode": "",
-          "scheduleStartAt": "",
-          "badge": "CURATED COLLECTION",
-          "panelTheme": "warm_ivory",
-          "scheduleEndAt": "",
-          "customBgColor": "#0E6B5C",
-          "countdownEnabled": false,
-          "textAlign": "left",
-          "discount": "SPECIAL DEALS",
-          "deviceTarget": "all",
-          "layout": "image_beside",
-          "destinationValue": "shop",
-          "buttonLink": "shop",
-          "textColorPreset": "white",
-          "bgPreset": "deep_teal",
-          "destinationType": "shop",
-          "countdownEndAt": "",
-          "buttonText": "Shop Collection"
-        }
-      },
-      "sectionOrder": [
-        "sec-hero",
-        "sec-top-offer-bar",
-        "sec-promo-grid",
-        "sec-slider-popular",
-        "sec-slider-trending",
-        "sec-slider-fashion",
-        "sec-slider-best-sales",
-        "sec-slider-hot-deals",
-        "sec-mid-promo",
-        "sec-trust-strip",
-        "sec-recently-viewed",
-        "sec-slider-1795974687864",
-        "sec-slider-1795974881083"
-      ]
+        "showChatButton": true,
+        "showMobileBottomNav": true
+      }
     }
   },
   "categoryAutoMoveEnabled": true,
   "categoryAutoMoveDurationSec": 30,
   "aiBotShowExactStock": false,
   "chatWidgetAppearance": {
+    "unreadBadge": true,
     "soundEnabled": true,
-    "autoOpenEnabled": false,
     "showOnMobile": true,
     "autoOpenDelaySec": 8,
-    "bubbleColor": "#B23A55",
-    "position": "bottom-right",
     "headerTitle": "KenaX BD",
+    "autoOpenEnabled": false,
     "bubbleIcon": "message-square",
+    "position": "bottom-right",
     "updatedAt": "2026-12-30T11:19:30.845Z",
-    "headerSubtitle": "অনলাইন",
-    "unreadBadge": true
+    "bubbleColor": "#B23A55",
+    "headerSubtitle": "অনলাইন"
   },
   "lowStockThreshold": 5,
   "activeStorefrontTemplateId": "current",
@@ -2610,82 +2610,82 @@
   "aiBotPrompt": "আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।\n- কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।\n- শুধুমাত্র স্টোরের বাস্তব প্রোডাক্টের নাম, দাম, সাইজ/কালার ও লিংক দিন। কখনো কাল্পনিক প্রোডাক্ট বা দাম তৈরি করবেন না।\n- ডেলিভারি চার্জ, সময় ও ক্যাশ অন ডেলিভারি (COD) সম্পর্কে সঠিক তথ্য দিন।\n- কাস্টমার যদি মানব প্রতিনিধি / এজেন্ট / সাপোর্টে কথা বলতে চান বা অভিযোগ করেন, সাথে সাথে মানব সহায়তায় হ্যান্ডঅফ করুন।",
   "aiBotProfiles": {
     "brain-kenax-default": {
-      "model": "gemini-4-hydrogen",
-      "updatedAt": "2026-12-29T17:26:11.813Z",
-      "personaPrompt": "আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।\n- কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।\n- শুধুমাত্র স্টোরের বাস্তব প্রোডাক্টের নাম, দাম, সাইজ/কালার ও লিংক দিন। কখনো কাল্পনিক প্রোডাক্ট বা দাম তৈরি করবেন না।\n- ডেলিভারি চার্জ, সময় ও ক্যাশ অন ডেলিভারি (COD) সম্পর্কে সঠিক তথ্য দিন।\n- কাস্টমার যদি মানব প্রতিনিধি / এজেন্ট / সাপোর্টে কথা বলতে চান বা অভিযোগ করেন, সাথে সাথে মানব সহায়তায় হ্যান্ডঅফ করুন।\n\n[অভ্যর্থনা]: আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।\n\n[ডেলিভারি]: ঢাকার ভিতরে ও বাইরে ডেলিভারি চার্জ এবং ফ্রি-ডেলিভারি অফার লাইভ স্টোর সেটিংস থেকে পড়ে সঠিক সংখ্যা বলুন। সাধারণত ঢাকায় ২৪–৪৮ ঘণ্টা ও ঢাকার বাইরে ২–৪ কর্মদিবসে ডেলিভারি হয়।\n\n[পেমেন্ট]: সারা বাংলাদেশে Cash on Delivery (COD) চালু আছে — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করা যাবে। কেউ অগ্রিম পেমেন্ট (bKash/Nagad/Card) করতে চাইলে তা নিশ্চিতভাবে গ্রহণ করুন।\n\n[অর্ডার ফ্লো]: ৫ ধাপে অর্ডার নিন: (১) পণ্যের নাম/রং/সাইজ ও পরিমাণ নিশ্চিত করুন, (২) ক্রেতার পুরো নাম নিন, (৩) ১১ সংখ্যার মোবাইল নম্বর নিন (আগে সেভ করা থাকলে নিশ্চিত করুন), (৪) সম্পূর্ণ ডেলিভারি ঠিকানা নিন, (৫) মোট বিল ও ডেলিভারি চার্জসহ সারাংশ দেখিয়ে ক্রেতার চূড়ান্ত সম্মতি নিয়ে Pending অর্ডার জমা দিন।",
+      "greeting": "হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!",
       "allowOrdering": true,
       "templateTabs": {
         "payment": "সারা বাংলাদেশে Cash on Delivery (COD) চালু আছে — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করা যাবে। কেউ অগ্রিম পেমেন্ট (bKash/Nagad/Card) করতে চাইলে তা নিশ্চিতভাবে গ্রহণ করুন।",
-        "greeting": "আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।",
         "delivery": "ঢাকার ভিতরে ও বাইরে ডেলিভারি চার্জ এবং ফ্রি-ডেলিভারি অফার লাইভ স্টোর সেটিংস থেকে পড়ে সঠিক সংখ্যা বলুন। সাধারণত ঢাকায় ২৪–৪৮ ঘণ্টা ও ঢাকার বাইরে ২–৪ কর্মদিবসে ডেলিভারি হয়।",
+        "greeting": "আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।",
         "orderFlow": "৫ ধাপে অর্ডার নিন: (১) পণ্যের নাম/রং/সাইজ ও পরিমাণ নিশ্চিত করুন, (২) ক্রেতার পুরো নাম নিন, (৩) ১১ সংখ্যার মোবাইল নম্বর নিন (আগে সেভ করা থাকলে নিশ্চিত করুন), (৪) সম্পূর্ণ ডেলিভারি ঠিকানা নিন, (৫) মোট বিল ও ডেলিভারি চার্জসহ সারাংশ দেখিয়ে ক্রেতার চূড়ান্ত সম্মতি নিয়ে Pending অর্ডার জমা দিন।"
       },
-      "showExactStock": false,
-      "greeting": "হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!",
-      "brainId": "brain-kenax-default",
       "botNameOverride": "KenaX AI Bot",
-      "language": "bn"
+      "personaPrompt": "আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।\n- কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।\n- শুধুমাত্র স্টোরের বাস্তব প্রোডাক্টের নাম, দাম, সাইজ/কালার ও লিংক দিন। কখনো কাল্পনিক প্রোডাক্ট বা দাম তৈরি করবেন না।\n- ডেলিভারি চার্জ, সময় ও ক্যাশ অন ডেলিভারি (COD) সম্পর্কে সঠিক তথ্য দিন।\n- কাস্টমার যদি মানব প্রতিনিধি / এজেন্ট / সাপোর্টে কথা বলতে চান বা অভিযোগ করেন, সাথে সাথে মানব সহায়তায় হ্যান্ডঅফ করুন।\n\n[অভ্যর্থনা]: আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।\n\n[ডেলিভারি]: ঢাকার ভিতরে ও বাইরে ডেলিভারি চার্জ এবং ফ্রি-ডেলিভারি অফার লাইভ স্টোর সেটিংস থেকে পড়ে সঠিক সংখ্যা বলুন। সাধারণত ঢাকায় ২৪–৪৮ ঘণ্টা ও ঢাকার বাইরে ২–৪ কর্মদিবসে ডেলিভারি হয়।\n\n[পেমেন্ট]: সারা বাংলাদেশে Cash on Delivery (COD) চালু আছে — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করা যাবে। কেউ অগ্রিম পেমেন্ট (bKash/Nagad/Card) করতে চাইলে তা নিশ্চিতভাবে গ্রহণ করুন।\n\n[অর্ডার ফ্লো]: ৫ ধাপে অর্ডার নিন: (১) পণ্যের নাম/রং/সাইজ ও পরিমাণ নিশ্চিত করুন, (২) ক্রেতার পুরো নাম নিন, (৩) ১১ সংখ্যার মোবাইল নম্বর নিন (আগে সেভ করা থাকলে নিশ্চিত করুন), (৪) সম্পূর্ণ ডেলিভারি ঠিকানা নিন, (৫) মোট বিল ও ডেলিভারি চার্জসহ সারাংশ দেখিয়ে ক্রেতার চূড়ান্ত সম্মতি নিয়ে Pending অর্ডার জমা দিন।",
+      "brainId": "brain-kenax-default",
+      "updatedAt": "2026-12-29T17:26:11.813Z",
+      "language": "bn",
+      "showExactStock": false,
+      "model": "gemini-4-hydrogen"
     },
     "brain-xadik-ai": {
-      "language": "both",
-      "showExactStock": false,
-      "greeting": "হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!",
-      "botNameOverride": "KenaX AI Bot",
       "brainId": "brain-xadik-ai",
-      "allowOrdering": true,
-      "personaPrompt": "আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।\n- কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।\n- শুধুমাত্র স্টোরের বাস্তব প্রোডাক্টের নাম, দাম, সাইজ/কালার ও লিংক দিন। কখনো কাল্পনিক প্রোডাক্ট বা দাম তৈরি করবেন না।\n- ডেলিভারি চার্জ, সময় ও ক্যাশ অন ডেলিভারি (COD) সম্পর্কে সঠিক তথ্য দিন।\n- কাস্টমার যদি মানব প্রতিনিধি / এজেন্ট / সাপোর্টে কথা বলতে চান বা অভিযোগ করেন, সাথে সাথে মানব সহায়তায় হ্যান্ডঅফ করুন।",
+      "updatedAt": "2026-12-29T09:21:26.527Z",
+      "botNameOverride": "KenaX AI Bot",
       "templateTabs": {
         "greeting": "আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।",
-        "delivery": "ঢাকার ভিতরে ও বাইরে ডেলিভারি চার্জ এবং ফ্রি-ডেলিভারি অফার লাইভ স্টোর সেটিংস থেকে পড়ে সঠিক সংখ্যা বলুন। সাধারণত ঢাকায় ২৪–৪৮ ঘণ্টা ও ঢাকার বাইরে ২–৪ কর্মদিবসে ডেলিভারি হয়।",
+        "payment": "সারা বাংলাদেশে Cash on Delivery (COD) চালু আছে — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করা যাবে। কেউ অগ্রিম পেমেন্ট (bKash/Nagad/Card) করতে চাইলে তা নিশ্চিতভাবে গ্রহণ করুন।",
         "orderFlow": "৫ ধাপে অর্ডার নিন: (১) পণ্যের নাম/রং/সাইজ ও পরিমাণ নিশ্চিত করুন, (২) ক্রেতার পুরো নাম নিন, (৩) ১১ সংখ্যার মোবাইল নম্বর নিন (আগে সেভ করা থাকলে নিশ্চিত করুন), (৪) সম্পূর্ণ ডেলিভারি ঠিকানা নিন, (৫) মোট বিল ও ডেলিভারি চার্জসহ সারাংশ দেখিয়ে ক্রেতার চূড়ান্ত সম্মতি নিয়ে Pending অর্ডার জমা দিন।",
-        "payment": "সারা বাংলাদেশে Cash on Delivery (COD) চালু আছে — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করা যাবে। কেউ অগ্রিম পেমেন্ট (bKash/Nagad/Card) করতে চাইলে তা নিশ্চিতভাবে গ্রহণ করুন।"
+        "delivery": "ঢাকার ভিতরে ও বাইরে ডেলিভারি চার্জ এবং ফ্রি-ডেলিভারি অফার লাইভ স্টোর সেটিংস থেকে পড়ে সঠিক সংখ্যা বলুন। সাধারণত ঢাকায় ২৪–৪৮ ঘণ্টা ও ঢাকার বাইরে ২–৪ কর্মদিবসে ডেলিভারি হয়।"
       },
+      "language": "both",
+      "personaPrompt": "আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।\n- কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।\n- শুধুমাত্র স্টোরের বাস্তব প্রোডাক্টের নাম, দাম, সাইজ/কালার ও লিংক দিন। কখনো কাল্পনিক প্রোডাক্ট বা দাম তৈরি করবেন না।\n- ডেলিভারি চার্জ, সময় ও ক্যাশ অন ডেলিভারি (COD) সম্পর্কে সঠিক তথ্য দিন।\n- কাস্টমার যদি মানব প্রতিনিধি / এজেন্ট / সাপোর্টে কথা বলতে চান বা অভিযোগ করেন, সাথে সাথে মানব সহায়তায় হ্যান্ডঅফ করুন।",
       "model": "xadik-bot-v2",
-      "updatedAt": "2026-12-29T09:21:26.527Z"
+      "showExactStock": false,
+      "greeting": "হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!",
+      "allowOrdering": true
     }
   },
   "aiAssistantSettings": {
-    "model": "xadik-bot-v2",
-    "provider": "xadik_ai",
-    "autoEscalateHuman": true,
-    "lastTestedAt": "2026-12-29T18:36:08.054Z",
-    "autoReplyOnStorefront": true,
-    "temperature": 0.4,
-    "assistantName": "KenaX AI Bot",
+    "imageUnderstanding": true,
     "knowledgeBase": "Delivery: Inside Dhaka 60 TK (24-48h), Outside Dhaka 120 TK (2-4 days). Cash on Delivery available across Bangladesh.",
+    "autoReplyOnStorefront": true,
+    "welcomeMessage": "হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!",
+    "autoEscalateHuman": true,
+    "maxTokens": 512,
+    "provider": "xadik_ai",
+    "lastSyncedProductCount": 14,
+    "temperature": 0.4,
+    "lastTestMessage": "XADIK AI widget is not enabled yet. Connect XADIK AI in Integrations and enable the storefront widget first.",
+    "systemPrompt": "আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।\n- কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।\n- শুধুমাত্র স্টোরের বাস্তব প্রোডাক্টের নাম, দাম, সাইজ/কালার ও লিংক দিন। কখনো কাল্পনিক প্রোডাক্ট বা দাম তৈরি করবেন না।\n- ডেলিভারি চার্জ, সময় ও ক্যাশ অন ডেলিভারি (COD) সম্পর্কে সঠিক তথ্য দিন।\n- কাস্টমার যদি মানব প্রতিনিধি / এজেন্ট / সাপোর্টে কথা বলতে চান বা অভিযোগ করেন, সাথে সাথে মানব সহায়তায় হ্যান্ডঅফ করুন।\n\n[অভ্যর্থনা]: আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।\n\n[ডেলিভারি]: ঢাকার ভিতরে ও বাইরে ডেলিভারি চার্জ এবং ফ্রি-ডেলিভারি অফার লাইভ স্টোর সেটিংস থেকে পড়ে সঠিক সংখ্যা বলুন। সাধারণত ঢাকায় ২৪–৪৮ ঘণ্টা ও ঢাকার বাইরে ২–৪ কর্মদিবসে ডেলিভারি হয়।\n\n[পেমেন্ট]: সারা বাংলাদেশে Cash on Delivery (COD) চালু আছে — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করা যাবে। কেউ অগ্রিম পেমেন্ট (bKash/Nagad/Card) করতে চাইলে তা নিশ্চিতভাবে গ্রহণ করুন।\n\n[অর্ডার ফ্লো]: ৫ ধাপে অর্ডার নিন: (১) পণ্যের নাম/রং/সাইজ ও পরিমাণ নিশ্চিত করুন, (২) ক্রেতার পুরো নাম নিন, (৩) ১১ সংখ্যার মোবাইল নম্বর নিন (আগে সেভ করা থাকলে নিশ্চিত করুন), (৪) সম্পূর্ণ ডেলিভারি ঠিকানা নিন, (৫) মোট বিল ও ডেলিভারি চার্জসহ সারাংশ দেখিয়ে ক্রেতার চূড়ান্ত সম্মতি নিয়ে Pending অর্ডার জমা দিন।",
+    "enabled": true,
+    "assistantName": "KenaX AI Bot",
+    "updatedAt": "2026-12-30T11:19:30.845Z",
+    "lastTestStatus": "error",
+    "model": "xadik-bot-v2",
     "lastSyncedAt": "2026-12-29T06:55:41.684Z",
     "typingIndicator": true,
-    "welcomeMessage": "হ্যালো! আমি KenaX AI Bot। যেকোনো প্রোডাক্ট তথ্য, অর্ডার বুকিং বা অফিশিয়াল প্রতিনিধির সাথে সরাসরি কথা বলতে আমাকে বলুন!",
-    "lastTestStatus": "error",
-    "imageUnderstanding": true,
-    "lastTestMessage": "XADIK AI widget is not enabled yet. Connect XADIK AI in Integrations and enable the storefront widget first.",
-    "enabled": true,
-    "maxTokens": 512,
-    "updatedAt": "2026-12-30T11:19:30.845Z",
-    "systemPrompt": "আপনি KenaX BD-এর আন্তরিক সেলস অ্যাসিস্ট্যান্ট।\n- কাস্টমার যে ভাষায় লিখবেন (বাংলা, Banglish বা English), সেই ভাষাতেই সংক্ষিপ্ত ও পরিষ্কার উত্তর দিন।\n- শুধুমাত্র স্টোরের বাস্তব প্রোডাক্টের নাম, দাম, সাইজ/কালার ও লিংক দিন। কখনো কাল্পনিক প্রোডাক্ট বা দাম তৈরি করবেন না।\n- ডেলিভারি চার্জ, সময় ও ক্যাশ অন ডেলিভারি (COD) সম্পর্কে সঠিক তথ্য দিন।\n- কাস্টমার যদি মানব প্রতিনিধি / এজেন্ট / সাপোর্টে কথা বলতে চান বা অভিযোগ করেন, সাথে সাথে মানব সহায়তায় হ্যান্ডঅফ করুন।\n\n[অভ্যর্থনা]: আসসালামু আলাইকুম! স্বাগতম। ক্রেতা যে ভাষায় (বাংলা, Banglish বা English) লিখবেন, ঠিক সেই ভাষায় সংক্ষিপ্ত, ভদ্র ও আন্তরিক উত্তর দিন। শুরুতেই অযথা লম্বা অনুচ্ছেদ লিখবেন না।\n\n[ডেলিভারি]: ঢাকার ভিতরে ও বাইরে ডেলিভারি চার্জ এবং ফ্রি-ডেলিভারি অফার লাইভ স্টোর সেটিংস থেকে পড়ে সঠিক সংখ্যা বলুন। সাধারণত ঢাকায় ২৪–৪৮ ঘণ্টা ও ঢাকার বাইরে ২–৪ কর্মদিবসে ডেলিভারি হয়।\n\n[পেমেন্ট]: সারা বাংলাদেশে Cash on Delivery (COD) চালু আছে — পণ্য হাতে পেয়ে দেখে টাকা পরিশোধ করা যাবে। কেউ অগ্রিম পেমেন্ট (bKash/Nagad/Card) করতে চাইলে তা নিশ্চিতভাবে গ্রহণ করুন।\n\n[অর্ডার ফ্লো]: ৫ ধাপে অর্ডার নিন: (১) পণ্যের নাম/রং/সাইজ ও পরিমাণ নিশ্চিত করুন, (২) ক্রেতার পুরো নাম নিন, (৩) ১১ সংখ্যার মোবাইল নম্বর নিন (আগে সেভ করা থাকলে নিশ্চিত করুন), (৪) সম্পূর্ণ ডেলিভারি ঠিকানা নিন, (৫) মোট বিল ও ডেলিভারি চার্জসহ সারাংশ দেখিয়ে ক্রেতার চূড়ান্ত সম্মতি নিয়ে Pending অর্ডার জমা দিন।",
     "customApiEndpoint": "",
     "productRecommendations": true,
-    "lastSyncedProductCount": 14
+    "lastTestedAt": "2026-12-29T18:36:08.054Z"
   },
   "chatHandoffSettings": {
+    "businessHoursEnd": "22:00",
     "aiRepliesOutsideHours": true,
     "businessHoursStart": "09:00",
-    "enableHumanHandoff": true,
     "notifyStaffOnHumanRequest": true,
+    "enableHumanHandoff": true,
     "updatedAt": "2026-12-30T11:19:30.845Z",
-    "offlineMessage": "এই মুহূর্তে আমাদের লাইভ সাপোর্ট টিম অফলাইনে আছেন। আপনার মেসেজ ও মোবাইল নম্বর রেখে দিন, অফিস খোলার সাথে সাথেই আমরা যোগাযোগ করব।",
-    "businessHoursEnd": "22:00"
+    "offlineMessage": "এই মুহূর্তে আমাদের লাইভ সাপোর্ট টিম অফলাইনে আছেন। আপনার মেসেজ ও মোবাইল নম্বর রেখে দিন, অফিস খোলার সাথে সাথেই আমরা যোগাযোগ করব।"
   },
   "hideEmptyCategoriesInStorefront": false,
   "aiBotAutoHandover": {
-    "timeoutMinutes": 6,
-    "enabled": true
+    "enabled": true,
+    "timeoutMinutes": 6
   },
   "productLoadingStyle": "fade_lazy",
   "aiBotWorkingHours": {
     "startTime": "09:00",
-    "endTime": "23:00",
+    "offHoursMessage": "আমাদের অনলাইন সাপোর্ট এখন বন্ধ রয়েছে। জরুরি প্রয়োজনে নিচের হোয়াটসঅ্যাপ নম্বরে মেসেজ দিন, কাজের সময়ে আমরা দ্রুত যোগাযোগ করব।",
     "enabled": false,
-    "offHoursMessage": "আমাদের অনলাইন সাপোর্ট এখন বন্ধ রয়েছে। জরুরি প্রয়োজনে নিচের হোয়াটসঅ্যাপ নম্বরে মেসেজ দিন, কাজের সময়ে আমরা দ্রুত যোগাযোগ করব।"
+    "endTime": "23:00"
   }
 }

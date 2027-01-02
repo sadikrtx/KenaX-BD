@@ -281,7 +281,7 @@ async function run() {
 
   const panelSrc = read('src/components/admin/chatbot/ChatBotConversationsPanel.tsx');
   assert.ok(panelSrc.includes('chat-composer-product-btn'), 'Composer product button test id missing');
-  assert.ok(panelSrc.includes('title="পণ্য পাঠান"'), 'Product button tooltip missing');
+  assert.ok(panelSrc.includes("'পণ্য পাঠান'") || panelSrc.includes('title="পণ্য পাঠান"'), 'Product button tooltip missing');
   assert.ok(panelSrc.includes('StaffProductCardPicker'), 'StaffProductCardPicker not mounted');
   assert.ok(panelSrc.includes('{!isCustomer && (() => {'), 'Staff product card rendering still blocked by !isStaff');
   assert.ok(!panelSrc.includes('{!isCustomer && !isStaff && (() => {'), 'Old !isStaff card guard still present');

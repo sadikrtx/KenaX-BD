@@ -8,7 +8,7 @@ import {
   NEUTRAL_PRODUCT_PLACEHOLDER,
   handleImageError,
 } from '../utils/imageOptimizer';
-import { resolveOriginalImageMedia, getSynchronouslyResolvedMedia } from '../lib/firebase';
+import { resolveOriginalImageMedia, getSynchronouslyResolvedMedia } from '../lib/mediaResolverClient';
 import { getProductStockStatus, getProductTotalStock, isPlaceholderStock999 } from '../utils/stockUtils';
 import { isGibberishOrEmptyText } from '../utils/catalogueSanitizer';
 import {
@@ -23,7 +23,7 @@ import {
   DEFAULT_PRODUCT_CARD_CONFIG,
   type ProductCardDesignConfig,
 } from '../utils/storePageBuilder';
-import { stripHtmlToPlainText } from '../utils/richTextSanitizer';
+import { stripHtmlToPlainText } from '../utils/stripHtmlHelper';
 
 export interface ProductReviewStats {
   average: number;
@@ -321,6 +321,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
             <img
               src={displayImage}
               alt={product.name}
+              width={400}
+              height={500}
+              sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
               referrerPolicy="no-referrer"
               className={`w-full h-full object-cover object-center md:transition-transform md:duration-300 ${
                 isOutOfStock ? 'opacity-65 grayscale-[25%]' : 'md:group-hover:scale-105'
@@ -336,6 +339,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(
               <img
                 src={secondaryDisplayImage}
                 alt={isBn ? `${product.banglaName || product.name} — ছবি ২` : `${product.name} — view 2`}
+                width={400}
+                height={500}
+                sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
                 referrerPolicy="no-referrer"
                 loading="lazy"
                 decoding="async"

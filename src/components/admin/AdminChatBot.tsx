@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   AiBrainConfig,
+  AiChannelRoutingConfig,
   AiRotationEngineKey,
   ChatBotAutoHandoverConfig,
   ChatBotCommentRule,
@@ -27,6 +28,7 @@ import type {
   ChatBotToneConfig,
   ChatBotWorkingHoursConfig,
   Coupon,
+  CustomAiEngineConfig,
   EngineEnabledMap,
   MessengerButtonsConfig,
   Order,
@@ -36,6 +38,10 @@ import type {
   SiteSettings,
   StaffUser,
 } from '../../types';
+import {
+  normalizeAiChannelRouting,
+  normalizeCustomAiEngines,
+} from '../../lib/channelEngineRouting';
 import { normalizeReplyKeyPool } from '../../lib/replyKeyPool';
 import { sanitizeMessengerButtonsForSave } from '../../lib/messengerButtons';
 import {
@@ -49,7 +55,6 @@ import {
   subscribeSharedQuickReplies,
 } from '../../lib/chatQuickReplies';
 import { normalizeAutoHandoverConfig } from '../../lib/chatAutoHandover';
-import { DEFAULT_CHATBOT_RULES } from '../../data/defaultChatBotRules';
 import {
   DEFAULT_FALLBACK_MESSAGE,
   DEFAULT_ORDER_FLOW_CONFIG,
@@ -214,9 +219,18 @@ interface SettingsDraft {
   aiBotActiveBrainId: string;
   aiBotProfiles: Record<string, ChatBotProfileConfig>;
   engineEnabled: EngineEnabledMap;
+  customAiEngines: CustomAiEngineConfig[];
+  aiChannelRouting: AiChannelRoutingConfig;
 }
 
 function buildSettingsDraft(siteSettings: SiteSettings): SettingsDraft {
+  const cleanCustomEngines = normalizeCustomAiEngines(siteSettings.customAiEngines);
+  const cleanRouting = normalizeAiChannelRouting(siteSettings.aiChannelRouting, [
+    { id: 'xadik_ai' },
+    { id: 'gemini' },
+    { id: 'kenax' },
+    ...cleanCustomEngines.map((e) => ({ id: e.id })),
+  ]);
   return {
     aiBotEnabled: siteSettings.aiBotEnabled !== false,
     aiBotAllowOrdering: siteSettings.aiBotAllowOrdering !== false,
@@ -238,6 +252,8 @@ function buildSettingsDraft(siteSettings: SiteSettings): SettingsDraft {
       (siteSettings.aiBotEnabled === false ? 'brain-off' : 'brain-kenax-default'),
     aiBotProfiles: { ...(siteSettings.aiBotProfiles || {}) },
     engineEnabled: normalizeEngineEnabled(siteSettings.engineEnabled),
+    customAiEngines: cleanCustomEngines,
+    aiChannelRouting: cleanRouting,
   };
 }
 
@@ -368,12 +384,28 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   );
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Rules & Order Flow & Fallback message
+  // Rules & Order Flow & Fallback message (default rules lazy-loaded only in management mode)
   const [rules, setRules] = useState<ChatBotRule[]>(() =>
     Array.isArray(siteSettings.chatBotRules) && siteSettings.chatBotRules.length > 0
       ? siteSettings.chatBotRules
-      : DEFAULT_CHATBOT_RULES
+      : []
   );
+  useEffect(() => {
+    if (mode === 'inbox') return;
+    if (Array.isArray(siteSettings.chatBotRules) && siteSettings.chatBotRules.length > 0) return;
+    if (rules.length > 0) return;
+    let active = true;
+    void import('../../data/defaultChatBotRules')
+      .then((m) => {
+        if (active && Array.isArray(m.DEFAULT_CHATBOT_RULES)) {
+          setRules((prev) => (prev.length > 0 ? prev : m.DEFAULT_CHATBOT_RULES));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [mode, siteSettings.chatBotRules, rules.length]);
   const [orderFlow, setOrderFlow] = useState<ChatBotOrderFlowConfig>(() => ({
     ...DEFAULT_ORDER_FLOW_CONFIG,
     ...(siteSettings.aiBotOrderFlow || {}),
@@ -1064,6 +1096,13 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
 
       const nextEnabled = activeSpec.key === 'off' ? false : draft.aiBotEnabled;
       const nextEngineEnabled = normalizeEngineEnabled(draft.engineEnabled);
+      const nextCustomEngines = normalizeCustomAiEngines(draft.customAiEngines);
+      const nextChannelRouting = normalizeAiChannelRouting(draft.aiChannelRouting, [
+        { id: 'xadik_ai' },
+        { id: 'gemini' },
+        { id: 'kenax' },
+        ...nextCustomEngines.map((e) => ({ id: e.id })),
+      ]);
       const nextSettings: SiteSettings = {
         ...siteSettings,
         aiBotEnabled: nextEnabled,
@@ -1077,6 +1116,8 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         aiBotActiveBrainId: draft.aiBotActiveBrainId,
         aiBotProfiles: draft.aiBotProfiles,
         engineEnabled: nextEngineEnabled,
+        customAiEngines: nextCustomEngines,
+        aiChannelRouting: nextChannelRouting,
         aiBotPromptLastSavedAt: nowIso,
         aiAssistantSettings: {
           enabled: nextEnabled,
@@ -1111,6 +1152,8 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
         aiBotActiveBrainId: draft.aiBotActiveBrainId,
         aiBotProfiles: draft.aiBotProfiles,
         engineEnabled: nextEngineEnabled,
+        customAiEngines: nextCustomEngines,
+        aiChannelRouting: nextChannelRouting,
         profileTemplates: nextTemplates,
         knowledgeBase: siteSettings.aiAssistantSettings?.knowledgeBase || '',
         updatedAt: nowIso,
@@ -1456,6 +1499,58 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     [siteSettings, onUpdateSettings, currentStaff, flashBanner]
   );
 
+  const handleSaveButtonSets = useCallback(
+    async (nextSets: import('../../types').SavedStaffButtonSet[]): Promise<boolean> => {
+      try {
+        const nowIso = new Date().toISOString();
+        await onUpdateSettings({
+          ...siteSettings,
+          staffSavedButtonSets: nextSets,
+        });
+        await Promise.allSettled([
+          saveChatBotSettingsApi({
+            staffSavedButtonSets: nextSets,
+            updatedAt: nowIso,
+          } as any),
+        ]);
+        return true;
+      } catch {
+        flashBanner('err', 'বাটন সেট সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, flashBanner]
+  );
+
+  const handleSaveAutoButtonRules = useCallback(
+    async (
+      nextRules: Record<
+        import('../../types').AutoButtonRuleCategory,
+        import('../../types').AutoButtonRuleConfig
+      >
+    ): Promise<boolean> => {
+      try {
+        const nowIso = new Date().toISOString();
+        await onUpdateSettings({
+          ...siteSettings,
+          autoButtonRules: nextRules,
+        });
+        await Promise.allSettled([
+          saveChatBotSettingsApi({
+            autoButtonRules: nextRules,
+            updatedAt: nowIso,
+          } as any),
+        ]);
+        flashBanner('ok', 'অটো-বাটন রুলস সংরক্ষিত হয়েছে');
+        return true;
+      } catch {
+        flashBanner('err', 'অটো-বাটন রুলস সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, flashBanner]
+  );
+
   const handleSaveNegotiationSettings = useCallback(
     async (
       nextNegotiation: ChatBotNegotiationConfig,
@@ -1541,7 +1636,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   // Prompt 134: Standalone Inbox — conversations + thread only, full height, NO 8-tab bar
   if (mode === 'inbox') {
     return (
-      <div className="space-y-2 pb-1">
+      <div className="space-y-2 pb-1" data-no-translate="true">
         {feedbackBanner}
         <Suspense fallback={<AdminSectionSkeleton />}>
           <ChatBotConversationsPanel
@@ -1573,6 +1668,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             onBlockIp={onBlockIp}
             onNavigateToCustomers={onNavigateToCustomers}
             onRefreshOverview={loadOverview}
+            onSaveButtonSets={handleSaveButtonSets}
             onViewOrder={onViewOrder}
             onCreateOrderFromChat={onCreateOrderFromChat}
           />
@@ -1582,7 +1678,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   }
 
   return (
-    <div className="space-y-3 sm:space-y-4 pb-6">
+    <div className="space-y-3 sm:space-y-4 pb-6" data-no-translate="true">
       {feedbackBanner}
 
       {/* Management Header with clear Back to Inbox link */}
@@ -1733,6 +1829,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                 onDeleteEngineConnection={handleDeleteEngineConnection}
                 onSaveReplyKeyPool={handleSaveReplyKeyPool}
                 onSaveMessengerButtons={handleSaveMessengerButtons}
+                onSaveAutoButtonRules={handleSaveAutoButtonRules}
               />
             )}
 

@@ -1,4 +1,5 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { lazyWithRetry } from '../../../utils/lazyWithRetry';
 import {
   Search,
   MessageSquare,
@@ -35,8 +36,10 @@ import {
   Zap,
   ChevronRight,
   MessageSquareText,
+  MousePointerClick,
   ThumbsUp,
   Share2,
+  Lock,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
@@ -44,10 +47,12 @@ import type {
   ChatBotMessage,
   ChatBotQuickReply,
   ChatBotRetentionConfig,
+  ChatMessageButtonItem,
   ChatOfferCardSnapshot,
   Coupon,
   Order,
   Product,
+  SavedStaffButtonSet,
   SiteSettings,
   StaffUser,
   WhatsAppMessageRecord,
@@ -58,6 +63,7 @@ import {
   deleteSingleConversation,
   ensureServerClockCalibrated,
   fetchChatBotConversations,
+  fetchSingleChatBotConversation,
   fetchXadikServerOutboxStatus,
   getInboxFreshnessMeta,
   hideCommentApi,
@@ -67,12 +73,15 @@ import {
   markConversationRead,
   releaseConversationToBot,
   replayXadikServerOutbox,
+  sanitizeChatbotAuthErrorMessage,
   sendCommentPrivateReplyApi,
   sendCommentPublicReplyApi,
+  sendStaffButtonsMessage,
   sendStaffHumanReply,
   sendStaffOfferCard,
   sendStaffOrderForm,
   sendStaffProductCards,
+  sendStaffTypingSignal,
   syncInboundXadikMerchantEvents,
   takeoverConversation,
   toggleCommentLikeApi,
@@ -125,13 +134,21 @@ import {
   toBanglaDigits,
 } from '../../../utils/formatters';
 import { isPreviewEnvironment } from '../../../utils/envHelper';
+import { getEnvStorageKey } from '../../../lib/appEnv';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { ChatProductCardRow } from '../../chat/ChatProductCardRow';
 import { ChatOfferCard } from '../../chat/ChatOfferCard';
+import { ChatMessageButtons } from '../../chat/ChatMessageButtons';
 import { normalizeMessageOfferCards } from '../../../lib/chatBotOfferCards';
 import { buildOrderFormUrl } from '../../../lib/messengerOrderForm';
-import { StaffProductCardPicker } from './StaffProductCardPicker';
+const StaffProductCardPicker = lazyWithRetry(() =>
+  import('./StaffProductCardPicker').then((m) => ({ default: m.StaffProductCardPicker }))
+);
+const StaffButtonSenderModal = lazyWithRetry(() =>
+  import('./StaffButtonSenderModal').then((m) => ({ default: m.StaffButtonSenderModal }))
+);
+const EmojiPickerPopover = lazyWithRetry(() => import('./EmojiPickerPopover'));
 import {
   ComposerReplyStrip,
   MessageStatusRow,
@@ -231,11 +248,11 @@ import {
 } from '../WhatsAppMediaViewer';
 import {
   ChatPhotoAttachmentGrid,
-  ChatPhotoLightboxModal,
   ChatVoiceMessagePlayer,
   stopAllChatVoicePlayback,
   type ChatLightboxState,
 } from './ChatMediaAttachments';
+const ChatPhotoLightboxModal = lazyWithRetry(() => import('./ChatPhotoLightboxModal'));
 import {
   resolveMessagePhotos,
   resolveMessageVoice,
@@ -271,6 +288,26 @@ import {
   InboxConversationRow,
   InboxSortControl,
 } from './InboxSortAndRowPrimitives';
+import {
+  computeActiveChannelsMap,
+  computeMessageTimeGroups,
+  resolveCustomerPresence,
+} from '../../../lib/inboxPresenceAndTime';
+import {
+  getLivePollDelayMs,
+  mergeThreadMessagesLive,
+  resolveInboxLiveIndicator,
+  shouldAutoLoadOlderOnScroll,
+} from '../../../lib/inboxLiveSyncHelpers';
+import {
+  getNextTypingExpiryDelayMs,
+  isTypingSignalActive,
+  resolveThreadHeaderPresenceText,
+} from '../../../lib/chatTypingAndPresence';
+import {
+  loadSavedStaffButtonSets,
+  persistSavedStaffButtonSetsLocally,
+} from '../../../lib/chatButtonSets';
 
 interface ChatBotConversationsPanelProps {
   brains: AiBrainConfig[];
@@ -297,6 +334,7 @@ interface ChatBotConversationsPanelProps {
   onBlockIp?: (ip: string, reason: string) => Promise<void>;
   onNavigateToCustomers?: () => void;
   onRefreshOverview?: () => Promise<void>;
+  onSaveButtonSets?: (nextSets: SavedStaffButtonSet[]) => Promise<boolean> | boolean;
   onViewOrder?: (orderId: string) => void;
   onCreateOrderFromChat?: (
     customer:
@@ -309,8 +347,6 @@ interface ChatBotConversationsPanelProps {
         }
   ) => void;
 }
-
-const QUICK_EMOJIS = ['😊', '🙏', '👍', '❤️', '✅', '🚚', '📦', '🛍️', '💬', '✨', '📞', '🤝'];
 
 function formatShortTime(iso?: string): string {
   if (!iso) return '';
@@ -622,6 +658,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   staffList = [],
   onBlockIp,
   onRefreshOverview,
+  onSaveButtonSets,
   onViewOrder,
   onCreateOrderFromChat,
 }) => {
@@ -663,9 +700,29 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const [waConfigStatus, setWaConfigStatus] = useState<WhatsAppConfigStatusPayload | undefined>(undefined);
   const [waPinnedPhones, setWaPinnedPhones] = useState<string[]>([]);
   const [waCustomNames, setWaCustomNames] = useState<Record<string, string>>({});
+  const waOverridesStorageKey = useMemo(
+    () => getEnvStorageKey('kenax_wa_thread_overrides'),
+    []
+  );
   const [waThreadOverrides, setWaThreadOverrides] = useState<
     Record<string, Partial<ChatBotConversation>>
-  >({});
+  >(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(getEnvStorageKey('kenax_wa_thread_overrides'));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(waOverridesStorageKey, JSON.stringify(waThreadOverrides));
+    } catch {}
+  }, [waThreadOverrides, waOverridesStorageKey]);
 
   const [loading, setLoading] = useState(initialHydration.items.length === 0);
   const [syncBusy, setSyncBusy] = useState(false);
@@ -766,9 +823,30 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     });
   }, [allConvsById, waConvsRaw, staffList, waThreadOverrides, readMarkerTick]);
 
+  const [presenceTick, setPresenceTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setPresenceTick((t) => t + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const [typingTick, setTypingTick] = useState(0);
+  useEffect(() => {
+    const delayMs = getNextTypingExpiryDelayMs(allConversations, Date.now());
+    if (delayMs === null) return;
+    const id = window.setTimeout(() => setTypingTick((t) => t + 1), delayMs);
+    return () => window.clearTimeout(id);
+  }, [allConversations, typingTick]);
+
+  const typingNowMs = Date.now();
+  const presenceNowMs = Date.now();
+
   const channelCounts = useMemo(
     () => computeChannelCounts(allConversations),
     [allConversations]
+  );
+  const activeChannelCounts = useMemo(
+    () => computeActiveChannelsMap(allConversations),
+    [allConversations, presenceTick]
   );
   // Prompt 133: Keep existing channel icon row style and place কমেন্ট icon at the end of the same row
   const visibleChannelKeys = useMemo(
@@ -965,17 +1043,40 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       : '';
 
   const [staffReplyText, setStaffReplyText] = useState('');
+  const draftsByConvIdRef = useRef<Record<string, string>>({});
+  const prevActiveConvIdRef = useRef<string | null>(null);
   const [pendingReplyQuote, setPendingReplyQuote] = useState<MessageQuoteSnapshot | null>(null);
   useEffect(() => {
+    const prevId = prevActiveConvIdRef.current;
+    if (prevId && prevId !== activeConvId) {
+      draftsByConvIdRef.current[prevId] = staffReplyText;
+      void sendStaffTypingSignal({ conversationId: prevId, isTyping: false, staffName: currentStaffName });
+    }
+    if (activeConvId && prevId !== activeConvId) {
+      setStaffReplyText(draftsByConvIdRef.current[activeConvId] || '');
+    }
+    prevActiveConvIdRef.current = activeConvId;
     setPendingReplyQuote(null);
     setShowProductPicker(false);
+    setShowButtonSenderModal(false);
+    setButtonSendError(null);
     setSelectedProductCardIds([]);
     setProductCardSendError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConvId]);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [sendingReply, setSendingReply] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showProductPicker, setShowProductPicker] = useState(false);
+  const [showButtonSenderModal, setShowButtonSenderModal] = useState(false);
+  const [sendingStaffButtons, setSendingStaffButtons] = useState(false);
+  const [buttonSendError, setButtonSendError] = useState<string | null>(null);
+  const [localSavedButtonSets, setLocalSavedButtonSets] = useState<SavedStaffButtonSet[]>(() =>
+    loadSavedStaffButtonSets(siteSettings)
+  );
+  useEffect(() => {
+    setLocalSavedButtonSets(loadSavedStaffButtonSets(siteSettings));
+  }, [siteSettings?.staffSavedButtonSets]);
   const [selectedProductCardIds, setSelectedProductCardIds] = useState<string[]>([]);
   const [sendingProductCards, setSendingProductCards] = useState(false);
   const [productCardSendError, setProductCardSendError] = useState<string | null>(null);
@@ -1029,6 +1130,20 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   } | null>(null);
   const handlerActionInFlightRef = useRef<Set<string>>(new Set());
   const [isInboxListScrolled, setIsInboxListScrolled] = useState(false);
+  const [tappedTimeMsgId, setTappedTimeMsgId] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+  const [isCatchingUp, setIsCatchingUp] = useState<boolean>(false);
+  const [consecutiveSyncErrors, setConsecutiveSyncErrors] = useState<number>(0);
+  const [lastLiveSyncAtMs, setLastLiveSyncAtMs] = useState<number | null>(null);
+  const [liveHasSyncedOnce, setLiveHasSyncedOnce] = useState<boolean>(false);
+  const [waListenerLive, setWaListenerLive] = useState<boolean>(false);
+  const consecutiveSyncErrorsRef = useRef<number>(0);
+  const activeConvMsgCountRef = useRef<number>(0);
+  const visibleThreadCountRef = useRef<number>(60);
+  const scrollRestoreRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
+  visibleThreadCountRef.current = visibleThreadCount;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
@@ -1190,6 +1305,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       setFreshnessNotice(getInboxFreshnessNotice(getInboxFreshnessMeta()));
       if (seq <= lastAppliedSeqRef.current) return;
       lastAppliedSeqRef.current = seq;
+      consecutiveSyncErrorsRef.current = 0;
+      setConsecutiveSyncErrors(0);
+      setIsCatchingUp(false);
+      setLiveHasSyncedOnce(true);
+      setLastLiveSyncAtMs(Date.now());
       const list = mergeDuplicateCustomerThreads(res.items || []);
       const allowSoundThisPass = hasHydratedServerOnceRef.current;
       hasHydratedServerOnceRef.current = true;
@@ -1207,12 +1327,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           const prevEntry =
             prev.get(c.id) ||
             (c.mergedIds || []).map((id) => prev.get(id)).find(Boolean);
-          const mergedMessages = dedupeConversationMessages(
-            mergeFreshMessagesNewestWins(
-              prevEntry?.messages || [],
-              c.messages || [],
-              c.id
-            ).messages
+          const mergedMessages = mergeThreadMessagesLive(
+            dedupeConversationMessages(
+              mergeFreshMessagesNewestWins(
+                prevEntry?.messages || [],
+                c.messages || [],
+                c.id
+              ).messages
+            ),
+            c.messages || []
           );
           const canonicalActivityIso = resolveConversationLastActivityAt({
             ...c,
@@ -1423,6 +1546,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
     } catch {
       // Hold last valid snapshot on transient fetch errors to avoid count flicker
+      consecutiveSyncErrorsRef.current = Math.min(consecutiveSyncErrorsRef.current + 1, 10);
+      setConsecutiveSyncErrors(consecutiveSyncErrorsRef.current);
+      setIsCatchingUp(false);
       setFreshnessNotice(getInboxFreshnessNotice(getInboxFreshnessMeta()));
     } finally {
       loadInFlightRef.current = false;
@@ -1452,6 +1578,8 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       const waUnified = convertWhatsAppConversationsToUnified(waRaw, staffList);
       const allowSound = hasWaHydratedOnceRef.current;
       hasWaHydratedOnceRef.current = true;
+      setWaListenerLive(true);
+      setLastLiveSyncAtMs(Date.now());
       detectAndNotifyNewCustomerMessages(waUnified, allowSound);
     });
     const unsubPin = subscribeToWhatsAppPinnedChats((pinned) => {
@@ -1554,27 +1682,193 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     };
   }, []);
 
-  // Fresh inbox poll (12s while visible; paused when hidden, resumes immediately on return)
+  // Live realtime conversation list sync (3s healthy cadence, exponential backoff on errors, paused when hidden/offline)
+  // + immediate catch-up on reconnect (online) or tab wake (visibilitychange)
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void loadList({ silent: true });
-    }, 12_000);
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        void loadList({ silent: true, forceFresh: true });
+    let disposed = false;
+    let pollTimer: number | null = null;
+
+    const clearPollTimer = () => {
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
       }
     };
+
+    const scheduleNext = () => {
+      clearPollTimer();
+      if (disposed) return;
+      const delay = getLivePollDelayMs({
+        hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
+        online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        consecutiveErrors: consecutiveSyncErrorsRef.current,
+      });
+      if (delay === null) return;
+      pollTimer = window.setTimeout(async () => {
+        if (disposed) return;
+        await loadList({ silent: true });
+        scheduleNext();
+      }, delay);
+    };
+
+    const triggerCatchUp = () => {
+      if (disposed) return;
+      setIsCatchingUp(true);
+      void loadList({ silent: true, forceFresh: true }).finally(() => {
+        if (!disposed) {
+          setIsCatchingUp(false);
+          scheduleNext();
+        }
+      });
+    };
+
+    const onOnline = () => {
+      setIsOnline(true);
+      triggerCatchUp();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setIsCatchingUp(false);
+      clearPollTimer();
+    };
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.visibilityState === 'visible') {
+        triggerCatchUp();
+      } else {
+        clearPollTimer();
+      }
+    };
+
+    scheduleNext();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', onOnline);
+      window.addEventListener('offline', onOffline);
+    }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
     return () => {
-      window.clearInterval(timer);
+      disposed = true;
+      clearPollTimer();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
   }, [loadList]);
+
+  // Live open-thread sync for Messenger / website / comment threads (WhatsApp already streams via Firestore onSnapshot)
+  useEffect(() => {
+    const threadId = activeConvId;
+    if (!threadId || threadId.startsWith('wa-') || threadId.startsWith('sf-conv-')) return;
+    let disposed = false;
+    let timer: number | null = null;
+    let inFlight = false;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const syncOpenThread = async () => {
+      if (disposed || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      inFlight = true;
+      try {
+        const res = await fetchSingleChatBotConversation(threadId);
+        if (disposed) return;
+        const freshConv = res?.conversation;
+        if (!freshConv || !freshConv.id) return;
+        detectAndNotifyNewCustomerMessages([freshConv], hasHydratedServerOnceRef.current);
+        setAllConvsById((prev) => {
+          const prevEntry = prev.get(freshConv.id) || prev.get(threadId);
+          const mergedMessages = mergeThreadMessagesLive(
+            prevEntry?.messages || [],
+            freshConv.messages || []
+          );
+          const canonicalActivityIso = resolveConversationLastActivityAt({
+            ...freshConv,
+            messages: mergedMessages,
+          });
+          const next = new Map(prev);
+          next.set(
+            freshConv.id,
+            applyPersistentReadState(
+              {
+                ...(prevEntry || {}),
+                ...freshConv,
+                updatedAt: canonicalActivityIso || freshConv.updatedAt || prevEntry?.updatedAt,
+                messages: mergedMessages,
+              } as ChatBotConversation,
+              prevEntry
+            )
+          );
+          return next;
+        });
+        consecutiveSyncErrorsRef.current = 0;
+        setConsecutiveSyncErrors(0);
+        setLiveHasSyncedOnce(true);
+        setLastLiveSyncAtMs(Date.now());
+      } catch {
+        // Keep last valid thread snapshot; main list loop tracks error backoff
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (disposed) return;
+      const delay = getLivePollDelayMs({
+        hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
+        online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        consecutiveErrors: consecutiveSyncErrorsRef.current,
+      });
+      if (delay === null) return;
+      timer = window.setTimeout(async () => {
+        await syncOpenThread();
+        scheduleNext();
+      }, delay);
+    };
+
+    const onWake = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        clearTimer();
+        return;
+      }
+      void syncOpenThread().finally(scheduleNext);
+    };
+
+    scheduleNext();
+    if (typeof window !== 'undefined') window.addEventListener('online', onWake);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onWake);
+    return () => {
+      disposed = true;
+      clearTimer();
+      if (typeof window !== 'undefined') window.removeEventListener('online', onWake);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onWake);
+    };
+  }, [activeConvId, detectAndNotifyNewCustomerMessages]);
+
+  const liveIndicator = useMemo(
+    () =>
+      resolveInboxLiveIndicator({
+        isOnline,
+        hasSyncedOnce: liveHasSyncedOnce,
+        isCatchingUp,
+        consecutiveErrors: consecutiveSyncErrors,
+        lastSyncedAtMs: lastLiveSyncAtMs,
+        waListenerLive,
+      }),
+    [isOnline, liveHasSyncedOnce, isCatchingUp, consecutiveSyncErrors, lastLiveSyncAtMs, waListenerLive]
+  );
 
   // Persist newest merged inbox state after hydration so stale cache never shadows fresh merges
   useEffect(() => {
@@ -1964,7 +2258,31 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     } else if (Date.now() >= forceScrollUntilMsRef.current) {
       hasUserScrolledUpRef.current = true;
     }
+    // Auto-load older paginated history when scrolling to top while preserving viewport offset
+    const hiddenCount = Math.max(0, activeConvMsgCountRef.current - visibleThreadCountRef.current);
+    if (
+      Date.now() >= forceScrollUntilMsRef.current &&
+      shouldAutoLoadOlderOnScroll(el.scrollTop, hiddenCount, 64)
+    ) {
+      scrollRestoreRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+      setVisibleThreadCount((c) => c + 60);
+    }
   }, []);
+
+  // Restore exact scroll offset after prepending older messages so the view never jumps
+  useEffect(() => {
+    const pending = scrollRestoreRef.current;
+    const el = messagesScrollRef.current;
+    if (!pending || !el) return;
+    scrollRestoreRef.current = null;
+    const heightDelta = el.scrollHeight - pending.prevScrollHeight;
+    if (heightDelta > 0) {
+      el.scrollTop = pending.prevScrollTop + heightDelta;
+    }
+  }, [visibleThreadCount]);
 
   // Stop any playing voice message when leaving or switching conversation
   useEffect(() => {
@@ -1986,6 +2304,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     if (!isThreadVisible) return;
 
     const msgCount = (activeConv.messages || []).length;
+    activeConvMsgCountRef.current = msgCount;
     const prev = prevThreadTrackRef.current;
     const threadChanged = prev.id !== activeConv.id;
     const countIncreased = !threadChanged && msgCount > prev.msgCount;
@@ -2152,7 +2471,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || isComposerLocked) return;
     if (!file.type.startsWith('image/')) {
       showToast('err', 'শুধুমাত্র ছবি ফাইল (PNG, JPG, WebP) যুক্ত করা যাবে');
       return;
@@ -2184,6 +2503,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   const submitComposerReply = async () => {
     if (!activeConv || sendingReply) return;
+    if (isAiActiveLocked) {
+      showToast('err', 'AI উত্তর দিচ্ছে — লিখতে আগে নিজে হ্যান্ডেল করুন চাপুন');
+      return;
+    }
+    if (isWhatsAppBlockedByUnverified) {
+      showToast('err', 'WhatsApp টোকেন যাচাই করা হয়নি — মেসেজ পাঠানো যাবে না');
+      return;
+    }
     const text = staffReplyText.trim();
     const imgToSend = attachedImage || undefined;
     if ((!text || text === '/') && !imgToSend) return;
@@ -2220,6 +2547,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           return;
         }
         setStaffReplyText('');
+        if (targetConvId) delete draftsByConvIdRef.current[targetConvId];
         setSlashDismissedValue(null);
         if (composerTextareaRef.current) composerTextareaRef.current.style.height = 'auto';
         setAttachedImage(null);
@@ -2285,6 +2613,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       });
     }
     setStaffReplyText('');
+    if (targetConvId) {
+      delete draftsByConvIdRef.current[targetConvId];
+      void sendStaffTypingSignal({
+        conversationId: targetConvId,
+        isTyping: false,
+        staffName: currentStaffName,
+      });
+    }
     setPendingReplyQuote(null);
     setSlashDismissedValue(null);
     if (composerTextareaRef.current) composerTextareaRef.current.style.height = 'auto';
@@ -2638,6 +2974,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   const handleToggleProductPicker = () => {
     if (sendingProductCards) return;
+    if (isAiActiveLocked) {
+      showToast('err', 'AI উত্তর দিচ্ছে — কার্ড পাঠাতে আগে নিজে হ্যান্ডেল করুন চাপুন');
+      return;
+    }
+    if (isWhatsAppBlockedByUnverified) return;
     setShowEmojiPicker(false);
     setShowProductPicker((prev) => {
       const next = !prev;
@@ -2656,6 +2997,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     snapshots: ReturnType<typeof enrichProductCardSnapshots>
   ) => {
     if (!activeConv || sendingProductCards || selectedProducts.length === 0) return;
+    if (isAiActiveLocked) {
+      setProductCardSendError('AI উত্তর দিচ্ছে — আগে নিজে হ্যান্ডেল করুন চাপুন');
+      return;
+    }
     const convChannel = resolveConversationChannel(activeConv);
     if (!isStaffProductCardChannelSupported(convChannel)) {
       setProductCardSendError('এই চ্যানেলে কার্ড পাঠানো যাবে না');
@@ -2731,9 +3076,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       void loadServerOutbox();
       void onRefreshOverview?.();
     } catch (err: any) {
-      const errMsg = String(
-        err?.message || 'পণ্য কার্ড পাঠানো যায়নি — আবার চেষ্টা করুন'
-      ).trim();
+      const errMsg = sanitizeChatbotAuthErrorMessage(
+        err?.message,
+        'পাঠানো যায়নি, আবার চেষ্টা করুন'
+      );
       // Keep picker open and preserve selected product IDs so staff can retry honestly
       setProductCardSendError(errMsg);
       showToast('err', errMsg);
@@ -2744,6 +3090,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   const handleSendOfferCard = async (offer: ChatOfferCardSnapshot) => {
     if (!activeConv || sendingProductCards) return;
+    if (isAiActiveLocked) {
+      setProductCardSendError('AI উত্তর দিচ্ছে — আগে নিজে হ্যান্ডেল করুন চাপুন');
+      return;
+    }
     const convChannel = resolveConversationChannel(activeConv);
     if (!isStaffProductCardChannelSupported(convChannel)) {
       setProductCardSendError('এই চ্যানেলে কার্ড পাঠানো যাবে না');
@@ -2821,9 +3171,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       void loadServerOutbox();
       void onRefreshOverview?.();
     } catch (err: any) {
-      const errMsg = String(
-        err?.message || 'অফার কার্ড পাঠানো যায়নি — আবার চেষ্টা করুন'
-      ).trim();
+      const errMsg = sanitizeChatbotAuthErrorMessage(
+        err?.message,
+        'পাঠানো যায়নি, আবার চেষ্টা করুন'
+      );
       setProductCardSendError(errMsg);
       showToast('err', errMsg);
     } finally {
@@ -2833,6 +3184,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   const handleSendOrderForm = async (product: Product) => {
     if (!activeConv || sendingProductCards || !product?.id) return;
+    if (isAiActiveLocked) {
+      setProductCardSendError('AI উত্তর দিচ্ছে — আগে নিজে হ্যান্ডেল করুন চাপুন');
+      return;
+    }
     const convChannel = resolveConversationChannel(activeConv);
     if (!isStaffProductCardChannelSupported(convChannel)) {
       setProductCardSendError('এই চ্যানেলে কার্ড পাঠানো যাবে না');
@@ -2919,13 +3274,126 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       void loadServerOutbox();
       void onRefreshOverview?.();
     } catch (err: any) {
-      const errMsg = String(
-        err?.message || 'অর্ডার ফর্ম পাঠানো যায়নি — আবার চেষ্টা করুন'
-      ).trim();
+      const errMsg = sanitizeChatbotAuthErrorMessage(
+        err?.message,
+        'পাঠানো যায়নি, আবার চেষ্টা করুন'
+      );
       setProductCardSendError(errMsg);
       showToast('err', errMsg);
     } finally {
       setSendingProductCards(false);
+    }
+  };
+
+  const handleSaveStaffButtonSets = async (nextSets: SavedStaffButtonSet[]): Promise<boolean> => {
+    const normalized = persistSavedStaffButtonSetsLocally(nextSets);
+    setLocalSavedButtonSets(normalized);
+    if (onSaveButtonSets) {
+      const ok = await onSaveButtonSets(normalized);
+      return ok !== false;
+    }
+    return true;
+  };
+
+  const handleSendStaffButtons = async (input: {
+    text: string;
+    buttons: ChatMessageButtonItem[];
+    buttonSetId?: string;
+    buttonSetName?: string;
+  }) => {
+    if (!activeConv || sendingStaffButtons) return;
+    if (isAiActiveLocked) {
+      setButtonSendError('AI উত্তর দিচ্ছে — আগে নিজে হ্যান্ডেল করুন চাপুন');
+      return;
+    }
+    const convChannel = resolveConversationChannel(activeConv);
+    if (!isStaffProductCardChannelSupported(convChannel)) {
+      setButtonSendError('এই চ্যানেলে বাটন পাঠানো যাবে না');
+      return;
+    }
+
+    const targetConvId = activeConv.id;
+    setSendingStaffButtons(true);
+    setButtonSendError(null);
+    try {
+      const result = await sendStaffButtonsMessage(targetConvId, convChannel, {
+        text: input.text,
+        buttons: input.buttons,
+        buttonSetId: input.buttonSetId,
+        buttonSetName: input.buttonSetName,
+        staffName: currentStaffName,
+        staffId: currentStaffId,
+        mergedIds: activeConv.mergedIds,
+      });
+
+      const confirmedIso = getCalibratedNowIso();
+      const widgetId = xadikSnap?.widgetId || 'default';
+      persistMaxLastConfirmedAt(widgetId, confirmedIso);
+      setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
+
+      rememberStaffMessageAuthor({
+        messageId: result.messageId,
+        conversationId: targetConvId,
+        text: input.text,
+        staffId: currentStaffId,
+        staffEmail: currentStaffEmail,
+        staffName: currentStaffName,
+      });
+
+      const reconciled =
+        reconcileUnifiedConversationFromServer(result.conversation) || result.conversation;
+      const baseReplyMs =
+        Date.parse(reconciled.lastStaffReplyAt || confirmedIso) || getCalibratedNowMs();
+      const confirmedResumeAt =
+        reconciled.aiResumeAt ?? new Date(baseReplyMs + 6 * 60_000).toISOString();
+
+      setAllConvsById((prev) => {
+        const cur = prev.get(reconciled.id) || prev.get(targetConvId) || activeConv;
+        const mergedMsgs = dedupeConversationMessages([
+          ...(cur?.messages || []),
+          ...(reconciled.messages || []),
+        ]);
+        const next = new Map(prev);
+        next.set(
+          reconciled.id,
+          applyPersistentReadState({
+            ...cur,
+            ...reconciled,
+            humanTakeover: true,
+            humanRequested: false,
+            aiEnabled: false,
+            unreadCount: 0,
+            takenOverBy: pickPreferredStaffName(
+              currentStaffName,
+              cur?.takenOverBy,
+              reconciled.takenOverBy
+            ),
+            lastStaffReplyAt: reconciled.lastStaffReplyAt || confirmedIso,
+            aiResumeAt: confirmedResumeAt,
+            messages: mergedMsgs,
+          })
+        );
+        return next;
+      });
+
+      setShowButtonSenderModal(false);
+      setButtonSendError(null);
+      hasUserScrolledUpRef.current = false;
+      isNearBottomRef.current = true;
+      forceScrollUntilMsRef.current = Date.now() + 900;
+      window.setTimeout(() => scrollMessagesToBottom('smooth'), 40);
+      showToast('ok', 'বাটন মেসেজ পাঠানো হয়েছে — AI অটো-রিপ্লাই বন্ধ করা হয়েছে');
+      void loadServerOutbox();
+      void onRefreshOverview?.();
+    } catch (err: any) {
+      const errMsg = sanitizeChatbotAuthErrorMessage(
+        err?.message,
+        'পাঠানো যায়নি, আবার চেষ্টা করুন'
+      );
+      setButtonSendError(errMsg);
+      showToast('err', errMsg);
+    } finally {
+      setSendingStaffButtons(false);
     }
   };
 
@@ -2987,15 +3455,20 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         return next;
       });
       showToast('ok', 'চ্যাটটি আপনার অধীনে নেওয়া হয়েছে — AI অটো-রিপ্লাই বন্ধ');
+      window.setTimeout(() => composerTextareaRef.current?.focus(), 60);
       void loadList({ silent: true });
       void onRefreshOverview?.();
     } catch (err: any) {
       const status = Number(err?.status || 0);
+      const safeMsg = sanitizeChatbotAuthErrorMessage(
+        err?.message,
+        'নিজে হ্যান্ডেল করা যায়নি — আবার চেষ্টা করুন'
+      );
       showToast(
         'err',
-        status > 0
+        status > 0 && status !== 401
           ? `নিজে হ্যান্ডেল করা যায়নি (HTTP ${status}) — আবার চেষ্টা করুন`
-          : err?.message || 'নিজে হ্যান্ডেল করা যায়নি — আবার চেষ্টা করুন'
+          : safeMsg
       );
     } finally {
       handlerActionInFlightRef.current.delete(targetId);
@@ -3061,11 +3534,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       void onRefreshOverview?.();
     } catch (err: any) {
       const status = Number(err?.status || 0);
+      const safeMsg = sanitizeChatbotAuthErrorMessage(
+        err?.message,
+        'AI চালু করা যায়নি — আবার চেষ্টা করুন'
+      );
       showToast(
         'err',
-        status > 0
+        status > 0 && status !== 401
           ? `AI চালু করা যায়নি (HTTP ${status}) — আবার চেষ্টা করুন`
-          : err?.message || 'AI চালু করা যায়নি — আবার চেষ্টা করুন'
+          : safeMsg
       );
     } finally {
       handlerActionInFlightRef.current.delete(targetId);
@@ -3417,12 +3894,64 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const isWhatsAppBlockedByUnverified =
     isActiveWhatsApp && !waConnectionState.isMetaCloudActive;
 
+  // Prompt 143: Keep composer lock state strictly synchronized with InboxThreadHandlerBanner
+  const [composerClockTickMs, setComposerClockTickMs] = useState<number>(() => getCalibratedNowMs());
+  useEffect(() => {
+    setComposerClockTickMs(getCalibratedNowMs());
+  }, [
+    activeConv?.id,
+    activeConv?.humanTakeover,
+    activeConv?.aiResumeAt,
+    activeConv?.lastStaffReplyAt,
+    activeConv?.takenOverAt,
+  ]);
+  const activeConvCountdown = useMemo(
+    () =>
+      activeConv
+        ? resolveAdminTakeoverCountdown(activeConv, autoHandoverConfig, composerClockTickMs, {
+            aiGloballyEnabled,
+          })
+        : null,
+    [activeConv, autoHandoverConfig, composerClockTickMs, aiGloballyEnabled]
+  );
+  useEffect(() => {
+    if (
+      !activeConv?.humanTakeover ||
+      !activeConvCountdown?.hasCountdown ||
+      activeConvCountdown?.expired
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setComposerClockTickMs(getCalibratedNowMs());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [
+    activeConv?.id,
+    activeConv?.humanTakeover,
+    activeConvCountdown?.hasCountdown,
+    activeConvCountdown?.expired,
+  ]);
+  const isActiveConvHumanMode = Boolean(
+    activeConv && activeConv.humanTakeover && !activeConvCountdown?.expired
+  );
+  const isAiActiveLocked = Boolean(activeConv && !isActiveConvHumanMode);
+  const isComposerLocked = isWhatsAppBlockedByUnverified || isAiActiveLocked;
+
+  // Ensure popovers cannot remain open when conversation locks into AI mode
+  useEffect(() => {
+    if (isAiActiveLocked) {
+      setShowEmojiPicker(false);
+      setShowProductPicker(false);
+    }
+  }, [isAiActiveLocked]);
+
   // Slash (/) quick reply popover derivation
   const slashQuery = extractSlashQuickReplyQuery(staffReplyText);
   const isSlashPickerOpen =
     slashQuery !== null &&
     slashDismissedValue !== staffReplyText &&
-    !isWhatsAppBlockedByUnverified;
+    !isComposerLocked;
   const activeQuickRepliesTotal = useMemo(
     () => (effectiveQuickReplies || []).filter((r) => r && r.active !== false).length,
     [effectiveQuickReplies]
@@ -3441,12 +3970,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
   const insertQuickReply = useCallback(
     (item: ChatBotQuickReply) => {
+      if (isComposerLocked) return;
       const expanded = resolveQuickReplyPlaceholders(item.message, {
         conv: activeConv,
         orders,
         siteSettings,
       });
       setStaffReplyText(expanded);
+      if (activeConv?.id) draftsByConvIdRef.current[activeConv.id] = expanded;
       setSlashDismissedValue(null);
       setShowEmojiPicker(false);
       window.requestAnimationFrame(() => {
@@ -3459,11 +3990,20 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
         el.setSelectionRange(len, len);
       });
     },
-    [activeConv, orders, siteSettings]
+    [activeConv, orders, siteSettings, isComposerLocked]
   );
 
   const handleComposerTextChange = (val: string) => {
+    if (isComposerLocked) return;
     setStaffReplyText(val);
+    if (activeConv?.id) {
+      draftsByConvIdRef.current[activeConv.id] = val;
+      void sendStaffTypingSignal({
+        conversationId: activeConv.id,
+        isTyping: Boolean(val.trim()),
+        staffName: currentStaffName,
+      });
+    }
     if (slashDismissedValue !== null) {
       setSlashDismissedValue(null);
     }
@@ -3475,6 +4015,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isComposerLocked) {
+      e.preventDefault();
+      return;
+    }
     if (isSlashPickerOpen) {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -3515,7 +4059,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const canSend =
     Boolean((trimmedReply && !isOnlyBareSlash) || attachedImage) &&
     !sendingReply &&
-    !isWhatsAppBlockedByUnverified;
+    !isComposerLocked;
 
   return (
     <div className="space-y-3">
@@ -3585,6 +4129,27 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     ? toBanglaDigits(commentPostGroupsAll.length)
                     : toBanglaDigits(channelCounts.total.all)}
                 </span>
+                <span
+                  data-testid="inbox-live-indicator"
+                  data-live-state={liveIndicator.state}
+                  data-no-translate="true"
+                  title={liveIndicator.detail}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-semibold leading-none shrink-0 border ${
+                    liveIndicator.state === 'live'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/60'
+                      : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/60'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      liveIndicator.state === 'live'
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500 animate-pulse'
+                    }`}
+                  />
+                  <span className="whitespace-nowrap">{liveIndicator.label}</span>
+                </span>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -3651,9 +4216,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         ? `বট ব্যবস্থাপনা — ${toBanglaDigits(unansweredTruthCount)}টি উত্তর হয়নি`
                         : 'বট ব্যবস্থাপনা'
                     }
-                    className="relative w-8 h-8 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 hover:border-[#0F766E]/40 text-[#475569] dark:text-slate-300 hover:text-[#0F766E] dark:hover:text-teal-300 flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+                    className="relative h-8 px-2.5 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 hover:border-[#0F766E]/40 text-[#334155] dark:text-slate-200 hover:text-[#0F766E] dark:hover:text-teal-300 inline-flex items-center gap-1.5 cursor-pointer transition-colors motion-reduce:transition-none shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
                   >
-                    <Settings className="w-3.5 h-3.5" strokeWidth={1.9} />
+                    <Settings className="w-3.5 h-3.5 shrink-0" strokeWidth={1.9} />
+                    <span className="text-[11.5px] font-semibold whitespace-nowrap leading-none">
+                      বট ব্যবস্থাপনা
+                    </span>
                     {typeof unansweredTruthCount === 'number' && unansweredTruthCount > 0 && (
                       <span
                         data-testid="inbox-bot-management-badge"
@@ -3697,14 +4265,15 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
             </div>
 
-            {/* Row 3: Existing channel icon row style + কমেন্ট icon at the end of the same row */}
+            {/* Row 3: Channel icon buttons + labelled কমেন্ট button (wraps cleanly on 360px) */}
             <div className="px-3.5 pb-2">
               <div
                 data-testid="chat-message-channel-row"
-                className="grid grid-cols-8 justify-items-center gap-1"
+                className="flex flex-wrap items-center gap-1.5"
               >
                 {visibleChannelKeys.map((chKey) => {
                   const isChActive = activeChannel === chKey;
+                  const isCommentBtn = chKey === 'comments';
                   const chUnread = channelCounts.unread[chKey] || 0;
                   const labelText = `${CHANNEL_META[chKey].labelBn}${
                     chUnread > 0 ? ` · ${toBanglaDigits(chUnread)}টি অপঠিত` : ''
@@ -3718,7 +4287,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       aria-label={labelText}
                       title={labelText}
                       onClick={() => handleSelectChannel(chKey)}
-                      className={`relative w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors motion-reduce:transition-none cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                      className={`relative h-9 rounded-xl border inline-flex items-center justify-center transition-colors motion-reduce:transition-none cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                        isCommentBtn ? 'px-2.5 gap-1.5' : 'w-9'
+                      } ${
                         isChActive
                           ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
                           : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
@@ -3729,6 +4300,19 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         className="w-[17px] h-[17px] shrink-0"
                         monochrome={isChActive}
                       />
+                      {isCommentBtn && (
+                        <span className="text-[11.5px] font-semibold whitespace-nowrap leading-none">
+                          কমেন্ট
+                        </span>
+                      )}
+                      {activeChannelCounts[chKey] > 0 && chKey !== 'comments' && (
+                        <span
+                          data-testid={`chat-channel-active-${chKey}`}
+                          aria-label={`${toBanglaDigits(activeChannelCounts[chKey])} জন সক্রিয়`}
+                          title={`${toBanglaDigits(activeChannelCounts[chKey])} জন সক্রিয়`}
+                          className="absolute -top-0.5 -left-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
+                        />
+                      )}
                       {chUnread > 0 && (
                         <span
                           data-testid={`chat-channel-unread-${chKey}`}
@@ -3743,14 +4327,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
             </div>
 
-            {/* Row 4 (slim): ONE horizontally scrollable status strip + sort icon button at end */}
+            {/* Row 4: Fully visible wrapped status chips (desktop + 360px) + non-overlapping sort button */}
             {!isCommentsView && (
-              <div className="px-3.5 pb-2 flex items-center gap-1.5">
+              <div className="px-3.5 pb-2 flex items-start gap-1.5">
                 <div
                   data-testid="inbox-filter-chips-row"
                   role="tablist"
                   aria-label="ইনবক্স স্ট্যাটাস"
-                  className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"
+                  className="flex-1 min-w-0 flex flex-wrap items-center gap-1 py-0.5"
                 >
                   {filterTabs.map((tab) => {
                     const isActive = activeFilter === tab.key;
@@ -3763,7 +4347,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         aria-selected={isActive}
                         data-testid={`chat-filter-${tab.key}`}
                         onClick={() => handleSelectFilter(tab.key)}
-                        className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors motion-reduce:transition-none cursor-pointer tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 ${
+                        className={`h-7 px-2 rounded-full text-[11px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors motion-reduce:transition-none cursor-pointer tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 ${
                           isActive
                             ? 'bg-[#0F172A] dark:bg-white text-white dark:text-slate-900 font-semibold shadow-2xs'
                             : isMutedZero
@@ -3787,7 +4371,9 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     );
                   })}
                 </div>
-                <InboxSortControl value={activeSort} onChange={handleSelectSort} />
+                <div className="pt-0.5 shrink-0">
+                  <InboxSortControl value={activeSort} onChange={handleSelectSort} />
+                </div>
               </div>
             )}
           </div>
@@ -3959,6 +4545,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   conv={conv}
                   isSelected={activeConv?.id === conv.id}
                   isRecentlyUpdated={recentlyUpdatedIds.has(conv.id)}
+                  isCustomerTyping={isTypingSignalActive(conv, 'customer', typingNowMs)}
                   onSelect={handleSelectConversation}
                 />
               ))
@@ -4058,14 +4645,21 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     <ArrowLeft className="w-4 h-4" />
                   </button>
 
-                  <CustomerAvatar
-                    conversation={activeConv}
-                    displayName={resolveCustomerDisplayName(activeConv)}
-                    size="md"
-                    showChannelBadge={true}
-                    badgeTestId="chat-header-channel-badge"
-                    loading="eager"
-                  />
+                  {(() => {
+                    const headerPresence = resolveCustomerPresence(activeConv);
+                    return (
+                      <CustomerAvatar
+                        conversation={activeConv}
+                        displayName={resolveCustomerDisplayName(activeConv)}
+                        size="md"
+                        showChannelBadge={true}
+                        badgeTestId="chat-header-channel-badge"
+                        active={headerPresence.isActive}
+                        activeTooltip={headerPresence.tooltipBn}
+                        loading="eager"
+                      />
+                    );
+                  })()}
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 min-w-0">
@@ -4076,6 +4670,35 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                         {resolveCustomerDisplayName(activeConv)}
                       </h3>
                     </div>
+
+                    {(() => {
+                      const presenceText = resolveThreadHeaderPresenceText(activeConv, presenceNowMs);
+                      if (!presenceText) return null;
+                      const isActiveNow = presenceText === 'সক্রিয় এখন';
+                      return (
+                        <div
+                          data-testid="chat-header-presence-line"
+                          data-no-translate="true"
+                          className="flex items-center gap-1.5 mt-0.5 text-[11.5px] leading-tight"
+                        >
+                          {isActiveNow && (
+                            <span
+                              aria-hidden="true"
+                              className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                            />
+                          )}
+                          <span
+                            className={
+                              isActiveNow
+                                ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                : 'font-normal text-[#64748B] dark:text-slate-400'
+                            }
+                          >
+                            {presenceText}
+                          </span>
+                        </div>
+                      );
+                    })()}
 
                     {(() => {
                       const headerCh = resolveConversationChannel(activeConv);
@@ -4411,6 +5034,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       const latestOutgoingMsgId = [...dedupedThreadMsgs]
                         .reverse()
                         .find((m) => m.sender !== 'customer')?.id;
+                      const timeGroups = computeMessageTimeGroups(renderedThreadMsgs);
                       return (
                         <>
                           {hiddenMsgCount > 0 && (
@@ -4424,7 +5048,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                               </button>
                             </div>
                           )}
-                          {renderedThreadMsgs.map((msg) => {
+                          {renderedThreadMsgs.map((msg, msgIdx) => {
+                      const timeMeta = timeGroups[msgIdx] || {
+                        showDividerAbove: msgIdx === 0,
+                        dividerLabel: '',
+                        exactTimeLabel: '',
+                        groupIndex: 0,
+                        isFirstInGroup: msgIdx === 0,
+                        isLastInGroup: true,
+                      };
+                      const isTimeTapped = tappedTimeMsgId === msg.id;
                       const isCustomer = msg.sender === 'customer';
                       const anyMsg = msg as ChatBotMessage & { eventType?: string };
                       const isXadikMerchantHuman =
@@ -4454,6 +5087,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                           photoUrl: msgPhotosTop[0]?.candidates?.[0] || msgPhotosTop[0]?.originalUrl,
                         });
                         setPendingReplyQuote(snap);
+                        if (isAiActiveLocked) {
+                          showToast('err', 'AI উত্তর দিচ্ছে — লিখতে আগে নিজে হ্যান্ডেল করুন চাপুন');
+                          return;
+                        }
                         window.setTimeout(() => composerTextareaRef.current?.focus(), 40);
                       };
 
@@ -4682,67 +5319,139 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                               </a>
                             </div>
                           )}
+                          {!isCustomer && Array.isArray(msg.buttons) && msg.buttons.length > 0 && (
+                            <ChatMessageButtons buttons={msg.buttons} mode="admin" />
+                          )}
                           </SwipeReplyMessageWrapper>
 
-                          <div className="flex items-center gap-1.5 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
-                            <span>{formatShortTime(msg.timestamp)}</span>
-                            {!isCustomer &&
+                          {/* Messenger-style: no timestamp under every bubble; show exact time only on hover/tap; Sent/Seen tick only on last outgoing message */}
+                          {(() => {
+                            const showReceipt =
+                              !isCustomer &&
                               (msg.id === latestOutgoingMsgId ||
                                 msg.deliveryStatus === 'sending' ||
                                 msg.deliveryStatus === 'pending' ||
                                 msg.deliveryStatus === 'failed' ||
                                 msg.syncStatus === 'sending' ||
-                                msg.syncStatus === 'failed') && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <MessageStatusRow
-                                    receipt={resolveOutgoingMessageStatus(msg, {
-                                      channel: activeChForThread,
-                                      perspective: 'admin',
-                                      conv: activeConv,
-                                    })}
-                                    isBotMessage={!isStaff}
-                                    onRetry={
-                                      isStaff
-                                        ? () => void handleRetryStaffMessage(activeConv, msg)
-                                        : undefined
-                                    }
-                                    retrying={retryingMsgIds.has(msg.id)}
-                                  />
-                                </>
-                              )}
-                          </div>
+                                msg.syncStatus === 'failed');
+                            return (
+                              <>
+                                {timeMeta.exactTimeLabel && (
+                                  <div
+                                    data-testid={`msg-exact-time-${msg.id}`}
+                                    className={`text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums transition-opacity duration-150 ${
+                                      isTimeTapped
+                                        ? 'opacity-100 block'
+                                        : 'hidden group-hover/msg:block opacity-90'
+                                    }`}
+                                  >
+                                    {timeMeta.exactTimeLabel}
+                                  </div>
+                                )}
+                                {showReceipt && (
+                                  <div className="flex items-center gap-1.5 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
+                                    <MessageStatusRow
+                                      receipt={resolveOutgoingMessageStatus(msg, {
+                                        channel: activeChForThread,
+                                        perspective: 'admin',
+                                        conv: activeConv,
+                                      })}
+                                      isBotMessage={!isStaff}
+                                      onRetry={
+                                        isStaff
+                                          ? () => void handleRetryStaffMessage(activeConv, msg)
+                                          : undefined
+                                      }
+                                      retrying={retryingMsgIds.has(msg.id)}
+                                    />
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </>
                       );
 
+                      const groupDividerEl =
+                        timeMeta.showDividerAbove && timeMeta.dividerLabel ? (
+                          <div
+                            data-testid={`msg-time-divider-${msg.id}`}
+                            className="flex justify-center pt-2 pb-1"
+                          >
+                            <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
+                              {timeMeta.dividerLabel}
+                            </span>
+                          </div>
+                        ) : null;
+
+                      const toggleExactTime = () => {
+                        setTappedTimeMsgId((prev) => (prev === msg.id ? null : msg.id));
+                      };
+
                       if (isCustomer) {
                         return (
-                          <div key={msg.id} className="flex items-start gap-2.5 max-w-full">
-                            <CustomerAvatar
-                              conversation={activeConv}
-                              message={msg}
-                              displayName={senderName}
-                              size="sm"
-                              showChannelBadge={false}
-                              loading="eager"
-                              className="mt-5"
-                            />
-                            <div className="flex flex-col items-start min-w-0 flex-1">
-                              {bubbleContent}
+                          <React.Fragment key={msg.id}>
+                            {groupDividerEl}
+                            <div
+                              onClick={toggleExactTime}
+                              title={timeMeta.exactTimeLabel || undefined}
+                              className="group/msg flex items-start gap-2.5 max-w-full cursor-pointer"
+                            >
+                              <CustomerAvatar
+                                conversation={activeConv}
+                                message={msg}
+                                displayName={senderName}
+                                size="sm"
+                                showChannelBadge={false}
+                                loading="eager"
+                                className="mt-5"
+                              />
+                              <div className="flex flex-col items-start min-w-0 flex-1">
+                                {bubbleContent}
+                              </div>
                             </div>
-                          </div>
+                          </React.Fragment>
                         );
                       }
 
                       return (
-                        <div key={msg.id} className="flex flex-col items-end">
-                          {bubbleContent}
-                        </div>
+                        <React.Fragment key={msg.id}>
+                          {groupDividerEl}
+                          <div
+                            onClick={toggleExactTime}
+                            title={timeMeta.exactTimeLabel || undefined}
+                            className="group/msg flex flex-col items-end cursor-pointer"
+                          >
+                            {bubbleContent}
+                          </div>
+                        </React.Fragment>
                       );
                     })}
                         </>
                       );
                     })()}
+                    {activeConv && isTypingSignalActive(activeConv, 'customer', typingNowMs) && (
+                      <div
+                        data-testid="admin-customer-typing-indicator"
+                        className="flex items-center gap-2.5 max-w-full pt-1"
+                      >
+                        <CustomerAvatar
+                          conversation={activeConv}
+                          displayName={resolveCustomerDisplayName(activeConv)}
+                          size="sm"
+                          showChannelBadge={false}
+                          loading="eager"
+                        />
+                        <div className="inline-flex items-center gap-2 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-800 shadow-2xs text-[12px] font-medium text-[#0F766E] dark:text-teal-300">
+                          <span className="inline-flex items-center gap-1" aria-hidden="true">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-bounce" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-bounce [animation-delay:0.15s]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-bounce [animation-delay:0.3s]" />
+                          </span>
+                          <span>লিখছেন...</span>
+                        </div>
+                      </div>
+                    )}
                     <div ref={messagesEndRef} />
                   </div>
                 </div>
@@ -4891,6 +5600,45 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   />
                 )}
 
+                {isAiActiveLocked && !isWhatsAppBlockedByUnverified && (
+                  <div
+                    data-testid="composer-ai-locked-bar"
+                    className="px-3 sm:px-4 py-2 border-t border-[#FED7AA]/80 dark:border-orange-500/30 bg-[#FFF7ED] dark:bg-orange-950/35 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-6 h-6 rounded-lg bg-white dark:bg-slate-900 border border-[#FED7AA] dark:border-orange-500/40 text-[#EA580C] dark:text-orange-400 flex items-center justify-center shrink-0">
+                        <Lock className="w-3.5 h-3.5" />
+                      </span>
+                      <p className="text-[12px] sm:text-[12.5px] font-medium text-[#9A3412] dark:text-orange-200 leading-snug">
+                        <span className="font-semibold">AI উত্তর দিচ্ছে</span>
+                        <span className="hidden sm:inline"> — লিখতে আগে নিয়ন্ত্রণ নিন</span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="composer-takeover-btn"
+                      disabled={Boolean(
+                        handlerActionPending && handlerActionPending.convId === activeConv?.id
+                      )}
+                      onClick={() => void handleTakeOver()}
+                      className="min-h-[36px] sm:min-h-[34px] px-3.5 rounded-xl bg-[#EA580C] hover:bg-[#DC4A0F] disabled:opacity-70 disabled:cursor-not-allowed text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors active:scale-[0.99] cursor-pointer shrink-0 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EA580C]/50"
+                    >
+                      {handlerActionPending?.convId === activeConv?.id &&
+                      handlerActionPending?.targetMode === 'human' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>নেওয়া হচ্ছে…</span>
+                        </>
+                      ) : (
+                        <>
+                          <Hand className="w-3.5 h-3.5 shrink-0" />
+                          <span>নিজে হ্যান্ডেল করুন</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
                 <form
                   onSubmit={handleSendReply}
                   className="px-2.5 sm:px-4 py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-1.5 sm:gap-2"
@@ -4899,15 +5647,16 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     ref={fileInputRef}
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif"
+                    disabled={isComposerLocked}
                     onChange={handleImagePick}
                     className="hidden"
                   />
 
                   <button
                     type="button"
-                    disabled={isWhatsAppBlockedByUnverified}
+                    disabled={isComposerLocked}
                     onClick={() => fileInputRef.current?.click()}
-                    title="ছবি যুক্ত করুন"
+                    title={isAiActiveLocked ? 'আগে নিজে হ্যান্ডেল করুন' : 'ছবি যুক্ত করুন'}
                     aria-label="ছবি যুক্ত করুন"
                     className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#334155] flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                   >
@@ -4918,88 +5667,116 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     <button
                       type="button"
                       data-testid="chat-composer-product-btn"
+                      disabled={isComposerLocked}
                       onClick={handleToggleProductPicker}
-                      title="পণ্য পাঠান"
+                      title={isAiActiveLocked ? 'আগে নিজে হ্যান্ডেল করুন' : 'পণ্য পাঠান'}
                       aria-label="পণ্য পাঠান"
                       aria-expanded={showProductPicker}
-                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                        showProductPicker
-                          ? 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:bg-[#0F766E]/20 dark:text-teal-300'
-                          : 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#64748B] hover:text-[#0F766E]'
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                        isComposerLocked
+                          ? 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#94A3B8]'
+                          : showProductPicker
+                            ? 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:bg-[#0F766E]/20 dark:text-teal-300 cursor-pointer'
+                            : 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#64748B] hover:text-[#0F766E] cursor-pointer'
                       }`}
                     >
                       <ShoppingBag className="w-4 h-4" />
                     </button>
 
-                    <StaffProductCardPicker
-                      open={showProductPicker}
-                      products={pickerCatalogProducts}
-                      coupons={coupons}
-                      siteSettings={siteSettings}
-                      channel={activeConv ? resolveConversationChannel(activeConv) : undefined}
-                      channelSupported={Boolean(
-                        activeConv &&
-                          isStaffProductCardChannelSupported(
-                            resolveConversationChannel(activeConv)
-                          )
-                      )}
-                      loading={loadingFallbackCatalog}
-                      catalogError={fallbackCatalogError}
-                      sending={sendingProductCards}
-                      sendError={productCardSendError}
-                      selectedIds={selectedProductCardIds}
-                      onSelectedIdsChange={(nextIds) => {
-                        setSelectedProductCardIds(nextIds);
-                        if (productCardSendError) setProductCardSendError(null);
-                      }}
-                      onClose={() => {
-                        if (!sendingProductCards) {
-                          setShowProductPicker(false);
-                        }
-                      }}
-                      onSend={(selectedProds, snapshots) => {
-                        void handleSendProductCards(selectedProds, snapshots);
-                      }}
-                      onSendOffer={(offer) => {
-                        void handleSendOfferCard(offer);
-                      }}
-                      onSendOrderForm={(product) => {
-                        void handleSendOrderForm(product);
-                      }}
-                      onRetryLoadCatalog={() => {
-                        void loadFallbackCatalogForPicker();
-                      }}
-                    />
+                    {showProductPicker && !isAiActiveLocked && (
+                      <Suspense fallback={null}>
+                        <StaffProductCardPicker
+                          open={showProductPicker && !isAiActiveLocked}
+                          products={pickerCatalogProducts}
+                          coupons={coupons}
+                          siteSettings={siteSettings}
+                          channel={activeConv ? resolveConversationChannel(activeConv) : undefined}
+                          channelSupported={Boolean(
+                            activeConv &&
+                              isStaffProductCardChannelSupported(
+                                resolveConversationChannel(activeConv)
+                              )
+                          )}
+                          loading={loadingFallbackCatalog}
+                          catalogError={fallbackCatalogError}
+                          sending={sendingProductCards}
+                          sendError={productCardSendError}
+                          selectedIds={selectedProductCardIds}
+                          onSelectedIdsChange={(nextIds) => {
+                            setSelectedProductCardIds(nextIds);
+                            if (productCardSendError) setProductCardSendError(null);
+                          }}
+                          onClose={() => {
+                            if (!sendingProductCards) {
+                              setShowProductPicker(false);
+                            }
+                          }}
+                          onSend={(selectedProds, snapshots) => {
+                            void handleSendProductCards(selectedProds, snapshots);
+                          }}
+                          onSendOffer={(offer) => {
+                            void handleSendOfferCard(offer);
+                          }}
+                          onSendOrderForm={(product) => {
+                            void handleSendOrderForm(product);
+                          }}
+                          onRetryLoadCatalog={() => {
+                            void loadFallbackCatalogForPicker();
+                          }}
+                        />
+                      </Suspense>
+                    )}
                   </div>
+
+                  <button
+                    type="button"
+                    data-testid="chat-composer-buttons-btn"
+                    disabled={isComposerLocked}
+                    onClick={() => {
+                      if (isComposerLocked) return;
+                      setButtonSendError(null);
+                      setShowButtonSenderModal(true);
+                    }}
+                    title={isAiActiveLocked ? 'আগে নিজে হ্যান্ডেল করুন' : 'বাটন পাঠান'}
+                    aria-label="বাটন পাঠান"
+                    className={`h-9 px-2.5 rounded-xl border inline-flex items-center justify-center gap-1.5 shrink-0 text-[12px] font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                      isComposerLocked
+                        ? 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#94A3B8]'
+                        : showButtonSenderModal
+                          ? 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:bg-[#0F766E]/20 dark:text-teal-300 cursor-pointer'
+                          : 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-200 hover:text-[#0F766E] cursor-pointer'
+                    }`}
+                  >
+                    <MousePointerClick className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">বাটন পাঠান</span>
+                  </button>
 
                   <div className="relative shrink-0" ref={emojiRef}>
                     <button
                       type="button"
-                      disabled={isWhatsAppBlockedByUnverified}
+                      disabled={isComposerLocked}
                       onClick={() => setShowEmojiPicker((prev) => !prev)}
-                      title="ইমোজি"
+                      title={isAiActiveLocked ? 'আগে নিজে হ্যান্ডেল করুন' : 'ইমোজি'}
                       aria-label="ইমোজি"
                       className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#334155] flex items-center justify-center cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       <Smile className="w-4 h-4" />
                     </button>
 
-                    {showEmojiPicker && (
-                      <div className="absolute left-0 bottom-11 z-40 p-2 rounded-xl bg-white dark:bg-slate-900 border border-[#E5EAF1] dark:border-slate-700 shadow-lg grid grid-cols-6 gap-1 w-52">
-                        {QUICK_EMOJIS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => {
-                              setStaffReplyText((prev) => prev + emoji);
-                              setShowEmojiPicker(false);
-                            }}
-                            className="h-8 rounded-lg hover:bg-[#F4F6FA] dark:hover:bg-slate-800 text-base flex items-center justify-center cursor-pointer"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
+                    {showEmojiPicker && !isComposerLocked && (
+                      <Suspense fallback={null}>
+                        <EmojiPickerPopover
+                          onSelect={(emoji) => {
+                            if (isComposerLocked) return;
+                            setStaffReplyText((prev) => {
+                              const next = prev + emoji;
+                              if (activeConv?.id) draftsByConvIdRef.current[activeConv.id] = next;
+                              return next;
+                            });
+                            setShowEmojiPicker(false);
+                          }}
+                        />
+                      </Suspense>
                     )}
                   </div>
 
@@ -5007,10 +5784,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     <button
                       type="button"
                       data-testid="chat-quick-reply-settings-btn"
+                      disabled={isComposerLocked}
                       onClick={onOpenQuickReplySettings}
-                      title="কুইক রিপ্লাই সেটিংস ( / )"
+                      title={isAiActiveLocked ? 'আগে নিজে হ্যান্ডেল করুন' : 'কুইক রিপ্লাই সেটিংস ( / )'}
                       aria-label="কুইক রিপ্লাই সেটিংস"
-                      className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#0F766E] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                      className="w-9 h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#0F766E] flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       <Settings className="w-4 h-4" />
                     </button>
@@ -5020,16 +5798,29 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     ref={composerTextareaRef}
                     rows={1}
                     data-testid="chat-composer-input"
-                    disabled={isWhatsAppBlockedByUnverified}
+                    disabled={isComposerLocked}
+                    readOnly={isAiActiveLocked}
+                    aria-disabled={isComposerLocked}
                     value={staffReplyText}
                     onChange={(e) => handleComposerTextChange(e.target.value)}
+                    onBlur={() => {
+                      if (activeConv?.id) {
+                        void sendStaffTypingSignal({
+                          conversationId: activeConv.id,
+                          isTyping: false,
+                          staffName: currentStaffName,
+                        });
+                      }
+                    }}
                     onKeyDown={handleComposerKeyDown}
                     placeholder={
                       isWhatsAppBlockedByUnverified
                         ? 'WhatsApp টোকেন যাচাই না হলে পাঠানো যাবে না'
-                        : 'মেসেজ লিখুন বা / লিখে কুইক রিপ্লাই বাছুন...'
+                        : isAiActiveLocked
+                          ? 'AI উত্তর দিচ্ছে — লিখতে নিজে হ্যান্ডেল করুন চাপুন'
+                          : 'মেসেজ লিখুন বা / লিখে কুইক রিপ্লাই বাছুন...'
                     }
-                    className="flex-1 min-w-0 min-h-[38px] max-h-28 py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-950/70 border border-[#E5EAF1] dark:border-slate-800 text-[13.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#0F766E]/45 resize-none overflow-y-auto leading-snug disabled:opacity-60"
+                    className="flex-1 min-w-0 min-h-[38px] max-h-28 py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-950/70 border border-[#E5EAF1] dark:border-slate-800 text-[13.5px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#0F766E]/45 resize-none overflow-y-auto leading-snug disabled:opacity-75 disabled:bg-[#F1F5F9] dark:disabled:bg-slate-900 disabled:text-[#64748B] dark:disabled:text-slate-400 disabled:cursor-not-allowed"
                   />
 
                   <button
@@ -5057,6 +5848,33 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
           )}
         </section>
       </div>
+
+      {showButtonSenderModal && !isAiActiveLocked && (
+        <Suspense fallback={null}>
+          <StaffButtonSenderModal
+            open={showButtonSenderModal && !isAiActiveLocked}
+            channel={activeConv ? resolveConversationChannel(activeConv) : undefined}
+            channelSupported={Boolean(
+              activeConv && isStaffProductCardChannelSupported(resolveConversationChannel(activeConv))
+            )}
+            products={pickerCatalogProducts}
+            siteSettings={siteSettings}
+            savedSets={localSavedButtonSets}
+            currentStaffName={currentStaffName}
+            sending={sendingStaffButtons}
+            sendError={buttonSendError}
+            onClose={() => {
+              if (!sendingStaffButtons) {
+                setShowButtonSenderModal(false);
+              }
+            }}
+            onSend={(payload) => {
+              void handleSendStaffButtons(payload);
+            }}
+            onSaveButtonSets={handleSaveStaffButtonSets}
+          />
+        </Suspense>
+      )}
 
       {/* Delete Confirmation Dialog */}
       {confirmDeleteConv && (
@@ -5103,13 +5921,17 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       )}
 
       {/* Photo Attachment Lightbox Modal */}
-      <ChatPhotoLightboxModal
-        state={lightboxState}
-        onClose={() => setLightboxState(null)}
-        onChangeIndex={(nextIndex) =>
-          setLightboxState((prev) => (prev ? { ...prev, index: nextIndex } : null))
-        }
-      />
+      {lightboxState && (
+        <Suspense fallback={null}>
+          <ChatPhotoLightboxModal
+            state={lightboxState}
+            onClose={() => setLightboxState(null)}
+            onChangeIndex={(nextIndex) =>
+              setLightboxState((prev) => (prev ? { ...prev, index: nextIndex } : null))
+            }
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

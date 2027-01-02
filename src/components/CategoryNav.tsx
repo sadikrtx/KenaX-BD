@@ -4,7 +4,7 @@ import { Category, CategoryDisplayStyle, Product } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { countProductsForCategory } from '../utils/storefrontHelpers';
 import { getOptimizedImageUrl } from '../utils/imageOptimizer';
-import { getSynchronouslyResolvedMedia, resolveOriginalImageMedia } from '../lib/firebase';
+import { getSynchronouslyResolvedMedia, resolveOriginalImageMedia } from '../lib/mediaResolverClient';
 import { getVisibleStorefrontCategories } from '../utils/categoryTaxonomy';
 import {
   DEFAULT_CATEGORY_AUTO_MOVE_DURATION_SEC,

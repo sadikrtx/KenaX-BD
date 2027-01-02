@@ -5,7 +5,7 @@ import type {
   FlashSaleBannerSettings,
   MidPromoTextPosition,
 } from '../types';
-import { resolveOriginalImageMedia } from '../lib/firebase';
+import { resolveOriginalImageMedia } from '../lib/mediaResolverClient';
 import {
   computeCountdownParts,
   evaluateMidPromoStatus,

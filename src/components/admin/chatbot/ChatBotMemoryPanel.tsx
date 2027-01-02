@@ -31,6 +31,7 @@ import { canonicalizeBdPhone } from '../../../utils/phoneUtils';
 import { mergeDuplicateCustomerMemories } from '../../../lib/chatBotUnifiedSync';
 import { getEngineMeta } from '../../../lib/aiEngineRegistry';
 import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
+import { isPreviewEnvironment } from '../../../utils/envHelper';
 
 interface ChatBotMemoryPanelProps {
   retention: ChatBotRetentionConfig;
@@ -219,7 +220,8 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetchChatBotMemories(false);
+      const includeTest = isPreviewEnvironment();
+      const res = await fetchChatBotMemories(includeTest);
       let loaded = Array.isArray(res.memories) ? res.memories : [];
       const resXadikActive =
         typeof res.xadikActive === 'boolean'
@@ -1053,7 +1055,9 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                 </span>
                 <span className="flex items-center gap-2 shrink-0">
                   <span className="text-[13px] font-normal text-[#6B7280] dark:text-slate-400 tabular-nums">
-                    {loading ? '—' : `${toBnDigits(memories.length)}টি`}
+                    {loading || ((isStale || Boolean(loadError)) && memories.length === 0)
+                      ? '—'
+                      : `${toBnDigits(memories.length)}টি`}
                   </span>
                   <ChevronDown
                     aria-hidden="true"
@@ -1077,8 +1081,22 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                     </div>
                   ) : memories.length === 0 ? (
                     <div className="px-4 py-3.5 min-h-[48px] flex flex-wrap items-center justify-between gap-3 text-[14px] text-[#6B7280] dark:text-slate-400">
-                      <span>এই বিভাগে কোনো স্মৃতি নেই</span>
-                      {!xadikActive && (
+                      <span>
+                        {loadError
+                          ? 'মেমরি লোড করা যায়নি — আবার চেষ্টা করুন'
+                          : isStale
+                            ? 'সংযোগ না থাকায় কাস্টমার মেমরি লোড হয়নি'
+                            : 'এই বিভাগে কোনো স্মৃতি নেই'}
+                      </span>
+                      {loadError || isStale ? (
+                        <button
+                          type="button"
+                          onClick={() => void loadMemories()}
+                          className="text-[13.5px] font-medium text-[#0F766E] dark:text-teal-400 hover:underline underline-offset-4 cursor-pointer"
+                        >
+                          আবার চেষ্টা করুন
+                        </button>
+                      ) : !xadikActive ? (
                         <button
                           type="button"
                           onClick={() => void handleManualSync()}
@@ -1087,7 +1105,7 @@ export const ChatBotMemoryPanel: React.FC<ChatBotMemoryPanelProps> = ({
                         >
                           অর্ডার থেকে রিফ্রেশ
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   ) : (
                     <div className="divide-y divide-[#E7E2D9] dark:divide-slate-800">

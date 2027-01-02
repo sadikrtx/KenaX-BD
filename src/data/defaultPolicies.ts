@@ -1,5 +1,5 @@
 import type { FAQItem, FlashSaleBannerSettings, SiteSettings, StorePolicy } from '../types/index.ts';
-import { getUnifiedDeliverySettings } from '../utils/deliveryZoneHelper.ts';
+import { getUnifiedDeliverySettings } from '../utils/deliveryConfigLite.ts';
 import { getStoreContactInfo } from '../utils/storefrontHelpers.ts';
 
 export const DEFAULT_FLASH_SALE_BANNER: FlashSaleBannerSettings = {
