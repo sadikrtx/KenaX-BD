@@ -2744,14 +2744,14 @@ export async function handleAiAndChatRoutes({
         try {
           const _u = new URL(formUrl);
           const _p = new URLSearchParams(_u.search);
-          if (!/\/order-form\/?$/.test(_u.pathname) || _p.get('view') !== 'order-form') {
-            if (!_p.get('product')) _p.set('product', String(body.productId));
-            _p.set('view', 'order-form');
-            _p.set('channel', channel);
-            if (body.conversationId) _p.set('conv', String(body.conversationId));
-            if (!_p.get('src')) _p.set('src', 'staff_order_form');
-            formUrl = `${_u.origin}/order-form?${_p.toString()}`;
-          }
+          // v70: ALWAYS rebuild — payload may be /product/<slug> (verified
+          // live click landed on product page). Never pass payload path.
+          _p.set('product', String(body.productId));
+          _p.set('view', 'order-form');
+          _p.set('channel', channel);
+          if (body.conversationId) _p.set('conv', String(body.conversationId));
+          _p.set('src', 'staff_order_form');
+          formUrl = `${_u.origin}/order-form?${_p.toString()}`;
         } catch {}
         const productName = String(body.productName || body.orderFormCard?.productName || 'পণ্য').slice(0, 80);
         const orderFormCard = { productId: String(body.productId), productName, ...(body.orderFormCard?.image ? { image: String(body.orderFormCard.image) } : {}), formUrl, ctaLabel: 'অর্ডার ফর্ম খুলুন' };
