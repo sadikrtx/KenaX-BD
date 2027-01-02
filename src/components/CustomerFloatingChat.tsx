@@ -33,6 +33,8 @@ import { ClickableOrderId } from './common/ClickableOrderId';
 import { KenaXLogo } from './KenaXLogo';
 import { evaluateChatBotRules, searchCatalogHierarchicalMatrix } from '../lib/chatBotRuleMatcher';
 import { resolveGroundedStoreAnswer } from '../lib/groundedStoreAnswer';
+import { ChatOfferCard } from './chat/ChatOfferCard';
+import { normalizeMessageOfferCards } from '../lib/chatBotOfferCards';
 import { getEnvApiHeaders, isPreviewEnvironment } from '../utils/envHelper';
 import { buildBackendApiUrl } from '../lib/appEnv';
 import {
@@ -216,6 +218,8 @@ interface ChatMessage {
   actionLinks?: Array<{ label: string; url: string; type: string }>;
   suggestedProducts?: any[];
   productCards?: any[];
+  offerCard?: any;
+  offerCards?: any[];
   productSectionTitle?: string;
   productTitleChips?: string[];
   categoryChips?: string[];
@@ -783,6 +787,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       const rawTs = String(m.rawTimestamp || m.timestamp || getCalibratedNowIso());
       const cleanStaffName = isStaff ? 'সাপোর্ট টিম' : undefined;
       const msgCards = normalizeMessageProductCards(m);
+      const msgOfferCards = normalizeMessageOfferCards(m);
       const rawQuote = resolveMessageQuote(m);
       const mappedQuote = rawQuote ? normalizeStorefrontQuoteSender(rawQuote) : undefined;
       const mappedReactions = normalizeMessageReactions(m);
@@ -801,6 +806,9 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
         ...(msgCards.length > 0
           ? { suggestedProducts: msgCards, productCards: msgCards }
           : {}),
+        ...(msgOfferCards.length > 0
+          ? { offerCard: msgOfferCards[0], offerCards: msgOfferCards }
+          : {}),
         ...(m.productSectionTitle ? { productSectionTitle: String(m.productSectionTitle) } : {}),
         ...(mappedQuote ? { replyTo: mappedQuote, replyToMessageId: mappedQuote.messageId } : {}),
         ...(mappedReactions.length > 0 ? { messageReactions: mappedReactions } : {}),
@@ -812,7 +820,16 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
       if (!Array.isArray(messages) || messages.length === 0) return;
       const mapped = messages
         .map(mapThreadMsgToWidget)
-        .filter((x): x is ChatMessage => Boolean(x && x.text.trim()));
+        .filter((x): x is ChatMessage =>
+          Boolean(
+            x &&
+              (x.text.trim() ||
+                (Array.isArray(x.productCards) && x.productCards.length > 0) ||
+                (Array.isArray(x.suggestedProducts) && x.suggestedProducts.length > 0) ||
+                (Array.isArray(x.offerCards) && x.offerCards.length > 0) ||
+                Boolean(x.offerCard))
+          )
+        );
       if (mapped.length === 0) return;
 
       let newlyAddedStaff = false;
@@ -1971,7 +1988,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
     const pool = products || [];
     const map = new Map<string, ReturnType<typeof enrichProductCardSnapshots>>();
     for (const msg of aiMessages) {
-      if (!msg || msg.sender !== 'bot') continue;
+      if (!msg || msg.sender === 'customer') continue;
       const rawCards = normalizeMessageProductCards(msg);
       if (rawCards.length === 0) continue;
       map.set(msg.id, enrichProductCardSnapshots(rawCards, pool));
@@ -4925,7 +4942,7 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                       )}
                     </div>
                     </SwipeReplyMessageWrapper>
-                    {msg.sender === 'bot' && (() => {
+                    {msg.sender !== 'customer' && (() => {
                       const msgCards = enrichedCardsByMsgId.get(msg.id);
                       if (!msgCards || msgCards.length === 0) return null;
                       return (
@@ -4939,6 +4956,23 @@ export const CustomerFloatingChat: React.FC<CustomerFloatingChatProps> = ({
                             orderingCardId={orderingCardId}
                             externalCartAddedId={externalCartAddedId}
                           />
+                        </div>
+                      );
+                    })()}
+                    {msg.sender !== 'customer' && (() => {
+                      const offerCards = normalizeMessageOfferCards(msg);
+                      if (offerCards.length === 0) return null;
+                      return (
+                        <div data-no-swipe-reply="true" className="w-full max-w-full flex flex-col gap-2">
+                          {offerCards.map((oc) => (
+                            <ChatOfferCard
+                              key={oc.id || oc.couponCode}
+                              card={oc}
+                              mode="storefront"
+                              conversationId={serverConversationId || undefined}
+                              channel="website"
+                            />
+                          ))}
                         </div>
                       );
                     })()}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Loader2, ShoppingBag, ShoppingCart } from 'lucide-react';
 import type { ChatProductCardSnapshot } from '../../types';
 import { buildProductCardHref } from '../../lib/chatBotProductCards';
+import { buildOrderFormUrl } from '../../lib/messengerOrderForm';
 
 interface ChatProductCardRowProps {
   cards: ChatProductCardSnapshot[];
@@ -19,6 +20,8 @@ interface ChatProductCardRowProps {
   /** Optional product id whose cart icon should briefly show success state after async/variant confirm. */
   externalCartAddedId?: string | null;
   activeProductIds?: string[];
+  orderFormConvId?: string;
+  orderFormChannel?: 'messenger' | 'website';
   className?: string;
 }
 
@@ -132,6 +135,8 @@ const ChatProductCardRowInner: React.FC<ChatProductCardRowProps> = ({
   orderingCardId,
   externalCartAddedId,
   activeProductIds,
+  orderFormConvId,
+  orderFormChannel,
   className = '',
 }) => {
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
@@ -234,6 +239,12 @@ const ChatProductCardRowInner: React.FC<ChatProductCardRowProps> = ({
         {cards.map((card, idx) => {
           const key = `${card.id || 'p'}-${idx}`;
           const href = buildProductCardHref(card);
+          const orderFormHref = buildOrderFormUrl({
+            product: card.id || card.slug || '',
+            conv: orderFormConvId,
+            channel: orderFormChannel || 'messenger',
+            src: 'product_card',
+          });
           const isOutOfStock = card.inStock === false;
           const isOrdering = Boolean(orderingCardId && String(orderingCardId) === String(card.id));
           const isJustAdded = justAddedId === card.id;
@@ -416,7 +427,7 @@ const ChatProductCardRowInner: React.FC<ChatProductCardRowProps> = ({
                   </button>
                 ) : (
                   <a
-                    href={href}
+                    href={orderFormHref}
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="chat-card-order-btn"

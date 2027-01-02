@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Check,
-  ChevronDown,
   FileText,
   Image as ImageIcon,
   Mic,
@@ -19,7 +18,8 @@ import {
   formatMessengerInboxTime,
   getInboxConversationPreview,
   INBOX_SORT_OPTIONS,
-  isConversationUnanswered,
+  isConversationAiHandling,
+  isConversationHumanHandling,
   resolveConversationLastActivityMs,
   type InboxSortKey,
 } from '../../../lib/inboxSortFilterHelpers';
@@ -71,21 +71,13 @@ export const InboxSortControl: React.FC<InboxSortControlProps> = ({ value, onCha
         aria-label={`চ্যাট সাজানোর ধরন: ${activeMeta.labelBn}`}
         title={`সাজানো: ${activeMeta.labelBn}`}
         onClick={() => setOpen((prev) => !prev)}
-        className={`h-10 sm:h-8 min-h-[40px] sm:min-h-[32px] px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-[12px] font-semibold whitespace-nowrap transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 ${
+        className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 ${
           value !== 'newest'
-            ? 'bg-[#FDF2F5] dark:bg-[#B23A55]/15 border-[#F3C5D1] dark:border-[#B23A55]/45 text-[#9F1239] dark:text-[#F48AA4]'
-            : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#334155] dark:text-slate-200 hover:bg-[#F8FAFC] dark:hover:bg-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+            ? 'bg-[#FDF2F5] dark:bg-[#B23A55]/18 border-[#F3C5D1] dark:border-[#B23A55]/45 text-[#9F1239] dark:text-[#F48AA4]'
+            : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#475569] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-slate-800'
         }`}
       >
-        <ArrowUpDown className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.9} aria-hidden="true" />
-        <span className="truncate">{activeMeta.labelBn}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 opacity-65 shrink-0 transition-transform motion-reduce:transition-none ${
-            open ? 'rotate-180' : ''
-          }`}
-          strokeWidth={1.9}
-          aria-hidden="true"
-        />
+        <ArrowUpDown className="w-3.5 h-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
       </button>
 
       {/* Desktop & tablet clean dropdown popover */}
@@ -220,14 +212,13 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
   ({ conv, isSelected, isRecentlyUpdated = false, onSelect }) => {
     const unreadCount = Math.max(0, Number(conv.unreadCount || 0) || 0);
     const isUnread = unreadCount > 0;
-    const isUnanswered = isConversationUnanswered(conv);
+    const isHuman = isConversationHumanHandling(conv);
+    const isAi = !isHuman && isConversationAiHandling(conv);
     const convChannel = resolveConversationChannel(conv);
     const displayName = resolveCustomerDisplayName(conv);
     const preview = getInboxConversationPreview(conv);
     const lastActivityMs = resolveConversationLastActivityMs(conv);
     const timeLabel = formatMessengerInboxTime(lastActivityMs);
-    const secondaryContact =
-      conv.customerPhone || (convChannel === 'website' ? conv.visitorIp : '');
 
     return (
       <button
@@ -237,74 +228,76 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
         data-last-activity-ms={String(lastActivityMs)}
         data-no-translate="true"
         onClick={() => onSelect(conv)}
-        className={`group w-full min-h-[68px] text-left px-3 py-2.5 rounded-xl border flex items-start gap-3 transition-colors duration-150 motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/40 ${
+        className={`group w-full min-h-[72px] text-left px-3.5 py-3 border-b border-[#EEF2F7] dark:border-slate-800/80 flex items-center gap-3.5 transition-colors duration-150 motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F766E]/40 ${
           isSelected
-            ? 'bg-[#FDF2F5] dark:bg-[#B23A55]/18 border-[#F3C5D1] dark:border-[#B23A55]/50 shadow-[0_1px_4px_rgba(15,23,42,0.06)]'
+            ? 'bg-[#FDF2F5] dark:bg-[#B23A55]/18'
             : isRecentlyUpdated
-              ? 'bg-amber-50/75 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-800/50'
+              ? 'bg-amber-50/70 dark:bg-amber-950/25'
               : isUnread
-                ? 'bg-[#FFF5F7] dark:bg-[#B23A55]/10 border-[#F2D5DD] dark:border-[#B23A55]/35 border-l-[3px] border-l-[#B23A55] dark:border-l-[#F48AA4] hover:bg-[#FDF0F3] dark:hover:bg-[#B23A55]/16 shadow-[0_1px_3px_rgba(178,58,85,0.06)]'
-                : 'bg-white dark:bg-slate-900/80 border-transparent hover:bg-white dark:hover:bg-slate-900 hover:border-[#E5EAF1] dark:hover:border-slate-800'
+                ? 'bg-[#FFF7F9] dark:bg-[#B23A55]/10 hover:bg-[#FDF0F3] dark:hover:bg-[#B23A55]/16'
+                : 'bg-white dark:bg-slate-900 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60'
         }`}
       >
         <CustomerAvatar
           conversation={conv}
           displayName={displayName}
           channel={convChannel}
-          size="md"
+          size="lg"
           showChannelBadge
           unread={false}
           loading="lazy"
-          className="mt-0.5"
+          className="shrink-0"
         />
 
         <div className="flex-1 min-w-0">
-          {/* Top line: Customer Name + Timestamp */}
+          {/* Top line: Customer Name (bold 15px) + Time on right */}
           <div className="flex items-center justify-between gap-2">
             <span
-              className={`text-[13.5px] leading-snug truncate flex items-center gap-1 ${
+              className={`text-[15px] leading-snug truncate flex items-center gap-1.5 min-w-0 ${
                 isUnread
                   ? 'font-bold text-[#0F172A] dark:text-white'
                   : 'font-semibold text-[#1E293B] dark:text-slate-100'
               }`}
             >
               {conv.isPinned && (
-                <Pin className="w-3 h-3 text-[#0F766E] shrink-0" aria-label="পিন করা" />
+                <Pin className="w-3.5 h-3.5 text-[#0F766E] shrink-0" aria-label="পিন করা" />
               )}
               <span className="truncate">{displayName}</span>
             </span>
-            {timeLabel && (
-              <span
-                data-testid={`chat-conv-time-${conv.id}`}
-                className={`text-[11px] shrink-0 tabular-nums ${
-                  isUnread
-                    ? 'font-semibold text-[#B23A55] dark:text-[#F48AA4]'
-                    : 'font-normal text-[#64748B] dark:text-slate-400'
-                }`}
-              >
-                {timeLabel}
-              </span>
-            )}
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {timeLabel && (
+                <span
+                  data-testid={`chat-conv-time-${conv.id}`}
+                  className={`text-[11.5px] tabular-nums ${
+                    isUnread
+                      ? 'font-bold text-[#B23A55] dark:text-[#F48AA4]'
+                      : 'font-normal text-[#64748B] dark:text-slate-400'
+                  }`}
+                >
+                  {timeLabel}
+                </span>
+              )}
+            </div>
           </div>
 
-          {/* Optional quiet phone/IP line */}
-          {secondaryContact && (
-            <div className="text-[11px] text-[#64748B] dark:text-slate-400 truncate mt-0.5 tabular-nums leading-tight">
-              {secondaryContact}
-            </div>
-          )}
-
-          {/* Bottom line: Preview text + Unread badge or Unanswered dot */}
+          {/* Bottom line: 1-line readable preview + Unread dot/badge & tiny AI/human dot */}
           <div className="flex items-center justify-between gap-2 mt-1">
             <div
-              className={`flex items-center gap-1 min-w-0 text-[12px] leading-snug ${
+              className={`flex items-center gap-1 min-w-0 text-[13px] leading-snug ${
                 isUnread
-                  ? 'font-bold text-[#0F172A] dark:text-white'
-                  : 'font-normal text-[#475569] dark:text-slate-400'
+                  ? 'font-semibold text-[#0F172A] dark:text-white'
+                  : 'font-normal text-[#64748B] dark:text-slate-400'
               }`}
             >
               {preview.prefix && (
-                <span className="font-semibold text-[#334155] dark:text-slate-200 shrink-0">
+                <span
+                  className={`shrink-0 ${
+                    isUnread
+                      ? 'font-bold text-[#0F172A] dark:text-slate-100'
+                      : 'font-medium text-[#475569] dark:text-slate-300'
+                  }`}
+                >
                   {preview.prefix}
                 </span>
               )}
@@ -323,22 +316,34 @@ export const InboxConversationRow: React.FC<InboxConversationRowProps> = React.m
               <span className="truncate">{preview.text}</span>
             </div>
 
-            {isUnread ? (
-              <span
-                data-testid={`chat-conv-unread-badge-${conv.id}`}
-                aria-label={`${toBanglaDigits(unreadCount)}টি অপঠিত মেসেজ`}
-                className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#B23A55] text-white text-[10px] font-bold inline-flex items-center justify-center leading-none tabular-nums shrink-0"
-              >
-                {unreadCount > 99 ? '৯৯+' : toBanglaDigits(unreadCount)}
-              </span>
-            ) : isUnanswered ? (
-              <span
-                data-testid={`chat-conv-unanswered-dot-${conv.id}`}
-                title="উত্তর বাকি"
-                aria-label="উত্তর বাকি"
-                className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
-              />
-            ) : null}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isUnread && (
+                <span
+                  data-testid={`chat-conv-unread-badge-${conv.id}`}
+                  aria-label={`${toBanglaDigits(unreadCount)}টি অপঠিত মেসেজ`}
+                  className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#B23A55] text-white text-[10px] font-bold inline-flex items-center justify-center leading-none tabular-nums"
+                >
+                  {unreadCount > 99 ? '৯৯+' : toBanglaDigits(unreadCount)}
+                </span>
+              )}
+              {isHuman ? (
+                <span
+                  data-testid={`chat-conv-handler-dot-${conv.id}`}
+                  data-handler="human"
+                  title="মানুষ হ্যান্ডেল"
+                  aria-label="মানুষ হ্যান্ডেল"
+                  className="w-2 h-2 rounded-full bg-[#EA580C] shrink-0"
+                />
+              ) : isAi ? (
+                <span
+                  data-testid={`chat-conv-handler-dot-${conv.id}`}
+                  data-handler="ai"
+                  title="AI সক্রিয়"
+                  aria-label="AI সক্রিয়"
+                  className="w-2 h-2 rounded-full bg-[#0F766E] shrink-0"
+                />
+              ) : null}
+            </div>
           </div>
 
           {(conv.customerBlocked || conv.isBlockedIp) && (

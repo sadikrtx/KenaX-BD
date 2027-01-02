@@ -59,8 +59,10 @@ import type {
   ChatBotSavedQA,
   ChatBotSessionMemory,
   ChatBotUnansweredItem,
+  ChatProductCardSnapshot,
   CommentKeywordMatchType,
   CommentKeywordRule,
+  ChatOfferCardSnapshot,
   MessageQuoteSnapshot,
   Product,
   SiteSettings,
@@ -71,6 +73,17 @@ export const AI_BRAINS_UPDATED_EVENT = 'kenax-ai-brains-updated';
 export const DEFAULT_CHATBOT_FETCH_TIMEOUT_MS = 10_000;
 export const STAFF_REPLY_TIMEOUT_MS = 25_000;
 export const HANDLER_ACTION_TIMEOUT_MS = 20_000;
+export const STAFF_PRODUCT_CARD_ENDPOINT = '/api/admin/chatbot/staff-product-card';
+export const STAFF_OFFER_CARD_ENDPOINT = '/api/admin/chatbot/staff-offer-card';
+export const STAFF_ORDER_FORM_ENDPOINT = '/api/admin/chatbot/staff-order-form';
+export const MAX_STAFF_PRODUCT_CARDS = 6;
+export type StaffProductCardChannel = 'messenger' | 'website';
+
+export function isStaffProductCardChannelSupported(
+  channel?: string | null
+): channel is StaffProductCardChannel {
+  return channel === 'messenger' || channel === 'website';
+}
 
 export class HttpStatusError extends Error {
   status?: number;
@@ -1234,6 +1247,881 @@ export async function sendStaffHumanReply(
   }
 }
 
+export interface SendStaffProductCardsPayload {
+  conversationId: string;
+  channel: StaffProductCardChannel;
+  productIds: string[];
+  staffName: string;
+  staffId?: string;
+  messageId: string;
+  timestamp: string;
+}
+
+export interface SendStaffProductCardsResult {
+  conversation: ChatBotConversation;
+  messageId: string;
+  deliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending';
+  payload: SendStaffProductCardsPayload;
+}
+
+export interface SendStaffOfferCardPayload {
+  conversationId: string;
+  channel: string;
+  offerId: string;
+  couponCode: string;
+  staffName: string;
+  staffId?: string;
+  messageId: string;
+  timestamp: string;
+  offerCard?: ChatOfferCardSnapshot;
+}
+
+export interface SendStaffOfferCardResult {
+  ok: true;
+  messageId: string;
+  deliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending';
+  conversation: ChatBotConversation;
+  offerCard: ChatOfferCardSnapshot;
+}
+
+/**
+ * Send 1 active offer/coupon card as a staff reply.
+ * Strictly requires backend confirmation before recording the message as sent
+ * or triggering human takeover / XADIK state sync. Never fakes success.
+ */
+export async function sendStaffOfferCard(
+  conversationId: string,
+  channel: string,
+  offer: ChatOfferCardSnapshot,
+  options?: {
+    staffName?: string;
+    staffId?: string;
+    messageId?: string;
+    timestamp?: string;
+    mergedIds?: string[];
+  }
+): Promise<SendStaffOfferCardResult> {
+  if (!isStaffProductCardChannelSupported(channel)) {
+    throw createHttpStatusError('এই চ্যানেলে কার্ড পাঠানো যাবে না', 400);
+  }
+
+  const offerId = String(offer?.offerId || offer?.id || '').trim();
+  const couponCode = String(offer?.couponCode || '').trim().toUpperCase();
+  if (!offerId && !couponCode) {
+    throw createHttpStatusError('কমপক্ষে ১টি অফার নির্বাচন করুন', 400);
+  }
+
+  const msgId =
+    options?.messageId ||
+    `staff-offer-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 6)}`;
+  const msgTs = options?.timestamp || getCalibratedNowIso();
+  const staffName = String(options?.staffName || 'Staff').trim() || 'Staff';
+
+  const targetIds = resolveAllServerSiblingIds(conversationId, options?.mergedIds);
+  const primaryTargetId = targetIds[0] || conversationId;
+  const siblingIds = targetIds.slice(1);
+
+  const payload: SendStaffOfferCardPayload = {
+    conversationId: primaryTargetId,
+    channel,
+    offerId: offerId || couponCode,
+    couponCode,
+    staffName,
+    ...(options?.staffId ? { staffId: options.staffId } : {}),
+    messageId: msgId,
+    timestamp: msgTs,
+    offerCard: offer,
+  };
+
+  let res: Response;
+  try {
+    const headers = await buildStaffAuthHeaders();
+    res = await backendFetch(
+      STAFF_OFFER_CARD_ENDPOINT,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+      STAFF_REPLY_TIMEOUT_MS
+    );
+
+    if (!res.ok || !isJsonContentResponse(res)) {
+      let serverErr = '';
+      if (isJsonContentResponse(res)) {
+        const errData = await res.json().catch(() => ({}));
+        serverErr = String(errData?.message || errData?.error || '').trim();
+      }
+      const errMsg =
+        serverErr ||
+        (res.status === 404
+          ? 'অফার কার্ড পাঠানোর সার্ভার রুট এখনো চালু হয়নি (HTTP 404)'
+          : `অফার কার্ড পাঠানো যায়নি (HTTP ${res.status})`);
+      throw createHttpStatusError(errMsg, res.status);
+    }
+
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      throw createHttpStatusError('সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি', res.status);
+    }
+    calibrateFromResponse(res, data);
+
+    const serverConv = (data?.conversation as ChatBotConversation | undefined) || null;
+    const returnedMsg =
+      (data?.message as any) ||
+      serverConv?.messages?.find(
+        (m: any) => m && (m.id === msgId || m.externalMessageId === msgId)
+      );
+
+    const backendFailed =
+      data?.ok === false ||
+      data?.messengerSend?.ok === false ||
+      returnedMsg?.deliveryStatus === 'failed';
+
+    if (backendFailed) {
+      const failErr = String(
+        data?.messengerSend?.error ||
+          returnedMsg?.messengerError ||
+          data?.message ||
+          data?.error ||
+          (channel === 'messenger'
+            ? 'Messenger-এ অফার কার্ড পাঠানো যায়নি'
+            : 'অফার কার্ড পাঠানো যায়নি')
+      ).trim();
+      throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
+    }
+
+    const backendPending =
+      returnedMsg?.deliveryStatus === 'pending' || returnedMsg?.deliveryStatus === 'sending';
+    const confirmedDeliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending' = backendPending
+      ? 'sending'
+      : returnedMsg?.deliveryStatus === 'seen'
+        ? 'seen'
+        : returnedMsg?.deliveryStatus === 'delivered'
+          ? 'delivered'
+          : 'sent';
+
+    if (siblingIds.length > 0) {
+      void Promise.allSettled(
+        siblingIds.map((sid) =>
+          backendFetch(
+            `/api/admin/chatbot/conversations/${encodeURIComponent(sid)}/takeover`,
+            { method: 'POST', headers },
+            6_000
+          )
+        )
+      );
+    }
+
+    const existingBefore = getUnifiedConversationById(conversationId);
+    void syncXadikStateToBackend({
+      conversationId: primaryTargetId,
+      customerPhone: existingBefore?.customerPhone || serverConv?.customerPhone,
+      customerName: existingBefore?.customerName || serverConv?.customerName,
+      humanTakeover: true,
+      staffName,
+      timestamp: msgTs,
+      authHeaders: headers,
+    });
+
+    const snap = readXadikHandshakeSnapshot();
+    const confirmedIso = maxIsoTimestamp(
+      data?.serverTime,
+      data?.xadikSync?.syncedAt,
+      getCalibratedNowIso()
+    );
+    if (snap?.widgetId || data?.xadikSync?.synced) {
+      persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+      }
+    }
+
+    const confirmedOfferCard: ChatOfferCardSnapshot =
+      (returnedMsg?.offerCard as ChatOfferCardSnapshot) ||
+      (Array.isArray(returnedMsg?.offerCards) && returnedMsg.offerCards[0]) ||
+      (data?.offerCard as ChatOfferCardSnapshot) ||
+      offer;
+
+    const baseReplyMs = Date.parse(returnedMsg?.timestamp || msgTs) || getCalibratedNowMs();
+    const lagFallbackResumeIso = new Date(baseReplyMs + 6 * 60_000).toISOString();
+    const confirmedAiResumeAt = serverConv?.aiResumeAt ?? lagFallbackResumeIso;
+    const confirmedReplyTs = returnedMsg?.timestamp || msgTs;
+
+    const alreadyHasMsg = Boolean(
+      existingBefore?.messages?.some((m) => m && (m.id === msgId || m.externalMessageId === msgId))
+    );
+    const localUpdated = alreadyHasMsg
+      ? updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+          deliveryStatus: confirmedDeliveryStatus,
+          deliveryError: null,
+          messengerDelivered:
+            returnedMsg?.messengerDelivered ?? (data?.messengerSend?.ok ? true : undefined),
+          messengerError: null,
+          lastStaffReplyAt: confirmedReplyTs,
+          aiResumeAt: confirmedAiResumeAt,
+        })
+      : addUnifiedStaffReply(conversationId, String(returnedMsg?.text || ''), staffName, undefined, {
+          messageId: msgId,
+          timestamp: confirmedReplyTs,
+          staffId: options?.staffId,
+          deliveryStatus: confirmedDeliveryStatus,
+          offerCard: confirmedOfferCard,
+          offerCards: [confirmedOfferCard],
+          messageType: 'offer_card',
+        });
+
+    if (!alreadyHasMsg && localUpdated) {
+      updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+        deliveryStatus: confirmedDeliveryStatus,
+        deliveryError: null,
+        messengerDelivered:
+          returnedMsg?.messengerDelivered ?? (data?.messengerSend?.ok ? true : undefined),
+        messengerError: null,
+        lastStaffReplyAt: confirmedReplyTs,
+        aiResumeAt: confirmedAiResumeAt,
+      });
+    }
+
+    const patchedServerConv: ChatBotConversation | null = serverConv
+      ? {
+          ...serverConv,
+          humanTakeover: true,
+          humanRequested: false,
+          aiEnabled: false,
+          takenOverBy: pickPreferredStaffName(staffName, serverConv.takenOverBy) || staffName,
+          aiResumeAt: confirmedAiResumeAt,
+          lastStaffReplyAt: confirmedReplyTs,
+          messages: (serverConv.messages || []).map((m: any) =>
+            m?.id === msgId || m?.externalMessageId === msgId
+              ? {
+                  ...m,
+                  sender: 'staff' as const,
+                  senderType: 'staff' as const,
+                  deliveryStatus: confirmedDeliveryStatus,
+                  syncStatus: confirmedDeliveryStatus === 'sending' ? 'sending' : 'synced',
+                  messageType: m.messageType || 'offer_card',
+                  offerCard: m.offerCard || confirmedOfferCard,
+                  offerCards:
+                    Array.isArray(m.offerCards) && m.offerCards.length > 0
+                      ? m.offerCards
+                      : [confirmedOfferCard],
+                }
+              : m
+          ),
+        }
+      : null;
+
+    const finalConv =
+      patchedServerConv ||
+      localUpdated ||
+      getUnifiedConversationById(conversationId) || {
+        id: conversationId,
+        channel,
+        humanTakeover: true,
+        aiEnabled: false,
+        takenOverBy: staffName,
+        aiResumeAt: confirmedAiResumeAt,
+        lastStaffReplyAt: confirmedReplyTs,
+        updatedAt: confirmedReplyTs,
+        messages: [
+          {
+            id: msgId,
+            externalMessageId: msgId,
+            sender: 'staff',
+            senderType: 'staff',
+            staffName,
+            text: '',
+            messageType: 'offer_card',
+            offerCard: confirmedOfferCard,
+            offerCards: [confirmedOfferCard],
+            deliveryStatus: confirmedDeliveryStatus,
+            syncStatus: confirmedDeliveryStatus === 'sending' ? 'sending' : 'synced',
+            timestamp: confirmedReplyTs,
+          },
+        ],
+      };
+
+    return {
+      ok: true,
+      messageId: msgId,
+      deliveryStatus: confirmedDeliveryStatus,
+      conversation: finalConv as ChatBotConversation,
+      offerCard: confirmedOfferCard,
+    };
+  } catch (err: any) {
+    if (err?.status || err?.httpStatus) throw err;
+    throw createHttpStatusError(err?.message || 'অফার কার্ড পাঠানো যায়নি', 0);
+  }
+}
+
+export interface SendStaffOrderFormPayload {
+  conversationId: string;
+  channel: string;
+  productId: string;
+  productName: string;
+  variant?: string;
+  color?: string;
+  size?: string;
+  qty?: number;
+  couponCode?: string;
+  formUrl: string;
+  staffName: string;
+  staffId?: string;
+  messageId: string;
+  timestamp: string;
+  orderFormCard?: {
+    productId: string;
+    productName: string;
+    image?: string;
+    formUrl: string;
+    ctaLabel?: string;
+  };
+}
+
+export interface SendStaffOrderFormResult {
+  ok: true;
+  messageId: string;
+  deliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending';
+  conversation: ChatBotConversation;
+  formUrl: string;
+  orderFormCard: NonNullable<SendStaffOrderFormPayload['orderFormCard']>;
+}
+
+/**
+ * Send a Messenger webview order-form button for 1 selected product as a staff reply.
+ * Strictly requires backend confirmation before marking Sent or triggering takeover.
+ */
+export async function sendStaffOrderForm(
+  conversationId: string,
+  channel: string,
+  product: {
+    id: string;
+    name: string;
+    image?: string;
+    variant?: string;
+    color?: string;
+    size?: string;
+    qty?: number;
+    couponCode?: string;
+    formUrl: string;
+  },
+  options?: {
+    staffName?: string;
+    staffId?: string;
+    messageId?: string;
+    timestamp?: string;
+    mergedIds?: string[];
+  }
+): Promise<SendStaffOrderFormResult> {
+  if (!isStaffProductCardChannelSupported(channel)) {
+    throw createHttpStatusError('এই চ্যানেলে কার্ড পাঠানো যাবে না', 400);
+  }
+
+  const productId = String(product?.id || '').trim();
+  const productName = String(product?.name || '').trim();
+  const formUrl = String(product?.formUrl || '').trim();
+  if (!productId || !formUrl) {
+    throw createHttpStatusError('অর্ডার ফর্ম পাঠাতে ১টি পণ্য নির্বাচন করুন', 400);
+  }
+
+  const msgId =
+    options?.messageId ||
+    `staff-order-form-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 6)}`;
+  const msgTs = options?.timestamp || getCalibratedNowIso();
+  const staffName = String(options?.staffName || 'Staff').trim() || 'Staff';
+
+  const targetIds = resolveAllServerSiblingIds(conversationId, options?.mergedIds);
+  const primaryTargetId = targetIds[0] || conversationId;
+  const siblingIds = targetIds.slice(1);
+
+  const orderFormCard: NonNullable<SendStaffOrderFormPayload['orderFormCard']> = {
+    productId,
+    productName: productName || 'পণ্য',
+    ...(product.image ? { image: product.image } : {}),
+    formUrl,
+    ctaLabel: 'অর্ডার ফর্ম খুলুন',
+  };
+
+  const payload: SendStaffOrderFormPayload = {
+    conversationId: primaryTargetId,
+    channel,
+    productId,
+    productName: productName || 'পণ্য',
+    ...(product.variant ? { variant: product.variant } : {}),
+    ...(product.color ? { color: product.color } : {}),
+    ...(product.size ? { size: product.size } : {}),
+    qty: Math.max(1, Math.round(Number(product.qty || 1))),
+    ...(product.couponCode ? { couponCode: product.couponCode.toUpperCase() } : {}),
+    formUrl,
+    staffName,
+    ...(options?.staffId ? { staffId: options.staffId } : {}),
+    messageId: msgId,
+    timestamp: msgTs,
+    orderFormCard,
+  };
+
+  try {
+    const headers = await buildStaffAuthHeaders();
+    const res = await backendFetch(
+      STAFF_ORDER_FORM_ENDPOINT,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+      STAFF_REPLY_TIMEOUT_MS
+    );
+
+    if (!res.ok || !isJsonContentResponse(res)) {
+      let serverErr = '';
+      if (isJsonContentResponse(res)) {
+        const errData = await res.json().catch(() => ({}));
+        serverErr = String(errData?.message || errData?.error || '').trim();
+      }
+      const errMsg =
+        serverErr ||
+        (res.status === 404
+          ? 'অর্ডার ফর্ম পাঠানোর সার্ভার রুট এখনো চালু হয়নি (HTTP 404)'
+          : `অর্ডার ফর্ম পাঠানো যায়নি (HTTP ${res.status})`);
+      throw createHttpStatusError(errMsg, res.status);
+    }
+
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      throw createHttpStatusError('সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি', res.status);
+    }
+    calibrateFromResponse(res, data);
+
+    const serverConv = (data?.conversation as ChatBotConversation | undefined) || null;
+    const returnedMsg =
+      (data?.message as any) ||
+      serverConv?.messages?.find(
+        (m: any) => m && (m.id === msgId || m.externalMessageId === msgId)
+      );
+
+    const backendFailed =
+      data?.ok === false ||
+      data?.messengerSend?.ok === false ||
+      returnedMsg?.deliveryStatus === 'failed';
+
+    if (backendFailed) {
+      const failErr = String(
+        data?.messengerSend?.error ||
+          returnedMsg?.messengerError ||
+          data?.message ||
+          data?.error ||
+          (channel === 'messenger'
+            ? 'Messenger-এ অর্ডার ফর্ম পাঠানো যায়নি'
+            : 'অর্ডার ফর্ম পাঠানো যায়নি')
+      ).trim();
+      throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
+    }
+
+    const backendPending =
+      returnedMsg?.deliveryStatus === 'pending' || returnedMsg?.deliveryStatus === 'sending';
+    const confirmedDeliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending' = backendPending
+      ? 'sending'
+      : returnedMsg?.deliveryStatus === 'seen'
+        ? 'seen'
+        : returnedMsg?.deliveryStatus === 'delivered'
+          ? 'delivered'
+          : 'sent';
+
+    if (siblingIds.length > 0) {
+      void Promise.allSettled(
+        siblingIds.map((sid) =>
+          backendFetch(
+            `/api/admin/chatbot/conversations/${encodeURIComponent(sid)}/takeover`,
+            { method: 'POST', headers },
+            6_000
+          )
+        )
+      );
+    }
+
+    const existingBefore = getUnifiedConversationById(conversationId);
+    void syncXadikStateToBackend({
+      conversationId: primaryTargetId,
+      customerPhone: existingBefore?.customerPhone || serverConv?.customerPhone,
+      customerName: existingBefore?.customerName || serverConv?.customerName,
+      humanTakeover: true,
+      staffName,
+      timestamp: msgTs,
+      authHeaders: headers,
+    });
+
+    const snap = readXadikHandshakeSnapshot();
+    const confirmedIso = maxIsoTimestamp(
+      data?.serverTime,
+      data?.xadikSync?.syncedAt,
+      getCalibratedNowIso()
+    );
+    if (snap?.widgetId || data?.xadikSync?.synced) {
+      persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+      }
+    }
+
+    const baseReplyMs = Date.parse(returnedMsg?.timestamp || msgTs) || getCalibratedNowMs();
+    const lagFallbackResumeIso = new Date(baseReplyMs + 6 * 60_000).toISOString();
+    const confirmedAiResumeAt = serverConv?.aiResumeAt ?? lagFallbackResumeIso;
+    const confirmedReplyTs = returnedMsg?.timestamp || msgTs;
+
+    const alreadyHasMsg = Boolean(
+      existingBefore?.messages?.some((m) => m && (m.id === msgId || m.externalMessageId === msgId))
+    );
+    const localUpdated = alreadyHasMsg
+      ? updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+          deliveryStatus: confirmedDeliveryStatus,
+          deliveryError: null,
+          messengerDelivered:
+            returnedMsg?.messengerDelivered ?? (data?.messengerSend?.ok ? true : undefined),
+          messengerError: null,
+          lastStaffReplyAt: confirmedReplyTs,
+          aiResumeAt: confirmedAiResumeAt,
+        })
+      : addUnifiedStaffReply(
+          conversationId,
+          String(returnedMsg?.text || `অর্ডার ফর্ম: ${productName}`),
+          staffName,
+          undefined,
+          {
+            messageId: msgId,
+            timestamp: confirmedReplyTs,
+            staffId: options?.staffId,
+            deliveryStatus: confirmedDeliveryStatus,
+            orderFormUrl: formUrl,
+            orderFormCard,
+            messageType: 'order_form',
+          }
+        );
+
+    const finalConv =
+      serverConv ||
+      localUpdated ||
+      getUnifiedConversationById(conversationId) || {
+        id: conversationId,
+        channel,
+        humanTakeover: true,
+        aiEnabled: false,
+        takenOverBy: staffName,
+        aiResumeAt: confirmedAiResumeAt,
+        lastStaffReplyAt: confirmedReplyTs,
+        updatedAt: confirmedReplyTs,
+        messages: [
+          {
+            id: msgId,
+            externalMessageId: msgId,
+            sender: 'staff' as const,
+            senderType: 'staff' as const,
+            staffName,
+            text: `অর্ডার ফর্ম: ${productName}`,
+            messageType: 'order_form',
+            orderFormUrl: formUrl,
+            orderFormCard,
+            deliveryStatus: confirmedDeliveryStatus,
+            syncStatus: confirmedDeliveryStatus === 'sending' ? 'sending' : 'synced',
+            timestamp: confirmedReplyTs,
+          },
+        ],
+      };
+
+    return {
+      ok: true,
+      messageId: msgId,
+      deliveryStatus: confirmedDeliveryStatus,
+      conversation: finalConv as ChatBotConversation,
+      formUrl,
+      orderFormCard,
+    };
+  } catch (err: any) {
+    if (err?.status || err?.httpStatus) throw err;
+    throw createHttpStatusError(err?.message || 'অর্ডার ফর্ম পাঠানো যায়নি', 0);
+  }
+}
+
+/**
+ * Send 1..6 catalog product cards as a staff reply.
+ * Strictly requires backend confirmation before recording the message as sent
+ * or triggering human takeover / XADIK state sync. Never fakes success.
+ */
+export async function sendStaffProductCards(
+  conversationId: string,
+  channel: string,
+  productIds: string[],
+  options?: {
+    staffName?: string;
+    staffId?: string;
+    cards?: ChatProductCardSnapshot[];
+    messageId?: string;
+    timestamp?: string;
+    mergedIds?: string[];
+  }
+): Promise<SendStaffProductCardsResult> {
+  if (!isStaffProductCardChannelSupported(channel)) {
+    throw createHttpStatusError('এই চ্যানেলে কার্ড পাঠানো যাবে না', 400);
+  }
+
+  const uniqueProductIds = Array.from(
+    new Set((productIds || []).map((id) => String(id || '').trim()).filter(Boolean))
+  ).slice(0, MAX_STAFF_PRODUCT_CARDS);
+
+  if (uniqueProductIds.length === 0) {
+    throw createHttpStatusError('কমপক্ষে ১টি পণ্য নির্বাচন করুন', 400);
+  }
+
+  const msgId =
+    options?.messageId ||
+    `staff-card-${getCalibratedNowMs()}-${Math.random().toString(36).slice(2, 6)}`;
+  const msgTs = options?.timestamp || getCalibratedNowIso();
+  const staffName = String(options?.staffName || 'Staff').trim() || 'Staff';
+
+  const targetIds = resolveAllServerSiblingIds(conversationId, options?.mergedIds);
+  const primaryTargetId = targetIds[0] || conversationId;
+  const siblingIds = targetIds.slice(1);
+
+  const payload: SendStaffProductCardsPayload = {
+    conversationId: primaryTargetId,
+    channel,
+    productIds: uniqueProductIds,
+    staffName,
+    ...(options?.staffId ? { staffId: options.staffId } : {}),
+    messageId: msgId,
+    timestamp: msgTs,
+  };
+
+  let res: Response;
+  try {
+    const headers = await buildStaffAuthHeaders();
+    res = await backendFetch(
+      STAFF_PRODUCT_CARD_ENDPOINT,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+      STAFF_REPLY_TIMEOUT_MS
+    );
+
+    if (!res.ok || !isJsonContentResponse(res)) {
+      let serverErr = '';
+      if (isJsonContentResponse(res)) {
+        const errData = await res.json().catch(() => ({}));
+        serverErr = String(errData?.message || errData?.error || '').trim();
+      }
+      const errMsg =
+        serverErr ||
+        (res.status === 404
+          ? 'কার্ড পাঠানোর সার্ভার রুট এখনো চালু হয়নি (HTTP 404)'
+          : `পণ্য কার্ড পাঠানো যায়নি (HTTP ${res.status})`);
+      throw createHttpStatusError(errMsg, res.status);
+    }
+
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      throw createHttpStatusError('সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি', res.status);
+    }
+    calibrateFromResponse(res, data);
+
+    const serverConv = (data?.conversation as ChatBotConversation | undefined) || null;
+    const returnedMsg =
+      (data?.message as any) ||
+      serverConv?.messages?.find(
+        (m: any) => m && (m.id === msgId || m.externalMessageId === msgId)
+      );
+
+    const backendFailed =
+      data?.ok === false ||
+      data?.messengerSend?.ok === false ||
+      returnedMsg?.deliveryStatus === 'failed';
+
+    if (backendFailed) {
+      const failErr = String(
+        data?.messengerSend?.error ||
+          returnedMsg?.messengerError ||
+          data?.message ||
+          data?.error ||
+          (channel === 'messenger'
+            ? 'Messenger-এ পণ্য কার্ড পাঠানো যায়নি'
+            : 'পণ্য কার্ড পাঠানো যায়নি')
+      ).trim();
+      throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
+    }
+
+    const backendPending =
+      returnedMsg?.deliveryStatus === 'pending' || returnedMsg?.deliveryStatus === 'sending';
+    const confirmedDeliveryStatus: 'sent' | 'delivered' | 'seen' | 'sending' = backendPending
+      ? 'sending'
+      : returnedMsg?.deliveryStatus === 'seen'
+        ? 'seen'
+        : returnedMsg?.deliveryStatus === 'delivered'
+          ? 'delivered'
+          : 'sent';
+
+    // Only pause siblings & sync XADIK after server confirmed sending the card
+    if (siblingIds.length > 0) {
+      void Promise.allSettled(
+        siblingIds.map((sid) =>
+          backendFetch(
+            `/api/admin/chatbot/conversations/${encodeURIComponent(sid)}/takeover`,
+            { method: 'POST', headers },
+            6_000
+          )
+        )
+      );
+    }
+
+    const existingBefore = getUnifiedConversationById(conversationId);
+    void syncXadikStateToBackend({
+      conversationId: primaryTargetId,
+      customerPhone: existingBefore?.customerPhone || serverConv?.customerPhone,
+      customerName: existingBefore?.customerName || serverConv?.customerName,
+      humanTakeover: true,
+      staffName,
+      timestamp: msgTs,
+      authHeaders: headers,
+    });
+
+    const snap = readXadikHandshakeSnapshot();
+    const confirmedIso = maxIsoTimestamp(
+      data?.serverTime,
+      data?.xadikSync?.syncedAt,
+      getCalibratedNowIso()
+    );
+    if (snap?.widgetId || data?.xadikSync?.synced) {
+      persistMaxLastConfirmedAt(snap?.widgetId || 'default', confirmedIso);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(XADIK_SYNC_STATUS_EVENT));
+      }
+    }
+
+    const serverCards = Array.isArray(returnedMsg?.productCards) && returnedMsg.productCards.length > 0
+      ? (returnedMsg.productCards as ChatProductCardSnapshot[])
+      : Array.isArray(returnedMsg?.suggestedProducts) && returnedMsg.suggestedProducts.length > 0
+        ? (returnedMsg.suggestedProducts as ChatProductCardSnapshot[])
+        : Array.isArray(data?.productCards) && data.productCards.length > 0
+          ? (data.productCards as ChatProductCardSnapshot[])
+          : options?.cards || [];
+
+    const baseReplyMs = Date.parse(returnedMsg?.timestamp || msgTs) || getCalibratedNowMs();
+    const lagFallbackResumeIso = new Date(baseReplyMs + 6 * 60_000).toISOString();
+    const confirmedAiResumeAt = serverConv?.aiResumeAt ?? lagFallbackResumeIso;
+    const confirmedReplyTs = returnedMsg?.timestamp || msgTs;
+
+    const alreadyHasMsg = Boolean(
+      existingBefore?.messages?.some((m) => m && (m.id === msgId || m.externalMessageId === msgId))
+    );
+    const localUpdated = alreadyHasMsg
+      ? updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+          deliveryStatus: confirmedDeliveryStatus,
+          deliveryError: null,
+          messengerDelivered:
+            returnedMsg?.messengerDelivered ?? (data?.messengerSend?.ok ? true : undefined),
+          messengerError: null,
+          lastStaffReplyAt: confirmedReplyTs,
+          aiResumeAt: confirmedAiResumeAt,
+        })
+      : addUnifiedStaffReply(conversationId, String(returnedMsg?.text || ''), staffName, undefined, {
+          messageId: msgId,
+          timestamp: confirmedReplyTs,
+          staffId: options?.staffId,
+          deliveryStatus: confirmedDeliveryStatus,
+          productCards: serverCards,
+          suggestedProducts: serverCards,
+          suggestedProductIds: uniqueProductIds,
+          messageType: 'product_card',
+        });
+
+    if (!alreadyHasMsg && localUpdated) {
+      updateUnifiedStaffMessageDelivery(conversationId, msgId, {
+        deliveryStatus: confirmedDeliveryStatus,
+        deliveryError: null,
+        messengerDelivered:
+          returnedMsg?.messengerDelivered ?? (data?.messengerSend?.ok ? true : undefined),
+        messengerError: null,
+        lastStaffReplyAt: confirmedReplyTs,
+        aiResumeAt: confirmedAiResumeAt,
+      });
+    }
+
+    const patchedServerConv: ChatBotConversation | null = serverConv
+      ? {
+          ...serverConv,
+          humanTakeover: true,
+          humanRequested: false,
+          aiEnabled: false,
+          takenOverBy: pickPreferredStaffName(staffName, serverConv.takenOverBy) || staffName,
+          aiResumeAt: confirmedAiResumeAt,
+          lastStaffReplyAt: confirmedReplyTs,
+          messages: (serverConv.messages || []).map((m: any) =>
+            m?.id === msgId || m?.externalMessageId === msgId
+              ? {
+                  ...m,
+                  sender: 'staff' as const,
+                  senderType: 'staff' as const,
+                  deliveryStatus: confirmedDeliveryStatus,
+                  syncStatus: confirmedDeliveryStatus === 'sending' ? 'sending' : 'synced',
+                  messageType: m.messageType || 'product_card',
+                  ...(serverCards.length > 0
+                    ? {
+                        productCards:
+                          Array.isArray(m.productCards) && m.productCards.length > 0
+                            ? m.productCards
+                            : serverCards,
+                        suggestedProducts:
+                          Array.isArray(m.suggestedProducts) && m.suggestedProducts.length > 0
+                            ? m.suggestedProducts
+                            : serverCards,
+                      }
+                    : {}),
+                  staffName: pickPreferredStaffName(m.staffName, staffName) || staffName,
+                  ...(options?.staffId && !m.staffId ? { staffId: options.staffId } : {}),
+                }
+              : m
+          ),
+        }
+      : null;
+
+    if (patchedServerConv) {
+      const reconciled = reconcileUnifiedConversationFromServer(patchedServerConv);
+      return {
+        conversation: reconciled || patchedServerConv,
+        messageId: msgId,
+        deliveryStatus: confirmedDeliveryStatus,
+        payload,
+      };
+    }
+
+    const refreshedLocal = getUnifiedConversationById(conversationId) || localUpdated;
+    if (refreshedLocal) {
+      return {
+        conversation: {
+          ...refreshedLocal,
+          humanTakeover: true,
+          humanRequested: false,
+          aiEnabled: false,
+          takenOverBy: pickPreferredStaffName(staffName, refreshedLocal.takenOverBy) || staffName,
+          aiResumeAt: confirmedAiResumeAt,
+          lastStaffReplyAt: confirmedReplyTs,
+        },
+        messageId: msgId,
+        deliveryStatus: confirmedDeliveryStatus,
+        payload,
+      };
+    }
+
+    throw createHttpStatusError('কথোপকথন পাওয়া যায়নি');
+  } catch (err: any) {
+    if (typeof err?.status === 'number' || err instanceof HttpStatusError) {
+      throw err;
+    }
+    const errMsg = String(err?.message || 'নেটওয়ার্ক ত্রুটি — পণ্য কার্ড পাঠানো যায়নি');
+    throw createHttpStatusError(errMsg);
+  }
+}
+
 export async function takeoverConversation(
   conversationId: string,
   staffName = 'Staff',
@@ -1464,6 +2352,20 @@ export interface AiProviderKeyStatus {
   quotaExhausted?: boolean;
 }
 
+export const PHOTO_VISION_KEY_SLOT = 'photoVision' as const;
+
+export type ReplyPoolExtraSlotParam =
+  | 'replyPool1'
+  | 'replyPool2'
+  | 'replyPool3'
+  | 'replyPool4'
+  | 'replyPool5'
+  | 'replyPool6'
+  | 'replyPool7'
+  | 'replyPool8'
+  | 'replyPool9'
+  | 'replyPool10';
+
 export type AiAssistantProviderParam =
   | 'kenax_default'
   | 'gemini'
@@ -1472,6 +2374,8 @@ export type AiAssistantProviderParam =
   | 'anthropic'
   | 'muse_custom'
   | 'xadik_ai'
+  | 'photoVision'
+  | ReplyPoolExtraSlotParam
   | 'off';
 
 export async function fetchAiAssistantKeyStatus(): Promise<Record<string, AiProviderKeyStatus>> {
@@ -1520,7 +2424,15 @@ export async function saveAiAssistantProviderKey(payload: {
 export async function deleteAiEngineConnection(
   providerKey: string
 ): Promise<{ ok: boolean; error?: string; message?: string }> {
-  const key = String(providerKey || '').trim().toLowerCase();
+  const rawKey = String(providerKey || '').trim();
+  const lowerKey = rawKey.toLowerCase();
+  const replyPoolMatch = /^replypool(10|[1-9])$/.exec(lowerKey);
+  const key =
+    lowerKey === 'photovision'
+      ? PHOTO_VISION_KEY_SLOT
+      : replyPoolMatch
+        ? `replyPool${replyPoolMatch[1]}`
+        : lowerKey;
   if (!key || key === 'off') {
     return { ok: false, error: 'অবৈধ ইঞ্জিন নির্বাচন' };
   }

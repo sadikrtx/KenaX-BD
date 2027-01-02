@@ -508,6 +508,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     } catch {}
     return null;
   });
+  const [chatBotManagementTarget, setChatBotManagementTarget] = useState<{
+    tab?: 'orders' | 'unanswered' | 'knowledge' | 'memory' | 'settings';
+    settingsSection?: 'engine' | 'negotiation' | 'rules';
+    rulesSection?: 'quickReplies' | null;
+    nonce?: number;
+  } | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const sec = String(params.get('section') || '').trim().toLowerCase();
+      if (
+        sec === 'orders' ||
+        sec === 'unanswered' ||
+        sec === 'knowledge' ||
+        sec === 'memory' ||
+        sec === 'settings'
+      ) {
+        return { tab: sec, nonce: Date.now() };
+      }
+      if (sec === 'negotiation' || sec === 'rules') {
+        return { tab: 'settings', settingsSection: sec, nonce: Date.now() };
+      }
+    } catch {}
+    return null;
+  });
+  const [chatBotOpenConversationId, setChatBotOpenConversationId] = useState<string | null>(null);
   const [ordersInitialSearch, setOrdersInitialSearch] = useState<string>('');
   const [fraudInitialReport, setFraudInitialReport] = useState<CourierFraudReport | null>(null);
   const [pendingOpenOrderId, setPendingOpenOrderId] = useState<string | null>(() => {
@@ -895,6 +920,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           lpId: currentTab === 'landing-pages' ? params.get('lpId') : null,
           lpTab: currentTab === 'landing-pages' ? params.get('lpTab') : null,
           channel: currentTab === 'chat-bot' ? (chatBotInitialChannel || params.get('channel')) : null,
+          section:
+            currentTab === 'chat-bot-management'
+              ? (params.get('section') || null)
+              : undefined,
           subtab:
             currentTab === SETTINGS_MAIN_TAB_ID
               ? (settingsSubTabOverride || params.get('subtab') || null)
@@ -992,6 +1021,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             setChatBotInitialChannel(
               parseChatBotChannelFromLocation(window.location.pathname, window.location.search)
             );
+          }
+          if (nextTab === 'chat-bot-management') {
+            const sec = String(params.get('section') || '').trim().toLowerCase();
+            if (
+              sec === 'orders' ||
+              sec === 'unanswered' ||
+              sec === 'knowledge' ||
+              sec === 'memory' ||
+              sec === 'settings'
+            ) {
+              setChatBotManagementTarget({ tab: sec, nonce: Date.now() });
+            } else if (sec === 'negotiation' || sec === 'rules') {
+              setChatBotManagementTarget({ tab: 'settings', settingsSection: sec, nonce: Date.now() });
+            }
           }
           setCurrentTab((prev) => (prev === nextTab ? prev : nextTab));
         }
@@ -3898,6 +3941,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       staff: 'staff.view',
       roles: 'roles.view',
       'chat-bot': 'chatbot.ai',
+      'chat-bot-management': 'chatbot.ai',
       'telegram-bot': 'chatbot.telegram',
       'sms-gateway': 'chatbot.sms',
       'gmail-alerts': 'chatbot.email',
@@ -4211,7 +4255,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         />
 
         {/* Tab Body (extra bottom padding on mobile so fixed bottom nav never covers content) */}
-        <main className="flex-1 min-w-0 p-2 sm:p-4 lg:p-5 pb-24 md:pb-5 w-full max-w-[99%] 2xl:max-w-[1720px] mx-auto">
+        <main
+          className={`flex-1 min-w-0 w-full max-w-[99%] 2xl:max-w-[1720px] mx-auto ${
+            currentTab === 'chat-bot'
+              ? 'p-1.5 sm:p-2.5 lg:p-3 pb-20 md:pb-3'
+              : 'p-2 sm:p-4 lg:p-5 pb-24 md:pb-5'
+          }`}
+        >
           <Suspense fallback={<AdminSectionSkeleton variant={activeSkeletonVariant} />}>
             {(currentTab === 'overview' || visitedCoreTabs.overview) && (
             <div className={currentTab === 'overview' ? '' : 'hidden'}>
@@ -5679,8 +5729,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             />
           )}
 
-          {currentTab === 'chat-bot' && (
+          {(currentTab === 'chat-bot' || currentTab === 'chat-bot-management') && (
             <AdminChatBot
+              mode={currentTab === 'chat-bot-management' ? 'management' : 'inbox'}
+              initialManagementTarget={chatBotManagementTarget}
+              onManagementTargetHandled={() => setChatBotManagementTarget(null)}
+              initialOpenConversationId={chatBotOpenConversationId}
+              onInitialOpenConversationHandled={() => setChatBotOpenConversationId(null)}
+              onNavigateToBotManagement={(target) => {
+                if (target) {
+                  setChatBotManagementTarget({ ...target, nonce: Date.now() });
+                } else {
+                  setChatBotManagementTarget(null);
+                }
+                navigateAdminTab('chat-bot-management', {
+                  extraParams: {
+                    section: target?.tab || null,
+                    channel: null,
+                  },
+                });
+              }}
+              onBackToInbox={(conversationId) => {
+                if (conversationId) {
+                  setChatBotOpenConversationId(conversationId);
+                }
+                navigateAdminTab('chat-bot', {
+                  extraParams: {
+                    section: null,
+                  },
+                });
+              }}
               currentRole={activeRole}
               currentStaff={currentStaff}
               staffList={staffList}

@@ -696,6 +696,21 @@ export const ChatBotNegotiationPanel: React.FC<ChatBotNegotiationPanelProps> = (
                     label="এক কাস্টমার একবারই"
                   />
                 </div>
+                <div className="flex items-start justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="min-w-0 pr-2">
+                    <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      অফার কার্ড পাঠাতে পারবে
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                      চালু করলে গ্রাহক অফার/ছাড় চাইলে শর্ত পূরণ সাপেক্ষে AI অফার কার্ড পাঠাতে পারবে
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={negDraft.allowOfferCard === true}
+                    onChange={(next) => setNegDraft((p) => ({ ...p, allowOfferCard: next }))}
+                    label="অফার কার্ড পাঠাতে পারবে"
+                  />
+                </div>
               </div>
             </div>
           </div>

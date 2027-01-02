@@ -114,6 +114,9 @@ const PolicyModal = lazyWithRetry(() =>
 const ProductLandingPageView = lazyWithRetry(() =>
   import('./components/ProductLandingPageView').then((m) => ({ default: m.ProductLandingPageView }))
 );
+const MessengerOrderFormPage = lazyWithRetry(() =>
+  import('./components/MessengerOrderFormPage').then((m) => ({ default: m.MessengerOrderFormPage }))
+);
 const TagProductsView = lazyWithRetry(() =>
   import('./components/TagProductsView').then((m) => ({ default: m.TagProductsView }))
 );
@@ -402,6 +405,7 @@ export default function App() {
       if (pathname === '/cart') return 'home';
       if (pathname === '/checkout') return 'checkout';
       if (pathname === '/order-success') return 'order-success';
+      if (pathname === '/order-form' || urlView === 'order-form') return 'order-form';
       if (pathname === '/track' || pathname === '/track-order') return 'track';
       if (pathname === '/about') return 'about';
       if (pathname === '/contact') return 'contact';
@@ -5258,8 +5262,8 @@ export default function App() {
         </div>
       )}
 
-      {/* 1. Main Header (hidden on distraction-free Dedicated Landing Pages) */}
-      {currentView !== 'landing-page' && currentView !== 'lp' && (
+      {/* 1. Main Header (hidden on distraction-free Dedicated Landing Pages & Order Form Webview) */}
+      {currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'order-form' && (
         isSoftvallyTemplate ? (
           <React.Suspense fallback={<div className="h-24 bg-[#FFFBFD] border-b border-[#F1E2E7]" />}>
             <SoftvallyHeader
@@ -5725,6 +5729,23 @@ export default function App() {
             </div>
           );
         })()}
+
+        {/* VIEW: Messenger Webview Order Form */}
+        {currentView === 'order-form' && (
+          <MessengerOrderFormPage
+            products={publishedProducts}
+            coupons={readActiveCouponList()}
+            siteSettings={siteSettings}
+            paymentGateways={siteSettings.paymentGateways || []}
+            onAddOrder={handleAddOrder}
+            onNavigateHome={() => handleNavigate('shop')}
+            onTrackOrder={(orderId) => {
+              const found = orders.find((o) => o.id === orderId);
+              if (found) setSelectedTrackOrder(found);
+              handleNavigate('track');
+            }}
+          />
+        )}
 
         {/* VIEW: Track Order */}
         {(currentView === 'track' || currentView === 'track-order') && (
@@ -6259,7 +6280,7 @@ export default function App() {
       </React.Suspense>
 
       {/* 4. Footer (hidden on Order Tracking, Checkout, Order Success, and Landing Pages) */}
-      {currentView !== 'track' && currentView !== 'track-order' && currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'checkout' && currentView !== 'order-success' && !isCheckoutOpen && (
+      {currentView !== 'track' && currentView !== 'track-order' && currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'order-form' && currentView !== 'checkout' && currentView !== 'order-success' && !isCheckoutOpen && (
         isSoftvallyTemplate ? (
           <React.Suspense fallback={null}>
             <SoftvallyFooter
@@ -6311,7 +6332,7 @@ export default function App() {
       </React.Suspense>
 
       {/* 7. Mobile Bottom Navigation Bar (Visible exclusively on mobile storefront; respects template edit toggle; hidden on Landing Pages & Checkout) */}
-      {showTemplateBottomNav && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
+      {showTemplateBottomNav && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'order-form' && (
         isSoftvallyTemplate ? (
           currentView !== 'checkout' && currentView !== 'order-success' && !isCheckoutOpen && (
             <React.Suspense fallback={null}>
@@ -6362,7 +6383,8 @@ export default function App() {
       {deferredStorefrontWidgetsReady &&
         currentView !== 'admin-dashboard' &&
         currentView !== 'landing-page' &&
-        currentView !== 'lp' && (
+        currentView !== 'lp' &&
+        currentView !== 'order-form' && (
           <React.Suspense fallback={null}>
             <OfferPopupModal
               popupSettings={siteSettings.offerPopup}
@@ -6395,7 +6417,7 @@ export default function App() {
         )}
 
       {/* Storefront Sales Pop Purchase Notifications ("ক্রয় নোটিফিকেশন") */}
-      {currentView !== 'admin-dashboard' && (
+      {currentView !== 'admin-dashboard' && currentView !== 'order-form' && (
         <React.Suspense fallback={null}>
           <SalesPopToast
             currentView={currentView}
@@ -6409,7 +6431,7 @@ export default function App() {
       )}
 
       {/* Deferred Storefront Floating Widgets (Lazy-loaded on first interaction; hidden on Landing Pages) */}
-      {showTemplateChatButton && deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
+      {showTemplateChatButton && deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'order-form' && (
         <React.Suspense fallback={null}>
           <StorefrontChatLauncher
             currentCustomer={currentCustomer}
@@ -6426,7 +6448,7 @@ export default function App() {
       )}
 
       {/* XADIK AI Storefront Widget (dynamically loaded ONLY when toggled ON with saved Widget ID) */}
-      {deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && (
+      {deferredStorefrontWidgetsReady && currentView !== 'admin-dashboard' && currentView !== 'landing-page' && currentView !== 'lp' && currentView !== 'order-form' && (
         <React.Suspense fallback={null}>
           <StorefrontXadikWidget />
         </React.Suspense>

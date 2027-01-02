@@ -44,6 +44,8 @@ import type {
   ChatBotMessage,
   ChatBotQuickReply,
   ChatBotRetentionConfig,
+  ChatOfferCardSnapshot,
+  Coupon,
   Order,
   Product,
   SiteSettings,
@@ -60,6 +62,7 @@ import {
   getInboxFreshnessMeta,
   hideCommentApi,
   INBOX_FRESHNESS_UPDATED_EVENT,
+  isStaffProductCardChannelSupported,
   linkOrderToCommentApi,
   markConversationRead,
   releaseConversationToBot,
@@ -67,6 +70,9 @@ import {
   sendCommentPrivateReplyApi,
   sendCommentPublicReplyApi,
   sendStaffHumanReply,
+  sendStaffOfferCard,
+  sendStaffOrderForm,
+  sendStaffProductCards,
   syncInboundXadikMerchantEvents,
   takeoverConversation,
   toggleCommentLikeApi,
@@ -122,6 +128,10 @@ import { isPreviewEnvironment } from '../../../utils/envHelper';
 import { getEngineMeta, getSourceBotBadgeLabel } from '../../../lib/aiEngineRegistry';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { ChatProductCardRow } from '../../chat/ChatProductCardRow';
+import { ChatOfferCard } from '../../chat/ChatOfferCard';
+import { normalizeMessageOfferCards } from '../../../lib/chatBotOfferCards';
+import { buildOrderFormUrl } from '../../../lib/messengerOrderForm';
+import { StaffProductCardPicker } from './StaffProductCardPicker';
 import {
   ComposerReplyStrip,
   MessageStatusRow,
@@ -194,6 +204,7 @@ import {
   subscribeStaffChatSoundPref,
 } from '../../../lib/chatNotificationSound';
 import {
+  getProductsFromDB,
   getStaffChatSoundPrefFromDB,
   saveStaffChatSoundPrefToDB,
 } from '../../../lib/firebase';
@@ -267,9 +278,13 @@ interface ChatBotConversationsPanelProps {
   retention: ChatBotRetentionConfig;
   siteSettings?: SiteSettings;
   products?: Product[];
+  coupons?: Coupon[];
   orders?: Order[];
   quickReplies?: ChatBotQuickReply[];
   onOpenQuickReplySettings?: () => void;
+  onOpenBotManagement?: () => void;
+  unansweredTruthCount?: number | null;
+  fullHeightMode?: boolean;
   initialChannel?: string | null;
   initialOpenConversationId?: string | null;
   currentStaffName?: string;
@@ -590,9 +605,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   activeBrain,
   siteSettings,
   products = [],
+  coupons = [],
   orders = [],
   quickReplies: propQuickReplies,
   onOpenQuickReplySettings,
+  onOpenBotManagement,
+  unansweredTruthCount = null,
+  fullHeightMode = false,
   initialChannel = null,
   initialOpenConversationId,
   currentStaffName = 'Admin',
@@ -751,8 +770,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     () => computeChannelCounts(allConversations),
     [allConversations]
   );
-  // Prompt 112: Exactly 7 message-only channels in the icon row; কমেন্ট sits in its own button below
-  const visibleChannelKeys = MESSAGE_CHANNEL_ORDER;
+  // Prompt 133: Keep existing channel icon row style and place কমেন্ট icon at the end of the same row
+  const visibleChannelKeys = useMemo(
+    () => [...MESSAGE_CHANNEL_ORDER, 'comments' as const],
+    []
+  );
   const isCommentsView = activeChannel === 'comments';
   // Prompt 108/111/112: All tab strictly excludes Facebook comments
   const channelFilteredConversations = useMemo(
@@ -946,10 +968,20 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const [pendingReplyQuote, setPendingReplyQuote] = useState<MessageQuoteSnapshot | null>(null);
   useEffect(() => {
     setPendingReplyQuote(null);
+    setShowProductPicker(false);
+    setSelectedProductCardIds([]);
+    setProductCardSendError(null);
   }, [activeConvId]);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [sendingReply, setSendingReply] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showProductPicker, setShowProductPicker] = useState(false);
+  const [selectedProductCardIds, setSelectedProductCardIds] = useState<string[]>([]);
+  const [sendingProductCards, setSendingProductCards] = useState(false);
+  const [productCardSendError, setProductCardSendError] = useState<string | null>(null);
+  const [fallbackCatalogProducts, setFallbackCatalogProducts] = useState<Product[]>([]);
+  const [loadingFallbackCatalog, setLoadingFallbackCatalog] = useState(false);
+  const [fallbackCatalogError, setFallbackCatalogError] = useState<string | null>(null);
   const [showActionMenu, setShowActionMenu] = useState(false);
   const [copiedIp, setCopiedIp] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
@@ -1014,6 +1046,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const lastAutoSeenKeyRef = useRef<string>('');
   const menuRef = useRef<HTMLDivElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
+  const productPickerRef = useRef<HTMLDivElement>(null);
   const requestSeqRef = useRef(0);
   // v27: a slow load must not be discarded forever just because a newer
   // poll started; apply any result newer than the last APPLIED one.
@@ -1833,10 +1866,17 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       if (emojiRef.current && !emojiRef.current.contains(e.target as Node)) {
         setShowEmojiPicker(false);
       }
+      if (
+        productPickerRef.current &&
+        !productPickerRef.current.contains(e.target as Node) &&
+        !sendingProductCards
+      ) {
+        setShowProductPicker(false);
+      }
     };
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, []);
+  }, [sendingProductCards]);
 
   // Ensure right thread pane NEVER shows a stale conversation when filtered/searched list is empty or switched
   useEffect(() => {
@@ -2428,17 +2468,53 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     });
 
     try {
-      const updated = await sendStaffHumanReply(targetConvId, msg.text || '', {
-        staffName: msg.staffName || currentStaffName,
-        staffId: msg.staffId || currentStaffId,
-        imageUrl: msg.imageUrl,
-        messageId: msgId,
-        timestamp: msg.timestamp,
-        mergedIds: conv.mergedIds,
-        ...(msg.replyTo
-          ? { replyTo: msg.replyTo, replyToMessageId: msg.replyTo.messageId }
-          : {}),
-      });
+      const retryCards = normalizeMessageProductCards(msg);
+      const retryOfferCards = normalizeMessageOfferCards(msg);
+      const isOfferCardOnlyMsg =
+        retryOfferCards.length > 0 && !(msg.text || '').trim() && !msg.imageUrl;
+      const isCardOnlyMsg = retryCards.length > 0 && !(msg.text || '').trim() && !msg.imageUrl;
+      const updated = isOfferCardOnlyMsg
+        ? (
+            await sendStaffOfferCard(
+              targetConvId,
+              resolveConversationChannel(conv),
+              retryOfferCards[0],
+              {
+                staffName: msg.staffName || currentStaffName,
+                staffId: msg.staffId || currentStaffId,
+                messageId: msgId,
+                timestamp: msg.timestamp,
+                mergedIds: conv.mergedIds,
+              }
+            )
+          ).conversation
+        : isCardOnlyMsg
+          ? (
+              await sendStaffProductCards(
+                targetConvId,
+                resolveConversationChannel(conv),
+                retryCards.map((c) => c.id),
+                {
+                  staffName: msg.staffName || currentStaffName,
+                  staffId: msg.staffId || currentStaffId,
+                  cards: retryCards,
+                  messageId: msgId,
+                  timestamp: msg.timestamp,
+                  mergedIds: conv.mergedIds,
+                }
+              )
+            ).conversation
+          : await sendStaffHumanReply(targetConvId, msg.text || '', {
+            staffName: msg.staffName || currentStaffName,
+            staffId: msg.staffId || currentStaffId,
+            imageUrl: msg.imageUrl,
+            messageId: msgId,
+            timestamp: msg.timestamp,
+            mergedIds: conv.mergedIds,
+            ...(msg.replyTo
+              ? { replyTo: msg.replyTo, replyToMessageId: msg.replyTo.messageId }
+              : {}),
+          });
       const confirmedIso = getCalibratedNowIso();
       const widgetId = xadikSnap?.widgetId || 'default';
       persistMaxLastConfirmedAt(widgetId, confirmedIso);
@@ -2536,6 +2612,317 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
   const handleSendReply = (e: React.FormEvent) => {
     e.preventDefault();
     void submitComposerReply();
+  };
+
+  const pickerCatalogProducts = useMemo(() => {
+    return products && products.length > 0 ? products : fallbackCatalogProducts;
+  }, [products, fallbackCatalogProducts]);
+
+  const loadFallbackCatalogForPicker = useCallback(async () => {
+    if (loadingFallbackCatalog) return;
+    setLoadingFallbackCatalog(true);
+    setFallbackCatalogError(null);
+    try {
+      const loaded = await getProductsFromDB();
+      if (Array.isArray(loaded)) {
+        setFallbackCatalogProducts(loaded);
+      } else {
+        setFallbackCatalogError('পণ্যের তালিকা লোড করা যায়নি');
+      }
+    } catch {
+      setFallbackCatalogError('পণ্যের তালিকা লোড করা যায়নি');
+    } finally {
+      setLoadingFallbackCatalog(false);
+    }
+  }, [loadingFallbackCatalog]);
+
+  const handleToggleProductPicker = () => {
+    if (sendingProductCards) return;
+    setShowEmojiPicker(false);
+    setShowProductPicker((prev) => {
+      const next = !prev;
+      if (next) {
+        setProductCardSendError(null);
+        if ((!products || products.length === 0) && fallbackCatalogProducts.length === 0) {
+          void loadFallbackCatalogForPicker();
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleSendProductCards = async (
+    selectedProducts: Product[],
+    snapshots: ReturnType<typeof enrichProductCardSnapshots>
+  ) => {
+    if (!activeConv || sendingProductCards || selectedProducts.length === 0) return;
+    const convChannel = resolveConversationChannel(activeConv);
+    if (!isStaffProductCardChannelSupported(convChannel)) {
+      setProductCardSendError('এই চ্যানেলে কার্ড পাঠানো যাবে না');
+      return;
+    }
+
+    const targetConvId = activeConv.id;
+    const productIds = selectedProducts.map((p) => p.id);
+    setSendingProductCards(true);
+    setProductCardSendError(null);
+
+    try {
+      const result = await sendStaffProductCards(targetConvId, convChannel, productIds, {
+        staffName: currentStaffName,
+        staffId: currentStaffId,
+        cards: snapshots,
+        mergedIds: activeConv.mergedIds,
+      });
+
+      const confirmedIso = getCalibratedNowIso();
+      const widgetId = xadikSnap?.widgetId || 'default';
+      persistMaxLastConfirmedAt(widgetId, confirmedIso);
+      setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
+
+      rememberStaffMessageAuthor({
+        messageId: result.messageId,
+        conversationId: targetConvId,
+        text: '',
+        staffId: currentStaffId,
+        staffEmail: currentStaffEmail,
+        staffName: currentStaffName,
+      });
+
+      const reconciled =
+        reconcileUnifiedConversationFromServer(result.conversation) || result.conversation;
+      const baseReplyMs = Date.parse(reconciled.lastStaffReplyAt || confirmedIso) || getCalibratedNowMs();
+      const confirmedResumeAt =
+        reconciled.aiResumeAt ?? new Date(baseReplyMs + 6 * 60_000).toISOString();
+
+      setAllConvsById((prev) => {
+        const cur = prev.get(reconciled.id) || prev.get(targetConvId) || activeConv;
+        const mergedMsgs = dedupeConversationMessages([
+          ...(cur?.messages || []),
+          ...(reconciled.messages || []),
+        ]);
+        const next = new Map(prev);
+        next.set(
+          reconciled.id,
+          applyPersistentReadState({
+            ...cur,
+            ...reconciled,
+            humanTakeover: true,
+            humanRequested: false,
+            aiEnabled: false,
+            unreadCount: 0,
+            takenOverBy: pickPreferredStaffName(currentStaffName, cur?.takenOverBy, reconciled.takenOverBy),
+            lastStaffReplyAt: reconciled.lastStaffReplyAt || confirmedIso,
+            aiResumeAt: confirmedResumeAt,
+            messages: mergedMsgs,
+          })
+        );
+        return next;
+      });
+
+      setShowProductPicker(false);
+      setSelectedProductCardIds([]);
+      setProductCardSendError(null);
+      hasUserScrolledUpRef.current = false;
+      isNearBottomRef.current = true;
+      forceScrollUntilMsRef.current = Date.now() + 900;
+      window.setTimeout(() => scrollMessagesToBottom('smooth'), 40);
+      showToast('ok', 'পণ্য কার্ড পাঠানো হয়েছে — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ করা হয়েছে');
+      void loadServerOutbox();
+      void onRefreshOverview?.();
+    } catch (err: any) {
+      const errMsg = String(
+        err?.message || 'পণ্য কার্ড পাঠানো যায়নি — আবার চেষ্টা করুন'
+      ).trim();
+      // Keep picker open and preserve selected product IDs so staff can retry honestly
+      setProductCardSendError(errMsg);
+      showToast('err', errMsg);
+    } finally {
+      setSendingProductCards(false);
+    }
+  };
+
+  const handleSendOfferCard = async (offer: ChatOfferCardSnapshot) => {
+    if (!activeConv || sendingProductCards) return;
+    const convChannel = resolveConversationChannel(activeConv);
+    if (!isStaffProductCardChannelSupported(convChannel)) {
+      setProductCardSendError('এই চ্যানেলে কার্ড পাঠানো যাবে না');
+      return;
+    }
+
+    const targetConvId = activeConv.id;
+    setSendingProductCards(true);
+    setProductCardSendError(null);
+
+    try {
+      const result = await sendStaffOfferCard(targetConvId, convChannel, offer, {
+        staffName: currentStaffName,
+        staffId: currentStaffId,
+        mergedIds: activeConv.mergedIds,
+      });
+
+      const confirmedIso = getCalibratedNowIso();
+      const widgetId = xadikSnap?.widgetId || 'default';
+      persistMaxLastConfirmedAt(widgetId, confirmedIso);
+      setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
+
+      rememberStaffMessageAuthor({
+        messageId: result.messageId,
+        conversationId: targetConvId,
+        text: '',
+        staffId: currentStaffId,
+        staffEmail: currentStaffEmail,
+        staffName: currentStaffName,
+      });
+
+      const reconciled =
+        reconcileUnifiedConversationFromServer(result.conversation) || result.conversation;
+      const baseReplyMs =
+        Date.parse(reconciled.lastStaffReplyAt || confirmedIso) || getCalibratedNowMs();
+      const confirmedResumeAt =
+        reconciled.aiResumeAt ?? new Date(baseReplyMs + 6 * 60_000).toISOString();
+
+      setAllConvsById((prev) => {
+        const cur = prev.get(reconciled.id) || prev.get(targetConvId) || activeConv;
+        const mergedMsgs = dedupeConversationMessages([
+          ...(cur?.messages || []),
+          ...(reconciled.messages || []),
+        ]);
+        const next = new Map(prev);
+        next.set(
+          reconciled.id,
+          applyPersistentReadState({
+            ...cur,
+            ...reconciled,
+            humanTakeover: true,
+            humanRequested: false,
+            aiEnabled: false,
+            unreadCount: 0,
+            takenOverBy: pickPreferredStaffName(
+              currentStaffName,
+              cur?.takenOverBy,
+              reconciled.takenOverBy
+            ),
+            lastStaffReplyAt: reconciled.lastStaffReplyAt || confirmedIso,
+            aiResumeAt: confirmedResumeAt,
+            messages: mergedMsgs,
+          })
+        );
+        return next;
+      });
+
+      setShowProductPicker(false);
+      setProductCardSendError(null);
+      hasUserScrolledUpRef.current = false;
+      isNearBottomRef.current = true;
+      forceScrollUntilMsRef.current = Date.now() + 900;
+      window.setTimeout(() => scrollMessagesToBottom('smooth'), 40);
+      showToast('ok', 'অফার কার্ড পাঠানো হয়েছে — এই চ্যাটে AI অটো-রিপ্লাই বন্ধ করা হয়েছে');
+      void loadServerOutbox();
+      void onRefreshOverview?.();
+    } catch (err: any) {
+      const errMsg = String(
+        err?.message || 'অফার কার্ড পাঠানো যায়নি — আবার চেষ্টা করুন'
+      ).trim();
+      setProductCardSendError(errMsg);
+      showToast('err', errMsg);
+    } finally {
+      setSendingProductCards(false);
+    }
+  };
+
+  const handleSendOrderForm = async (product: Product) => {
+    if (!activeConv || sendingProductCards || !product?.id) return;
+    const convChannel = resolveConversationChannel(activeConv);
+    if (!isStaffProductCardChannelSupported(convChannel)) {
+      setProductCardSendError('এই চ্যানেলে কার্ড পাঠানো যাবে না');
+      return;
+    }
+
+    const targetConvId = activeConv.id;
+    const channelParam: 'messenger' | 'website' =
+      convChannel === 'website' ? 'website' : 'messenger';
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : '';
+    const formUrl = buildOrderFormUrl(
+      {
+        product: product.id,
+        conv: targetConvId,
+        channel: channelParam,
+        src: 'staff_order_form',
+      },
+      origin
+    );
+    const firstImg =
+      (product as any).featuredImage ||
+      (Array.isArray((product as any).images) && (product as any).images[0]) ||
+      undefined;
+
+    setSendingProductCards(true);
+    setProductCardSendError(null);
+    try {
+      const result = await sendStaffOrderForm(
+        targetConvId,
+        convChannel,
+        {
+          id: product.id,
+          name: product.name || 'পণ্য',
+          image: typeof firstImg === 'string' ? firstImg : undefined,
+          qty: 1,
+          formUrl,
+        },
+        {
+          staffName: currentStaffName,
+          staffId: currentStaffId,
+          mergedIds: activeConv.mergedIds,
+        }
+      );
+
+      const confirmedIso = getCalibratedNowIso();
+      const widgetId = xadikSnap?.widgetId || 'default';
+      persistMaxLastConfirmedAt(widgetId, confirmedIso);
+      setSyncStatus(getXadikSyncStatusSnapshot(widgetId));
+
+      const reconciled =
+        reconcileUnifiedConversationFromServer(result.conversation) || result.conversation;
+      setAllConvsById((prev) => {
+        const cur = prev.get(reconciled.id) || prev.get(targetConvId) || activeConv;
+        const mergedMsgs = dedupeConversationMessages([
+          ...(cur?.messages || []),
+          ...(reconciled.messages || []),
+        ]);
+        const next = new Map(prev);
+        next.set(
+          reconciled.id,
+          applyPersistentReadState({
+            ...cur,
+            ...reconciled,
+            humanTakeover: true,
+            humanRequested: false,
+            aiEnabled: false,
+            unreadCount: 0,
+            messages: mergedMsgs,
+          })
+        );
+        return next;
+      });
+
+      setShowProductPicker(false);
+      setSelectedProductCardIds([]);
+      setProductCardSendError(null);
+      window.setTimeout(() => scrollMessagesToBottom('smooth'), 40);
+      showToast('ok', 'অর্ডার ফর্ম পাঠানো হয়েছে');
+      void loadServerOutbox();
+      void onRefreshOverview?.();
+    } catch (err: any) {
+      const errMsg = String(
+        err?.message || 'অর্ডার ফর্ম পাঠানো যায়নি — আবার চেষ্টা করুন'
+      ).trim();
+      setProductCardSendError(errMsg);
+      showToast('err', errMsg);
+    } finally {
+      setSendingProductCards(false);
+    }
   };
 
   const handleTakeOver = async () => {
@@ -3152,7 +3539,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
       {/* Sync runs silently in background; visible sync bar removed for clean inbox */}
 
       {/* Two-Pane Full-Height Inbox (no third pane!) */}
-      <div className="flex gap-4 h-[calc(100dvh-225px)] min-h-[480px] max-h-[800px]">
+      <div
+        className={`flex gap-3 sm:gap-4 ${
+          fullHeightMode
+            ? 'h-[calc(100dvh-146px)] md:h-[calc(100dvh-104px)] lg:h-[calc(100dvh-96px)] min-h-[520px] max-h-none'
+            : 'h-[calc(100dvh-225px)] min-h-[480px] max-h-[800px]'
+        }`}
+      >
         {/* LEFT PANE: Conversation List or Post-First Comment List (~360px on desktop) */}
         <section
           aria-label={isCommentsView ? 'Facebook পোস্ট তালিকা' : 'চ্যাট তালিকা'}
@@ -3170,57 +3563,24 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                 : 'border-[#EEF2F7] dark:border-slate-800'
             }`}
           >
-            {/* Row 1: Title + Count + Sound/Refresh Actions */}
-            <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-[#F4F6FA] dark:bg-slate-800 border border-[#E5EAF1] dark:border-slate-700 flex items-center justify-center shrink-0 overflow-hidden">
-                  {xadikLogoUrl ? (
-                    <img src={xadikLogoUrl} alt={xadikDisplayBotName} className="w-full h-full object-cover" />
-                  ) : (
-                    <IntegrationLogo id={activeEngineMeta.logoId} name={xadikDisplayBotName} size={20} />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <h2 data-no-translate="true" className="text-[15px] font-bold text-[#0F172A] dark:text-white leading-tight truncate">
-                    {isCommentsView ? 'Facebook কমেন্ট' : 'ইনবক্স'}
-                  </h2>
-                  <p data-no-translate="true" className="text-[11.5px] text-[#64748B] dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums truncate">
-                    <span>
-                      {isCommentsView
-                        ? `${toBanglaDigits(commentPostGroupsAll.length)}টি পোস্ট · ${toBanglaDigits(channelCounts.total.comments)}টি কমেন্ট`
-                        : `${toBanglaDigits(channelCounts.total.all)}টি কথোপকথন`}
-                    </span>
-                  </p>
-                  {freshnessNotice.show && !isCommentsView && (
-                    <div
-                      data-testid="inbox-freshness-notice"
-                      data-no-translate="true"
-                      className={`flex items-center gap-1.5 text-[11px] leading-tight mt-0.5 ${
-                        freshnessNotice.tone === 'warning'
-                          ? 'text-amber-700 dark:text-amber-300'
-                          : 'text-[#64748B] dark:text-slate-400'
-                      }`}
-                    >
-                      {freshnessNotice.tone === 'muted' && (
-                        <span
-                          aria-hidden="true"
-                          className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 animate-pulse shrink-0"
-                        />
-                      )}
-                      <span className="truncate">{freshnessNotice.text}</span>
-                      {freshnessNotice.tone === 'warning' && (
-                        <button
-                          type="button"
-                          data-testid="inbox-freshness-retry"
-                          onClick={() => void loadList({ forceFresh: true })}
-                          className="shrink-0 underline underline-offset-2 font-semibold text-amber-800 dark:text-amber-200 hover:text-amber-950 dark:hover:text-white cursor-pointer"
-                        >
-                          আবার চেষ্টা
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+            {/* Row 1: Bold title + count pill beside it, sound + refresh icons right (no second line) */}
+            <div className="px-3.5 pt-2.5 pb-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2
+                  data-no-translate="true"
+                  className="text-[17px] font-bold text-[#0F172A] dark:text-white leading-none truncate"
+                >
+                  {isCommentsView ? 'Facebook কমেন্ট' : 'ইনবক্স'}
+                </h2>
+                <span
+                  data-testid="inbox-header-count-pill"
+                  data-no-translate="true"
+                  className="px-2 py-0.5 rounded-full bg-[#F1F5F9] dark:bg-slate-800 text-[11.5px] font-bold text-[#334155] dark:text-slate-200 leading-none tabular-nums shrink-0"
+                >
+                  {isCommentsView
+                    ? toBanglaDigits(commentPostGroupsAll.length)
+                    : toBanglaDigits(channelCounts.total.all)}
+                </span>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -3239,35 +3599,75 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       ? 'নতুন মেসেজ সাউন্ড বন্ধ করুন'
                       : 'নতুন মেসেজ সাউন্ড চালু করুন'
                   }
-                  className={`w-10 h-10 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none shrink-0 ${
+                  className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none shrink-0 ${
                     staffSoundEnabled
                       ? 'border-[#0F766E]/30 bg-[#F0FDFA] dark:bg-teal-950/30 text-[#0F766E] dark:text-teal-300 hover:bg-[#CCFBF1]/60'
                       : 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#94A3B8] dark:text-slate-400 hover:bg-[#F8FAFC] dark:hover:bg-slate-700'
                   }`}
                 >
                   {staffSoundEnabled ? (
-                    <Volume2 className="w-4 h-4" strokeWidth={1.8} />
+                    <Volume2 className="w-4 h-4" strokeWidth={1.85} />
                   ) : (
-                    <VolumeX className="w-4 h-4" strokeWidth={1.8} />
+                    <VolumeX className="w-4 h-4" strokeWidth={1.85} />
                   )}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void loadList({ forceFresh: true })}
-                  title="রিফ্রেশ"
+                  title={
+                    freshnessNotice.show && freshnessNotice.tone === 'warning'
+                      ? freshnessNotice.text
+                      : 'রিফ্রেশ'
+                  }
                   aria-label="রিফ্রেশ করুন"
-                  className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none shrink-0"
+                  className="relative w-8 h-8 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#475569] dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none shrink-0"
                 >
-                  <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.9} />
+                  {freshnessNotice.show && freshnessNotice.tone === 'warning' && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900"
+                    />
+                  )}
                 </button>
+
+                {onOpenBotManagement && (
+                  <button
+                    type="button"
+                    onClick={onOpenBotManagement}
+                    data-testid="inbox-open-bot-management-btn"
+                    title={
+                      typeof unansweredTruthCount === 'number' && unansweredTruthCount > 0
+                        ? `বট ব্যবস্থাপনা (${toBanglaDigits(unansweredTruthCount)}টি উত্তর হয়নি)`
+                        : 'বট ব্যবস্থাপনা'
+                    }
+                    aria-label={
+                      typeof unansweredTruthCount === 'number' && unansweredTruthCount > 0
+                        ? `বট ব্যবস্থাপনা — ${toBanglaDigits(unansweredTruthCount)}টি উত্তর হয়নি`
+                        : 'বট ব্যবস্থাপনা'
+                    }
+                    className="relative w-8 h-8 rounded-lg border border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 hover:border-[#0F766E]/40 text-[#475569] dark:text-slate-300 hover:text-[#0F766E] dark:hover:text-teal-300 flex items-center justify-center cursor-pointer transition-colors motion-reduce:transition-none shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+                  >
+                    <Settings className="w-3.5 h-3.5" strokeWidth={1.9} />
+                    {typeof unansweredTruthCount === 'number' && unansweredTruthCount > 0 && (
+                      <span
+                        data-testid="inbox-bot-management-badge"
+                        data-no-translate="true"
+                        className="absolute -top-1.5 -right-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#EA580C] text-white text-[10px] font-bold leading-none tabular-nums inline-flex items-center justify-center ring-2 ring-white dark:ring-slate-900"
+                      >
+                        {unansweredTruthCount > 99 ? '৯৯+' : toBanglaDigits(unansweredTruthCount)}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Row 2: Dedicated Full-Width Search Input (never truncated by Sort trigger) */}
-            <div className="px-3.5 pb-2.5">
+            {/* Row 2: Full-width rounded search field */}
+            <div className="px-3.5 pb-2">
               <div className="relative w-full">
-                <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   data-testid="inbox-search-input"
@@ -3278,14 +3678,14 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       ? 'পোস্ট বা কমেন্ট খুঁজুন...'
                       : 'কাস্টমার, ফোন বা মেসেজ খুঁজুন...'
                   }
-                  className="w-full h-10 sm:h-9 pl-9 pr-9 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-[#B23A55]/50 focus:ring-2 focus:ring-[#B23A55]/10 transition-colors motion-reduce:transition-none"
+                  className="w-full h-9 pl-8.5 pr-8 rounded-xl border border-[#E5EAF1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-950 text-[13px] text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-[#0F766E]/45 focus:ring-2 focus:ring-[#0F766E]/10 transition-colors motion-reduce:transition-none"
                 />
                 {search && (
                   <button
                     type="button"
                     onClick={() => setSearch('')}
                     aria-label="খোঁজা মুছুন"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full inline-flex items-center justify-center text-[#94A3B8] hover:text-[#334155] dark:hover:text-white cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full inline-flex items-center justify-center text-[#94A3B8] hover:text-[#334155] dark:hover:text-white cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -3293,11 +3693,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               </div>
             </div>
 
-            {/* Row 3: 7-Icon Channel Strip + Standalone কমেন্ট Entry */}
-            <div className="px-3.5 pb-2.5 space-y-2">
+            {/* Row 3: Existing channel icon row style + কমেন্ট icon at the end of the same row */}
+            <div className="px-3.5 pb-2">
               <div
                 data-testid="chat-message-channel-row"
-                className="grid grid-cols-7 justify-items-center gap-1"
+                className="grid grid-cols-8 justify-items-center gap-1"
               >
                 {visibleChannelKeys.map((chKey) => {
                   const isChActive = activeChannel === chKey;
@@ -3314,7 +3714,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       aria-label={labelText}
                       title={labelText}
                       onClick={() => handleSelectChannel(chKey)}
-                      className={`relative w-10 h-10 sm:w-9 sm:h-9 rounded-xl border inline-flex items-center justify-center transition-colors motion-reduce:transition-none cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                      className={`relative w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors motion-reduce:transition-none cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                         isChActive
                           ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
                           : 'bg-white dark:bg-slate-900 text-[#64748B] dark:text-slate-300 border-[#E5EAF1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-800/70'
@@ -3322,13 +3722,13 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     >
                       <ChannelBadgeIcon
                         channel={chKey}
-                        className="w-[18px] h-[18px] shrink-0"
+                        className="w-[17px] h-[17px] shrink-0"
                         monochrome={isChActive}
                       />
                       {chUnread > 0 && (
                         <span
                           data-testid={`chat-channel-unread-${chKey}`}
-                          className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9.5px] font-bold inline-flex items-center justify-center leading-none tabular-nums ring-2 ring-white dark:ring-slate-900"
+                          className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold inline-flex items-center justify-center leading-none tabular-nums ring-2 ring-white dark:ring-slate-900"
                         >
                           {toBanglaDigits(chUnread)}
                         </span>
@@ -3337,116 +3737,53 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   );
                 })}
               </div>
-
-              {(() => {
-                const commentUnread = channelCounts.unread.comments || 0;
-                const commentBtnLabel = `কমেন্ট${
-                  commentUnread > 0 ? ` · ${toBanglaDigits(commentUnread)}টি অপঠিত` : ''
-                }`;
-                return (
-                  <button
-                    type="button"
-                    data-testid="chat-channel-filter-comments"
-                    aria-pressed={isCommentsView}
-                    aria-label={commentBtnLabel}
-                    onClick={() => handleSelectChannel('comments')}
-                    className={`w-full min-h-[40px] sm:h-10 px-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors motion-reduce:transition-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 ${
-                      isCommentsView
-                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600/80 text-[#0F172A] dark:text-white shadow-[0_1px_2px_rgba(217,119,6,0.12)]'
-                        : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700 text-[#1E293B] dark:text-slate-100 hover:bg-amber-50/40 dark:hover:bg-amber-950/20 hover:border-amber-300/70'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                          isCommentsView
-                            ? 'bg-amber-500 text-white'
-                            : 'bg-amber-100/90 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        <MessageSquareText className="w-4 h-4" strokeWidth={1.9} />
-                      </span>
-                      <span className="text-[13px] font-bold tracking-tight truncate">
-                        কমেন্ট
-                      </span>
-                    </span>
-                    {commentUnread > 0 && (
-                      <span
-                        data-testid="chat-channel-unread-comments"
-                        className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[10.5px] font-bold inline-flex items-center justify-center leading-none tabular-nums shrink-0"
-                      >
-                        {toBanglaDigits(commentUnread)}
-                      </span>
-                    )}
-                  </button>
-                );
-              })()}
             </div>
 
-            {/* Row 4: Grouped Filter & Sort Panel (100% visible wrapping chips, zero hidden horizontal clipping) */}
+            {/* Row 4 (slim): ONE horizontally scrollable status strip + sort icon button at end */}
             {!isCommentsView && (
-              <div className="px-3.5 pb-2.5">
-                <div className="rounded-xl bg-[#F8FAFC] dark:bg-slate-950/65 border border-[#EEF2F7] dark:border-slate-800/80 p-2 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold text-[#64748B] dark:text-slate-400 tracking-wide">
-                        ফিল্টার
-                      </span>
-                      {(activeFilter !== 'all' || activeChannel !== 'all' || search.trim()) && (
-                        <button
-                          type="button"
-                          onClick={handleResetInboxFilters}
-                          className="text-[11px] font-semibold text-[#B23A55] dark:text-[#F48AA4] hover:underline cursor-pointer whitespace-nowrap"
-                        >
-                          রিসেট
-                        </button>
-                      )}
-                    </div>
-                    <InboxSortControl value={activeSort} onChange={handleSelectSort} />
-                  </div>
-
-                  <div
-                    data-testid="inbox-filter-chips-row"
-                    role="tablist"
-                    aria-label="ইনবক্স ফিল্টার"
-                    className="flex flex-wrap items-center gap-1.5"
-                  >
-                    {filterTabs.map((tab) => {
-                      const isActive = activeFilter === tab.key;
-                      const isMutedZero = tab.count === 0 && !isActive;
-                      return (
-                        <button
-                          key={tab.key}
-                          type="button"
-                          role="tab"
-                          aria-selected={isActive}
-                          data-testid={`chat-filter-${tab.key}`}
-                          onClick={() => handleSelectFilter(tab.key)}
-                          className={`min-h-[40px] sm:min-h-[30px] px-2.5 py-1 rounded-lg text-[11.5px] whitespace-nowrap inline-flex items-center gap-1.5 border transition-colors motion-reduce:transition-none cursor-pointer tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B23A55]/35 ${
+              <div className="px-3.5 pb-2 flex items-center gap-1.5">
+                <div
+                  data-testid="inbox-filter-chips-row"
+                  role="tablist"
+                  aria-label="ইনবক্স স্ট্যাটাস"
+                  className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5"
+                >
+                  {filterTabs.map((tab) => {
+                    const isActive = activeFilter === tab.key;
+                    const isMutedZero = tab.count === 0 && !isActive;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        data-testid={`chat-filter-${tab.key}`}
+                        onClick={() => handleSelectFilter(tab.key)}
+                        className={`h-7 px-2.5 rounded-full text-[11.5px] whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors motion-reduce:transition-none cursor-pointer tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/35 ${
+                          isActive
+                            ? 'bg-[#0F172A] dark:bg-white text-white dark:text-slate-900 font-semibold shadow-2xs'
+                            : isMutedZero
+                              ? 'bg-transparent text-[#94A3B8] dark:text-slate-500 hover:bg-[#F1F5F9] dark:hover:bg-slate-800/70 font-medium'
+                              : 'bg-[#F8FAFC] dark:bg-slate-800/60 text-[#334155] dark:text-slate-200 hover:bg-[#EEF2F7] dark:hover:bg-slate-800 font-medium'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={`text-[10.5px] leading-none ${
                             isActive
-                              ? 'bg-[#0F172A] dark:bg-white text-white dark:text-slate-900 border-[#0F172A] dark:border-white font-semibold shadow-2xs'
+                              ? 'opacity-80'
                               : isMutedZero
-                                ? 'bg-white/60 dark:bg-slate-900/40 border-[#E5EAF1]/70 dark:border-slate-800 text-[#94A3B8] dark:text-slate-500 hover:bg-white dark:hover:bg-slate-800/70 font-medium'
-                                : 'bg-white dark:bg-slate-900 border-[#E5EAF1] dark:border-slate-700/80 text-[#334155] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-slate-800 font-medium'
+                                ? 'text-[#CBD5E1] dark:text-slate-600'
+                                : 'text-[#64748B] dark:text-slate-400'
                           }`}
                         >
-                          <span>{tab.label}</span>
-                          <span
-                            className={`text-[10.5px] leading-none ${
-                              isActive
-                                ? 'opacity-80'
-                                : isMutedZero
-                                  ? 'text-[#CBD5E1] dark:text-slate-600'
-                                  : 'text-[#64748B] dark:text-slate-400'
-                            }`}
-                          >
-                            {toBanglaDigits(tab.count)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                          {toBanglaDigits(tab.count)}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
+                <InboxSortControl value={activeSort} onChange={handleSelectSort} />
               </div>
             )}
           </div>
@@ -3457,7 +3794,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
               const nextScrolled = e.currentTarget.scrollTop > 4;
               setIsInboxListScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
             }}
-            className="flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll p-2.5 space-y-2 bg-[#FAFBFD] dark:bg-slate-950/30"
+            className={`flex-1 min-h-0 overflow-y-auto admin-sidebar-scroll ${
+              isCommentsView
+                ? 'p-2.5 space-y-2 bg-[#FAFBFD] dark:bg-slate-950/30'
+                : 'bg-white dark:bg-slate-900'
+            }`}
           >
             {isCommentsView ? (
               loading && commentPostGroupsAll.length === 0 ? (
@@ -4247,10 +4588,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                             );
                           })()}
 
-                          {!isCustomer && !isStaff && (() => {
+                          {!isCustomer && (() => {
                             const msgCards = enrichProductCardSnapshots(
                               normalizeMessageProductCards(msg),
-                              products
+                              pickerCatalogProducts
                             );
                             if (msgCards.length === 0) return null;
                             return (
@@ -4261,11 +4602,74 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                                 <ChatProductCardRow
                                   cards={msgCards}
                                   mode="admin"
+                                  orderFormConvId={activeConv?.id}
+                                  orderFormChannel={
+                                    activeChForThread === 'website' ? 'website' : 'messenger'
+                                  }
                                   className="max-w-full"
                                 />
                               </div>
                             );
                           })()}
+                          {!isCustomer && (() => {
+                            const offerCards = normalizeMessageOfferCards(msg);
+                            if (offerCards.length === 0) return null;
+                            return (
+                              <div
+                                data-no-swipe-reply="true"
+                                className="w-full flex flex-col items-end gap-2 max-w-[92%] sm:max-w-[78%]"
+                              >
+                                {offerCards.map((oc) => (
+                                  <ChatOfferCard
+                                    key={oc.id || oc.couponCode}
+                                    card={oc}
+                                    mode="admin"
+                                    conversationId={activeConv?.id}
+                                    channel={
+                                      activeChForThread === 'website' ? 'website' : 'messenger'
+                                    }
+                                  />
+                                ))}
+                              </div>
+                            );
+                          })()}
+                          {!isCustomer && (msg.orderFormCard || msg.orderFormUrl) && (
+                            <div
+                              data-no-swipe-reply="true"
+                              data-testid="chat-order-form-bubble"
+                              className="w-full max-w-[260px] rounded-2xl border border-[#0F766E]/25 bg-white dark:bg-slate-900 p-3 shadow-xs space-y-2"
+                            >
+                              <div className="flex items-center gap-2.5">
+                                {msg.orderFormCard?.image ? (
+                                  <img
+                                    src={msg.orderFormCard.image}
+                                    alt={msg.orderFormCard.productName}
+                                    className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-10 h-10 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center shrink-0">
+                                    <ShoppingBag className="w-4 h-4" />
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <p className="text-[11px] font-semibold text-[#0F766E] dark:text-teal-400">
+                                    অর্ডার ফর্ম
+                                  </p>
+                                  <p className="text-[12.5px] font-bold text-slate-900 dark:text-white truncate">
+                                    {msg.orderFormCard?.productName || 'পণ্য অর্ডার ফর্ম'}
+                                  </p>
+                                </div>
+                              </div>
+                              <a
+                                href={msg.orderFormCard?.formUrl || msg.orderFormUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full h-9 rounded-xl bg-[#0F766E] hover:bg-[#0D625B] text-white text-[12.5px] font-semibold flex items-center justify-center transition-colors"
+                              >
+                                {msg.orderFormCard?.ctaLabel || 'অর্ডার ফর্ম খুলুন'}
+                              </a>
+                            </div>
+                          )}
                           </SwipeReplyMessageWrapper>
 
                           <div className="flex items-center gap-1.5 text-[10.5px] text-[#94A3B8] mt-1 px-1 tabular-nums">
@@ -4477,7 +4881,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
 
                 <form
                   onSubmit={handleSendReply}
-                  className="px-3 sm:px-4 py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-2"
+                  className="px-2.5 sm:px-4 py-3 border-t border-[#EEF2F7] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-end gap-1.5 sm:gap-2"
                 >
                   <input
                     ref={fileInputRef}
@@ -4497,6 +4901,63 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
+
+                  <div className="relative shrink-0" ref={productPickerRef}>
+                    <button
+                      type="button"
+                      data-testid="chat-composer-product-btn"
+                      onClick={handleToggleProductPicker}
+                      title="পণ্য পাঠান"
+                      aria-label="পণ্য পাঠান"
+                      aria-expanded={showProductPicker}
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                        showProductPicker
+                          ? 'border-[#0F766E] bg-[#0F766E]/10 text-[#0F766E] dark:bg-[#0F766E]/20 dark:text-teal-300'
+                          : 'border-[#E5EAF1] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-[#64748B] hover:text-[#0F766E]'
+                      }`}
+                    >
+                      <ShoppingBag className="w-4 h-4" />
+                    </button>
+
+                    <StaffProductCardPicker
+                      open={showProductPicker}
+                      products={pickerCatalogProducts}
+                      coupons={coupons}
+                      siteSettings={siteSettings}
+                      channelSupported={Boolean(
+                        activeConv &&
+                          isStaffProductCardChannelSupported(
+                            resolveConversationChannel(activeConv)
+                          )
+                      )}
+                      loading={loadingFallbackCatalog}
+                      catalogError={fallbackCatalogError}
+                      sending={sendingProductCards}
+                      sendError={productCardSendError}
+                      selectedIds={selectedProductCardIds}
+                      onSelectedIdsChange={(nextIds) => {
+                        setSelectedProductCardIds(nextIds);
+                        if (productCardSendError) setProductCardSendError(null);
+                      }}
+                      onClose={() => {
+                        if (!sendingProductCards) {
+                          setShowProductPicker(false);
+                        }
+                      }}
+                      onSend={(selectedProds, snapshots) => {
+                        void handleSendProductCards(selectedProds, snapshots);
+                      }}
+                      onSendOffer={(offer) => {
+                        void handleSendOfferCard(offer);
+                      }}
+                      onSendOrderForm={(product) => {
+                        void handleSendOrderForm(product);
+                      }}
+                      onRetryLoadCatalog={() => {
+                        void loadFallbackCatalogForPicker();
+                      }}
+                    />
+                  </div>
 
                   <div className="relative shrink-0" ref={emojiRef}>
                     <button
@@ -4561,8 +5022,10 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                   <button
                     type="submit"
                     data-testid="chat-composer-send"
+                    aria-label="পাঠান"
+                    title="পাঠান"
                     disabled={!canSend}
-                    className={`h-9 px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                    className={`h-9 px-2.5 sm:px-4 rounded-xl text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors ${
                       canSend
                         ? 'bg-[#B23A55] hover:bg-[#992F47] text-white cursor-pointer'
                         : 'bg-[#E2E8F0] dark:bg-slate-800 text-[#94A3B8] cursor-not-allowed'
@@ -4571,7 +5034,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                     {sendingReply ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <span>পাঠান</span>
+                      <span className="hidden sm:inline">পাঠান</span>
                     )}
                     <Send className="w-3.5 h-3.5" />
                   </button>

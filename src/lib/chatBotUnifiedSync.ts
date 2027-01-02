@@ -16,6 +16,7 @@ import type {
   AiBrainConfig,
   ChatBotConversation,
   ChatBotCustomerMemory,
+  ChatOfferCardSnapshot,
   ChatBotDailyAggregate,
   ChatBotMessage,
   ChatBotRuleStat,
@@ -53,6 +54,7 @@ import {
   resolveProfilePictureFromRecord,
 } from './chatProfilePicture.ts';
 import {
+  isConversationNeedsReply,
   isConversationTodayDhaka,
   isConversationUnanswered,
   parseInboxTimestampMs,
@@ -888,6 +890,14 @@ export function addUnifiedStaffReply(
     replyToMessageId?: string;
     deliveryStatus?: ChatBotMessage['deliveryStatus'];
     deliveryError?: string;
+    productCards?: ChatProductCardSnapshot[];
+    suggestedProducts?: ChatProductCardSnapshot[];
+    suggestedProductIds?: string[];
+    offerCard?: ChatOfferCardSnapshot;
+    offerCards?: ChatOfferCardSnapshot[];
+    orderFormUrl?: string;
+    orderFormCard?: ChatBotMessage['orderFormCard'];
+    messageType?: string;
   }
 ): ChatBotConversation | null {
   const list = loadUnifiedBotConversations();
@@ -906,6 +916,18 @@ export function addUnifiedStaffReply(
     String(options?.sourceBotLabel || '').includes('মানুষ · XADIK');
   const initialDeliveryStatus: ChatBotMessage['deliveryStatus'] =
     options?.deliveryStatus || 'sending';
+  const cards =
+    Array.isArray(options?.productCards) && options.productCards.length > 0
+      ? options.productCards
+      : Array.isArray(options?.suggestedProducts) && options.suggestedProducts.length > 0
+        ? options.suggestedProducts
+        : undefined;
+  const cardIds =
+    Array.isArray(options?.suggestedProductIds) && options.suggestedProductIds.length > 0
+      ? options.suggestedProductIds
+      : cards
+        ? cards.map((c) => c.id).filter(Boolean)
+        : undefined;
   const nextMsg: ChatBotMessage = {
     id: options?.messageId || `staff-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
     externalMessageId: options?.messageId || undefined,
@@ -918,6 +940,25 @@ export function addUnifiedStaffReply(
     staffName: isMerchantXadik ? staffName || 'XADIK' : staffName,
     ...(options?.staffId ? { staffId: options.staffId } : {}),
     imageUrl: imageUrl || undefined,
+    ...(cards ? { productCards: cards, suggestedProducts: cards } : {}),
+    ...(cardIds ? { suggestedProductIds: cardIds } : {}),
+    ...(options?.offerCard
+      ? {
+          offerCard: options.offerCard,
+          offerCards:
+            Array.isArray(options.offerCards) && options.offerCards.length > 0
+              ? options.offerCards
+              : [options.offerCard],
+        }
+      : Array.isArray(options?.offerCards) && options.offerCards.length > 0
+        ? {
+            offerCard: options.offerCards[0],
+            offerCards: options.offerCards,
+          }
+        : {}),
+    ...(options?.orderFormUrl ? { orderFormUrl: options.orderFormUrl } : {}),
+    ...(options?.orderFormCard ? { orderFormCard: options.orderFormCard } : {}),
+    ...(options?.messageType ? { messageType: options.messageType } : {}),
     deliveryStatus: initialDeliveryStatus,
     syncStatus:
       initialDeliveryStatus === 'sent' ||
@@ -1872,6 +1913,16 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
                 (Array.isArray(prevBot.suggestedProductIds) && prevBot.suggestedProductIds.length > 0
                   ? prevBot.suggestedProductIds
                   : undefined),
+              offerCard: nextMsg.offerCard || prevBot.offerCard,
+              offerCards:
+                (Array.isArray(nextMsg.offerCards) && nextMsg.offerCards.length > 0
+                  ? nextMsg.offerCards
+                  : undefined) ||
+                (Array.isArray(prevBot.offerCards) && prevBot.offerCards.length > 0
+                  ? prevBot.offerCards
+                  : undefined),
+              orderFormUrl: nextMsg.orderFormUrl || prevBot.orderFormUrl,
+              orderFormCard: nextMsg.orderFormCard || prevBot.orderFormCard,
             };
           }
           keys.forEach((k) => seenIds.add(k));
@@ -1995,6 +2046,14 @@ export function dedupeConversationMessages(msgs: ChatBotMessage[] = []): ChatBot
           (Array.isArray(existing.suggestedProductIds) && existing.suggestedProductIds.length > 0
             ? existing.suggestedProductIds
             : undefined),
+        offerCard: m.offerCard || existing.offerCard,
+        offerCards:
+          (Array.isArray(m.offerCards) && m.offerCards.length > 0 ? m.offerCards : undefined) ||
+          (Array.isArray(existing.offerCards) && existing.offerCards.length > 0
+            ? existing.offerCards
+            : undefined),
+        orderFormUrl: m.orderFormUrl || existing.orderFormUrl,
+        orderFormCard: m.orderFormCard || existing.orderFormCard,
         sourceBot: m.sourceBot === 'xadik_human' ? 'xadik_human' : m.sourceBot || existing.sourceBot,
         sourceBotLabel:
           String(m.sourceBotLabel || '').includes('মানুষ · XADIK') || m.sourceBot === 'xadik_human'
@@ -2132,7 +2191,7 @@ export function filterAndSearchConversations(
   if (params.filter === 'unread') {
     list = list.filter((c) => (c.unreadCount || 0) > 0);
   } else if (params.filter === 'unanswered') {
-    list = list.filter((c) => isConversationUnanswered(c));
+    list = list.filter((c) => isConversationNeedsReply(c));
   } else if (params.filter === 'today') {
     list = list.filter((c) => isConversationTodayDhaka(c));
   } else if (params.filter === 'human') {
@@ -2870,3 +2929,65 @@ export async function runClientStorefrontBotProbe(params: {
 
   return { ok, message, updatedBrain };
 }
+
+/**
+ * Append a system event message (e.g. Messenger webview order submitted) to a unified conversation.
+ */
+export function addUnifiedSystemMessage(
+  convId: string,
+  text: string,
+  meta?: {
+    messageId?: string;
+    orderId?: string;
+    eventType?: string;
+    timestamp?: string;
+  }
+): ChatBotConversation | null {
+  const cleanConvId = String(convId || '').trim();
+  const cleanText = String(text || '').trim();
+  if (!cleanConvId || !cleanText) return null;
+
+  const list = loadUnifiedBotConversations();
+  const selector = collectMatchingThreadSelector(list, cleanConvId);
+  const idx = list.findIndex((c) => isThreadMatchedBySelector(c, selector));
+  if (idx < 0) return null;
+
+  const nowIso =
+    meta?.timestamp && !Number.isNaN(Date.parse(meta.timestamp))
+      ? meta.timestamp
+      : getCalibratedNowIso();
+  const msgId =
+    meta?.messageId ||
+    (meta?.orderId
+      ? `sys-order-${meta.orderId}`
+      : `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+
+  const conv = list[idx];
+  const existingMsgs = Array.isArray(conv.messages) ? conv.messages : [];
+  if (existingMsgs.some((m) => m && m.id === msgId)) {
+    return conv;
+  }
+
+  const nextMsg: ChatBotMessage = {
+    id: msgId,
+    sender: 'bot',
+    senderType: 'system' as any,
+    text: cleanText,
+    timestamp: nowIso,
+    eventType: meta?.eventType || 'order_submitted',
+    messageType: 'system',
+    ...(meta?.orderId ? { orderId: meta.orderId } : {}),
+  } as ChatBotMessage;
+
+  const updatedConv: ChatBotConversation = {
+    ...conv,
+    updatedAt: nowIso,
+    messages: [...existingMsgs, nextMsg],
+  };
+
+  const nextList = [...list];
+  nextList[idx] = updatedConv;
+  saveUnifiedBotConversations(nextList);
+  return updatedConv;
+}
+

@@ -15,6 +15,7 @@ export const DEFAULT_NEGOTIATION_CONFIG: ChatBotNegotiationConfig = {
   maxDiscountValue: 0,
   firstOfferValue: 0,
   allowCouponRoute: true,
+  allowOfferCard: false,
   couponExpiryHours: 24,
   oneCouponPerCustomer: true,
 };
@@ -60,6 +61,7 @@ export function normalizeNegotiationConfig(
     maxDiscountValue,
     firstOfferValue,
     allowCouponRoute: raw?.allowCouponRoute !== false,
+    allowOfferCard: raw?.allowOfferCard === true,
     couponExpiryHours,
     oneCouponPerCustomer: raw?.oneCouponPerCustomer !== false,
     ...(raw?.updatedAt ? { updatedAt: raw.updatedAt } : {}),

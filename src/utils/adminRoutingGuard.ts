@@ -162,6 +162,8 @@ export const ADMIN_TAB_ROUTE_ALIASES: Record<string, string> = {
   chatbot: 'chat-bot',
   'chat-bot': 'chat-bot',
   'ai-chatbot': 'chat-bot',
+  'chat-bot-management': 'chat-bot-management',
+  'bot-management': 'chat-bot-management',
 };
 
 export function resolveAdminTabAlias(rawTab?: string | null): string {

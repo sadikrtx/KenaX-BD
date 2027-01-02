@@ -7,16 +7,10 @@ import {
 import { resolveMessagePreviewMedia } from './chatMediaHelpers.ts';
 import { getCalibratedNowMs } from '../utils/formatters.ts';
 
-export type InboxSortKey =
-  | 'newest'
-  | 'oldest'
-  | 'unread_first'
-  | 'unanswered_first'
-  | 'name_az';
+export type InboxSortKey = 'newest' | 'oldest' | 'name_az';
 
 export type InboxFilterKey =
   | 'all'
-  | 'unread'
   | 'unanswered'
   | 'today'
   | 'ai_active'
@@ -41,16 +35,6 @@ export const INBOX_SORT_OPTIONS: Array<{
     descriptionBn: 'আগের মেসেজ উপরে',
   },
   {
-    key: 'unread_first',
-    labelBn: 'অপঠিত আগে',
-    descriptionBn: 'না দেখা চ্যাট প্রথমে',
-  },
-  {
-    key: 'unanswered_first',
-    labelBn: 'উত্তর বাকি আগে',
-    descriptionBn: 'ক্রেতার অপেক্ষমাণ প্রশ্ন আগে',
-  },
-  {
     key: 'name_az',
     labelBn: 'নাম অনুযায়ী',
     descriptionBn: 'ক্রেতার নাম অনুসারে (অ–হ / A–Z)',
@@ -62,11 +46,10 @@ export const INBOX_FILTER_CHIPS: Array<{
   labelBn: string;
 }> = [
   { key: 'all', labelBn: 'সব' },
-  { key: 'unread', labelBn: 'অপঠিত' },
   { key: 'unanswered', labelBn: 'উত্তর বাকি' },
   { key: 'today', labelBn: 'আজকের' },
   { key: 'ai_active', labelBn: 'AI সক্রিয়' },
-  { key: 'human', labelBn: 'নিজে হ্যান্ডেল' },
+  { key: 'human', labelBn: 'মানুষ হ্যান্ডেল' },
 ];
 
 export interface InboxExtendedFilterCounts {
@@ -279,6 +262,15 @@ export function isConversationUnanswered(conv?: Partial<ChatBotConversation> | n
   return isMessageFromCustomer(last);
 }
 
+/**
+ * Combined "উত্তর বাকি" definition: true iff thread has unread messages OR
+ * the chronological last message was sent by the customer with no reply after it.
+ */
+export function isConversationNeedsReply(conv?: Partial<ChatBotConversation> | null): boolean {
+  if (!conv) return false;
+  return (Number(conv.unreadCount || 0) || 0) > 0 || isConversationUnanswered(conv);
+}
+
 function getDhakaDayIndex(epochMs: number): number {
   return Math.floor((epochMs + DHAKA_OFFSET_MS) / DAY_MS);
 }
@@ -367,7 +359,7 @@ function getReadableSortName(conv: ChatBotConversation): string {
 }
 
 /**
- * Deterministic comparator for all 5 Messenger-style sort options.
+ * Deterministic comparator for the 3 clean inbox sort options.
  * Comments must be filtered out before sorting inbox lists.
  */
 export function sortInboxConversations(
@@ -386,22 +378,6 @@ export function sortInboxConversations(
         if (aMs === 0) return 1;
         if (bMs === 0) return -1;
         if (aMs !== bMs) return aMs - bMs;
-        return idTie;
-      }
-
-      case 'unread_first': {
-        const aUnread = (a.unreadCount || 0) > 0 ? 1 : 0;
-        const bUnread = (b.unreadCount || 0) > 0 ? 1 : 0;
-        if (aUnread !== bUnread) return bUnread - aUnread;
-        if (aMs !== bMs) return bMs - aMs;
-        return idTie;
-      }
-
-      case 'unanswered_first': {
-        const aUnans = isConversationUnanswered(a) ? 1 : 0;
-        const bUnans = isConversationUnanswered(b) ? 1 : 0;
-        if (aUnans !== bUnans) return bUnans - aUnans;
-        if (aMs !== bMs) return bMs - aMs;
         return idTie;
       }
 
@@ -439,7 +415,7 @@ export function computeExtendedInboxFilterCounts(
 
   for (const c of msgConvs) {
     if ((c.unreadCount || 0) > 0) unread += 1;
-    if (isConversationUnanswered(c)) unanswered += 1;
+    if (isConversationNeedsReply(c)) unanswered += 1;
     if (isConversationTodayDhaka(c, nowMs)) today += 1;
     if (c.humanTakeover) humanTakeover += 1;
     else if (isConversationHumanNeededSafe(c)) humanNeeded += 1;
@@ -495,7 +471,11 @@ export function getInboxConversationPreview(conv: ChatBotConversation): InboxPre
     last.sourceBot === 'xadik_human';
   const isAi = !isStaff && (last.senderType === 'ai' || last.sender === 'bot');
 
-  const prefix = isStaff ? 'আপনি: ' : isAi ? 'AI: ' : '';
+  const rawStaffName = String(last.staffName || '').trim();
+  const isGenericStaff =
+    !rawStaffName ||
+    /^(staff|admin|human|agent|support|আপনি|মানুষ|xadik|সাপোর্ট টিম)$/i.test(rawStaffName);
+  const prefix = isStaff ? (isGenericStaff ? 'আপনি: ' : `${rawStaffName}: `) : isAi ? 'AI: ' : '';
 
   const previewMedia = resolveMessagePreviewMedia(last, resolveConversationChannel(conv));
   if (previewMedia.kind === 'voice' || previewMedia.kind === 'photo') {
@@ -569,12 +549,6 @@ export function getInboxEmptyStateContent(params: {
   }
 
   switch (params.filter) {
-    case 'unread':
-      return {
-        title: 'সব মেসেজ পড়া হয়ে গেছে',
-        subtitle: 'এই মুহূর্তে কোনো অপঠিত চ্যাট বাকি নেই।',
-        showReset: true,
-      };
     case 'unanswered':
       return {
         title: 'উত্তর বাকি এমন কোনো চ্যাট নেই',
@@ -595,8 +569,8 @@ export function getInboxEmptyStateContent(params: {
       };
     case 'human':
       return {
-        title: 'নিজে হ্যান্ডেল করা কোনো চ্যাট নেই',
-        subtitle: 'কোনো চ্যাটে "নিজে হ্যান্ডেল করুন" চালু করলে এখানে দেখাবে।',
+        title: 'মানুষ হ্যান্ডেল করা কোনো চ্যাট নেই',
+        subtitle: 'কোনো চ্যাটে মানুষ হ্যান্ডেল চালু করলে এখানে দেখাবে।',
         showReset: true,
       };
     case 'all':

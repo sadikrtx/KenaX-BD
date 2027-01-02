@@ -245,6 +245,7 @@ export interface ChatBotNegotiationConfig {
   maxDiscountValue: number; // default 0
   firstOfferValue: number; // default 0
   allowCouponRoute: boolean;
+  allowOfferCard?: boolean; // default false (owner must opt in)
   couponExpiryHours: number; // default 24
   oneCouponPerCustomer: boolean; // default true
   updatedAt?: string;
@@ -2149,6 +2150,8 @@ export interface SiteSettings {
   aiBotActiveBrainId?: string;
   aiBotProfiles?: Record<string, ChatBotProfileConfig>;
   engineEnabled?: EngineEnabledMap;
+  replyKeyPool?: ReplyKeyPoolEntry[];
+  messengerButtons?: MessengerButtonsConfig;
   aiBotAutoHandover?: ChatBotAutoHandoverConfig;
   aiBotTone?: ChatBotToneConfig;
   aiBotCommentRules?: ChatBotCommentRule[];
@@ -2675,6 +2678,77 @@ export interface EngineEnabledMap {
   builtin: boolean;
 }
 
+export type ReplyKeyPoolSlot =
+  | 'gemini'
+  | 'kenax_default'
+  | 'replyPool1'
+  | 'replyPool2'
+  | 'replyPool3'
+  | 'replyPool4'
+  | 'replyPool5'
+  | 'replyPool6'
+  | 'replyPool7'
+  | 'replyPool8'
+  | 'replyPool9'
+  | 'replyPool10';
+
+export interface ReplyKeyPoolEntry {
+  id: string;
+  slot: ReplyKeyPoolSlot;
+  label: string;
+  enabled: boolean;
+  model?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type MessengerIceBreakerReplyMode = 'fixed' | 'ai';
+
+export type MessengerButtonsSyncStatus =
+  | 'not_synced'
+  | 'synced'
+  | 'out_of_sync'
+  | 'error';
+
+export interface MessengerIceBreakerItem {
+  id: string;
+  question: string;
+  enabled: boolean;
+  replyMode: MessengerIceBreakerReplyMode;
+  fixedReply: string;
+  payload: string;
+}
+
+export interface MessengerQuickReplyChip {
+  id: string;
+  label: string;
+  enabled: boolean;
+  payload: string;
+  isDefault?: boolean;
+}
+
+export interface MessengerPersistentMenuItem {
+  id: string;
+  title: string;
+  url: string;
+  enabled: boolean;
+}
+
+export interface MessengerButtonsConfig {
+  iceBreakersEnabled: boolean;
+  iceBreakers: MessengerIceBreakerItem[];
+  quickRepliesEnabled: boolean;
+  quickReplies: MessengerQuickReplyChip[];
+  persistentMenuEnabled: boolean;
+  persistentMenu: MessengerPersistentMenuItem[];
+  updatedAt?: string;
+  updatedBy?: string;
+  messengerSyncStatus?: MessengerButtonsSyncStatus;
+  messengerSyncedAt?: string | null;
+  messengerSyncError?: string | null;
+  messengerSyncedConfigHash?: string | null;
+}
+
 export interface AiBrainConfig {
   id: string;
   name: string;
@@ -2767,6 +2841,23 @@ export interface ChatProductCardSnapshot {
   inStock: boolean;
 }
 
+export interface ChatOfferCardSnapshot {
+  id: string;
+  offerId?: string;
+  couponCode: string;
+  title: string;
+  discountLabel: string;
+  discountType?: 'percentage' | 'fixed';
+  discountValue?: number;
+  minSpend?: number;
+  expiryLabel?: string;
+  expiresAt?: string;
+  bannerImage?: string;
+  ctaUrl?: string;
+  ctaLabel?: string;
+  source?: 'manual' | 'offer' | 'negotiation_admin' | 'negotiation_ai';
+}
+
 export interface ChatBotMessage {
   id: string;
   sender: 'customer' | 'bot' | 'staff';
@@ -2784,6 +2875,16 @@ export interface ChatBotMessage {
   suggestedProductIds?: string[];
   suggestedProducts?: ChatProductCardSnapshot[];
   productCards?: ChatProductCardSnapshot[];
+  offerCard?: ChatOfferCardSnapshot;
+  offerCards?: ChatOfferCardSnapshot[];
+  orderFormUrl?: string;
+  orderFormCard?: {
+    productId: string;
+    productName: string;
+    image?: string;
+    formUrl: string;
+    ctaLabel?: string;
+  };
   imageUrl?: string;
   audioUrl?: string;
   mediaUrl?: string;

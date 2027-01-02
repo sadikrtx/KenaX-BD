@@ -59,11 +59,15 @@ import {
   toBnDigits,
 } from '../../../lib/aiEngineRotation';
 import {
+  PHOTO_VISION_KEY_SLOT,
   saveAiAssistantProviderKey,
   type AiProviderKeyStatus,
 } from '../../../lib/chatBotApiClient';
 import { readXadikHandshakeSnapshot } from '../../../lib/aiStatusSnapshot';
 import { IntegrationLogo } from '../integrations/IntegrationLogo';
+import { PhotoVisionKeySection } from './PhotoVisionKeySection';
+import { ReplyKeyPoolSection } from './ReplyKeyPoolSection';
+import { MessengerButtonsSection } from './MessengerButtonsSection';
 
 export interface ChatBotSettingsDraft {
   aiBotEnabled: boolean;
@@ -118,6 +122,10 @@ interface ChatBotSettingsPanelProps {
   onDeleteEngineConnection?: (
     providerKey: string
   ) => Promise<{ ok: boolean; error?: string; message?: string }>;
+  onSaveReplyKeyPool?: (nextPool: import('../../../types').ReplyKeyPoolEntry[]) => Promise<boolean>;
+  onSaveMessengerButtons?: (
+    nextConfig: import('../../../types').MessengerButtonsConfig
+  ) => Promise<boolean>;
 }
 
 type InstructionTabKey = keyof ChatBotProfileTemplateTabs;
@@ -353,6 +361,8 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
   onToggleEngineEnabled,
   togglingEngineKey = null,
   onDeleteEngineConnection,
+  onSaveReplyKeyPool,
+  onSaveMessengerButtons,
 }) => {
   const storeChannels = useMemo(() => resolveStoreProfileChannels(siteSettings), [siteSettings]);
 
@@ -2173,6 +2183,35 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
               })}
             </div>
           </section>
+
+          {/* 2A. REPLY KEY POOL — Ordered multi-key quota rotation (excludes XADIK AI & photoVision) */}
+          {onSaveReplyKeyPool && (
+            <ReplyKeyPoolSection
+              savedPool={siteSettings.replyKeyPool}
+              aiKeyStatuses={aiKeyStatuses}
+              engineCooldowns={engineCooldowns}
+              loading={isHydratingInitial}
+              onSavePool={onSaveReplyKeyPool}
+              onRefreshStatus={onRefreshOverview}
+            />
+          )}
+
+          {/* 2B. PHOTO RECOGNITION KEY — Isolated vision-only slot (never used for text reply) */}
+          <PhotoVisionKeySection
+            keyStatus={aiKeyStatuses[PHOTO_VISION_KEY_SLOT]}
+            loading={isHydratingInitial}
+            onRefreshStatus={onRefreshOverview}
+          />
+
+          {/* 2C. MESSENGER BUTTONS — Ice Breakers, Quick Replies & Persistent Menu */}
+          {onSaveMessengerButtons && (
+            <MessengerButtonsSection
+              savedConfig={siteSettings.messengerButtons}
+              siteSettings={siteSettings}
+              currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
+              onSave={onSaveMessengerButtons}
+            />
+          )}
 
           {/* 3. BOTTOM SECTIONS — Visually distinct from Engines (Sound/Handover, Store Info, Danger Purge) */}
           <section className="space-y-3 pt-1" aria-label="অতিরিক্ত বট সেটিংস">

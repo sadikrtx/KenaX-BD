@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   BadgePercent,
+  ArrowLeft,
 } from 'lucide-react';
 import type {
   AiBrainConfig,
@@ -27,12 +28,16 @@ import type {
   ChatBotWorkingHoursConfig,
   Coupon,
   EngineEnabledMap,
+  MessengerButtonsConfig,
   Order,
   OrderStatus,
   Product,
+  ReplyKeyPoolEntry,
   SiteSettings,
   StaffUser,
 } from '../../types';
+import { normalizeReplyKeyPool } from '../../lib/replyKeyPool';
+import { sanitizeMessengerButtonsForSave } from '../../lib/messengerButtons';
 import {
   normalizeChatBotTone,
   normalizeCommentRules,
@@ -130,7 +135,30 @@ function toBnBadgeDigits(value: number): string {
   return String(value).replace(/\d/g, (d) => BN_BADGE_DIGITS[Number(d)] ?? d);
 }
 
+export type BotManagementTabKey =
+  | 'orders'
+  | 'unanswered'
+  | 'knowledge'
+  | 'memory'
+  | 'settings';
+
+export type SettingsSubSectionKey = 'engine' | 'negotiation' | 'rules';
+
+export interface BotManagementTarget {
+  tab?: BotManagementTabKey;
+  settingsSection?: SettingsSubSectionKey;
+  rulesSection?: 'quickReplies' | null;
+  nonce?: number;
+}
+
 export interface AdminChatBotProps {
+  mode?: 'inbox' | 'management';
+  initialManagementTarget?: BotManagementTarget | null;
+  onManagementTargetHandled?: () => void;
+  initialOpenConversationId?: string | null;
+  onInitialOpenConversationHandled?: () => void;
+  onNavigateToBotManagement?: (target?: BotManagementTarget) => void;
+  onBackToInbox?: (conversationId?: string | null) => void;
   currentRole?: string;
   currentStaff?: StaffUser | null;
   staffList?: StaffUser[];
@@ -169,15 +197,10 @@ export interface AdminChatBotProps {
   }) => void;
 }
 
-type SubTabKey =
-  | 'conversations'
-  | 'settings'
-  | 'negotiation'
-  | 'rules'
-  | 'memory'
-  | 'knowledge'
-  | 'unanswered'
-  | 'orders';
+type PendingNavigationTarget =
+  | { kind: 'tab'; tab: BotManagementTabKey }
+  | { kind: 'settings-section'; section: SettingsSubSectionKey }
+  | { kind: 'inbox' };
 
 interface SettingsDraft {
   aiBotEnabled: boolean;
@@ -246,6 +269,13 @@ function defaultDateRange(): { from: string; to: string } {
 }
 
 export const AdminChatBot: React.FC<AdminChatBotProps> = ({
+  mode = 'inbox',
+  initialManagementTarget = null,
+  onManagementTargetHandled,
+  initialOpenConversationId = null,
+  onInitialOpenConversationHandled,
+  onNavigateToBotManagement,
+  onBackToInbox,
   currentRole,
   currentStaff,
   staffList = [],
@@ -268,16 +298,39 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   onViewOrder,
   onCreateOrderFromChat,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<SubTabKey>('conversations');
-  const [pendingTabSwitch, setPendingTabSwitch] = useState<SubTabKey | null>(null);
-  const [openConversationId, setOpenConversationId] = useState<string | null>(null);
-  const [requestedRulesSection, setRequestedRulesSection] = useState<'quickReplies' | null>(null);
+  const [activeSubTab, setActiveSubTab] = useState<BotManagementTabKey>(
+    () => initialManagementTarget?.tab || 'orders'
+  );
+  const [settingsSubSection, setSettingsSubSection] = useState<SettingsSubSectionKey>(
+    () => initialManagementTarget?.settingsSection || 'engine'
+  );
+  const [pendingTabSwitch, setPendingTabSwitch] = useState<PendingNavigationTarget | null>(null);
+  const [openConversationId, setOpenConversationId] = useState<string | null>(
+    () => initialOpenConversationId || null
+  );
+  const [requestedRulesSection, setRequestedRulesSection] = useState<'quickReplies' | null>(
+    () => initialManagementTarget?.rulesSection || null
+  );
 
   useEffect(() => {
-    if (initialChannel === 'whatsapp') {
-      setActiveSubTab('conversations');
+    if (!initialManagementTarget) return;
+    if (initialManagementTarget.tab) {
+      setActiveSubTab(initialManagementTarget.tab);
     }
-  }, [initialChannel]);
+    if (initialManagementTarget.settingsSection) {
+      setSettingsSubSection(initialManagementTarget.settingsSection);
+    }
+    if (initialManagementTarget.rulesSection) {
+      setRequestedRulesSection(initialManagementTarget.rulesSection);
+    }
+    onManagementTargetHandled?.();
+  }, [initialManagementTarget, onManagementTargetHandled]);
+
+  useEffect(() => {
+    if (!initialOpenConversationId) return;
+    setOpenConversationId(initialOpenConversationId);
+    onInitialOpenConversationHandled?.();
+  }, [initialOpenConversationId, onInitialOpenConversationHandled]);
 
   const initialRange = useMemo(() => defaultDateRange(), []);
   const [dateFrom, setDateFrom] = useState(initialRange.from);
@@ -1282,31 +1335,125 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
   );
 
   const openQuickReplySettings = useCallback(() => {
-    setRequestedRulesSection('quickReplies');
-    if (activeSubTab === 'settings' && hasUnsavedChanges) {
-      setPendingTabSwitch('rules');
+    if (mode === 'inbox' && onNavigateToBotManagement) {
+      onNavigateToBotManagement({
+        tab: 'settings',
+        settingsSection: 'rules',
+        rulesSection: 'quickReplies',
+      });
       return;
     }
-    setActiveSubTab('rules');
-  }, [activeSubTab, hasUnsavedChanges]);
+    setRequestedRulesSection('quickReplies');
+    if (activeSubTab === 'settings' && settingsSubSection === 'engine' && hasUnsavedChanges) {
+      setPendingTabSwitch({ kind: 'settings-section', section: 'rules' });
+      return;
+    }
+    setActiveSubTab('settings');
+    setSettingsSubSection('rules');
+  }, [mode, onNavigateToBotManagement, activeSubTab, settingsSubSection, hasUnsavedChanges]);
 
-  const requestTabChange = (nextTab: SubTabKey) => {
+  const requestTabChange = (nextTab: BotManagementTabKey) => {
     if (nextTab === activeSubTab) return;
-    if (activeSubTab === 'settings' && hasUnsavedChanges) {
-      setPendingTabSwitch(nextTab);
+    if (activeSubTab === 'settings' && settingsSubSection === 'engine' && hasUnsavedChanges) {
+      setPendingTabSwitch({ kind: 'tab', tab: nextTab });
       return;
     }
     setActiveSubTab(nextTab);
   };
 
+  const requestSettingsSectionChange = (nextSection: SettingsSubSectionKey) => {
+    if (nextSection === settingsSubSection) return;
+    if (settingsSubSection === 'engine' && hasUnsavedChanges) {
+      setPendingTabSwitch({ kind: 'settings-section', section: nextSection });
+      return;
+    }
+    setSettingsSubSection(nextSection);
+  };
+
+  const requestBackToInbox = () => {
+    if (activeSubTab === 'settings' && settingsSubSection === 'engine' && hasUnsavedChanges) {
+      setPendingTabSwitch({ kind: 'inbox' });
+      return;
+    }
+    onBackToInbox?.(null);
+  };
+
+  const applyPendingNavigation = (target: PendingNavigationTarget) => {
+    if (target.kind === 'tab') {
+      setActiveSubTab(target.tab);
+    } else if (target.kind === 'settings-section') {
+      setActiveSubTab('settings');
+      setSettingsSubSection(target.section);
+    } else {
+      onBackToInbox?.(null);
+    }
+  };
+
   const handleOpenConversation = (convId: string) => {
     setOpenConversationId(convId);
-    setActiveSubTab('conversations');
+    if (mode === 'management' && onBackToInbox) {
+      onBackToInbox(convId);
+    }
   };
 
   const liveProductsCount = useMemo(
     () => (products || []).filter((p) => p && (p as any).status !== 'draft').length,
     [products]
+  );
+
+  const handleSaveReplyKeyPool = useCallback(
+    async (nextPool: ReplyKeyPoolEntry[]): Promise<boolean> => {
+      try {
+        const sanitized = normalizeReplyKeyPool(nextPool);
+        const nowIso = new Date().toISOString();
+        await onUpdateSettings({
+          ...siteSettings,
+          replyKeyPool: sanitized,
+        });
+        await Promise.allSettled([
+          saveChatBotSettingsApi({
+            replyKeyPool: sanitized,
+            updatedAt: nowIso,
+          } as any),
+        ]);
+        return true;
+      } catch {
+        flashBanner('err', 'রিপ্লাই কী পুল সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, flashBanner]
+  );
+
+  const handleSaveMessengerButtons = useCallback(
+    async (nextConfig: MessengerButtonsConfig): Promise<boolean> => {
+      try {
+        const nowIso = new Date().toISOString();
+        const sanitized = sanitizeMessengerButtonsForSave(
+          nextConfig,
+          siteSettings.messengerButtons,
+          {
+            updatedBy: currentStaff?.name || currentStaff?.email || 'Admin',
+            nowIso,
+          }
+        );
+        await onUpdateSettings({
+          ...siteSettings,
+          messengerButtons: sanitized,
+        });
+        await Promise.allSettled([
+          saveChatBotSettingsApi({
+            messengerButtons: sanitized,
+            updatedAt: nowIso,
+          } as any),
+        ]);
+        return true;
+      } catch {
+        flashBanner('err', 'Messenger বাটন সেটিংস সংরক্ষণ ব্যর্থ হয়েছে');
+        return false;
+      }
+    },
+    [siteSettings, onUpdateSettings, currentStaff, flashBanner]
   );
 
   const handleSaveNegotiationSettings = useCallback(
@@ -1346,54 +1493,126 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
     [siteSettings, onUpdateSettings, flashBanner]
   );
 
-  const subTabs: Array<{
-    key: SubTabKey;
+  const managementSubTabs: Array<{
+    key: BotManagementTabKey;
     label: string;
     icon: React.FC<{ className?: string }>;
     badge?: number | null;
   }> = [
-    { key: 'conversations', label: 'কথোপকথন', icon: MessageSquare },
-    { key: 'settings', label: 'সেটিংস ও বট', icon: Sliders },
-    { key: 'negotiation', label: 'দরদাম সেটিংস', icon: BadgePercent },
-    { key: 'rules', label: 'রুল ও টেস্টার', icon: ListChecks },
-    { key: 'memory', label: 'মেমরি', icon: Brain },
-    { key: 'knowledge', label: 'জ্ঞান ভান্ডার', icon: BookOpen },
+    { key: 'orders', label: 'বটের অর্ডার', icon: ShoppingBag },
     {
       key: 'unanswered',
       label: 'উত্তর হয়নি',
       icon: HelpCircle,
       badge: unansweredTruthCount,
     },
-    { key: 'orders', label: 'বটের অর্ডার', icon: ShoppingBag },
+    { key: 'knowledge', label: 'জ্ঞান ভান্ডার', icon: BookOpen },
+    { key: 'memory', label: 'মেমরি', icon: Brain },
+    { key: 'settings', label: 'সেটিংস ও বট', icon: Sliders },
   ];
 
-  // KenaX Built-in AI is always available so the admin workspace stays accessible.
+  const settingsSubSections: Array<{
+    key: SettingsSubSectionKey;
+    label: string;
+    icon: React.FC<{ className?: string }>;
+  }> = [
+    { key: 'engine', label: 'বট ও ইঞ্জিন', icon: Sliders },
+    { key: 'negotiation', label: 'দরদাম', icon: BadgePercent },
+    { key: 'rules', label: 'রুল ও টেস্টার', icon: ListChecks },
+  ];
+
+  const feedbackBanner = banner && (
+    <div
+      className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+        banner.type === 'ok'
+          ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-200'
+          : 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/30 dark:border-rose-800 dark:text-rose-200'
+      }`}
+    >
+      {banner.type === 'ok' ? (
+        <CheckCircle2 className="w-4 h-4 shrink-0" />
+      ) : (
+        <AlertTriangle className="w-4 h-4 shrink-0" />
+      )}
+      <span>{banner.text}</span>
+    </div>
+  );
+
+  // Prompt 134: Standalone Inbox — conversations + thread only, full height, NO 8-tab bar
+  if (mode === 'inbox') {
+    return (
+      <div className="space-y-2 pb-1">
+        {feedbackBanner}
+        <Suspense fallback={<AdminSectionSkeleton />}>
+          <ChatBotConversationsPanel
+            brains={brains}
+            activeBrain={activeBrain}
+            retention={retention}
+            siteSettings={siteSettings}
+            initialChannel={initialChannel}
+            initialOpenConversationId={openConversationId}
+            currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
+            currentStaffId={currentStaff?.id}
+            currentStaffEmail={currentStaff?.email}
+            currentStaff={currentStaff}
+            currentRole={currentRole}
+            staffList={staffList}
+            products={products}
+            coupons={coupons}
+            orders={orders}
+            quickReplies={quickReplies}
+            fullHeightMode
+            unansweredTruthCount={unansweredTruthCount}
+            onOpenBotManagement={
+              onNavigateToBotManagement ? () => onNavigateToBotManagement() : undefined
+            }
+            onOpenQuickReplySettings={openQuickReplySettings}
+            onRetentionUpdated={(nextRet) =>
+              setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
+            }
+            onBlockIp={onBlockIp}
+            onNavigateToCustomers={onNavigateToCustomers}
+            onRefreshOverview={loadOverview}
+            onViewOrder={onViewOrder}
+            onCreateOrderFromChat={onCreateOrderFromChat}
+          />
+        </Suspense>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3 sm:space-y-4 pb-6">
-      {/* Feedback Banner */}
-      {banner && (
-        <div
-          className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
-            banner.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-700'
-          }`}
-        >
-          {banner.type === 'ok' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{banner.text}</span>
-        </div>
-      )}
+      {feedbackBanner}
 
-      {/* Sub-Navigation: evenly distributed on desktop (no dead right gutter), horizontal snap-scroll on mobile */}
-      <nav aria-label="চ্যাট বট বিভাগ" className="relative pt-1 pb-1">
+      {/* Management Header with clear Back to Inbox link */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            data-testid="bot-management-back-to-inbox-btn"
+            onClick={requestBackToInbox}
+            className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>ইনবক্সে ফিরুন</span>
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-[17px] sm:text-[18px] font-bold text-slate-900 dark:text-white leading-tight truncate">
+              বট ব্যবস্থাপনা
+            </h1>
+            <p className="text-[12px] text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+              বটের অর্ডার, উত্তর হয়নি, জ্ঞান ভান্ডার, মেমরি ও সব সেটিংস এক জায়গায়
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-Navigation: 5 tabs in exact owner order, evenly distributed on desktop & scrollable on mobile */}
+      <nav aria-label="বট ব্যবস্থাপনা বিভাগ" className="relative pt-0.5 pb-0.5">
         <div className="overflow-x-auto lg:overflow-visible scrollbar-none py-1 px-0.5 snap-x snap-proximity">
           <div className="inline-flex lg:flex lg:flex-wrap lg:w-full items-center gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)] min-w-max lg:min-w-0">
-            {subTabs.map((tab) => {
+            {managementSubTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeSubTab === tab.key;
               const showBadge = typeof tab.badge === 'number' && tab.badge > 0;
@@ -1402,9 +1621,10 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                   key={tab.key}
                   ref={isActive ? activeTabBtnRef : undefined}
                   type="button"
+                  data-testid={`bot-mgmt-tab-${tab.key}`}
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => requestTabChange(tab.key)}
-                  className={`snap-start lg:flex-1 lg:justify-center min-h-[44px] lg:min-h-[40px] px-3.5 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                  className={`snap-start lg:flex-1 lg:justify-center min-h-[42px] lg:min-h-[40px] px-3.5 rounded-xl text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
                     isActive
                       ? 'bg-[#0F766E] text-white font-semibold shadow-xs'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
@@ -1415,7 +1635,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                       isActive ? 'text-white' : 'text-slate-500 dark:text-slate-400'
                     }`}
                   />
-                  <span>{tab.key === 'conversations' ? 'ইনবক্স' : tab.label}</span>
+                  <span>{tab.label}</span>
                   {showBadge && (
                     <span
                       className={`ml-0.5 inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full text-[11px] font-semibold leading-none tabular-nums shrink-0 ${
@@ -1441,69 +1661,129 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
 
       {/* Main Content */}
       <Suspense fallback={<AdminSectionSkeleton />}>
-        {activeSubTab === 'conversations' && (
-          <ChatBotConversationsPanel
-            brains={brains}
-            activeBrain={activeBrain}
-            retention={retention}
-            siteSettings={siteSettings}
-            initialChannel={initialChannel}
-            initialOpenConversationId={openConversationId}
-            currentStaffName={currentStaff?.name || currentStaff?.email || 'Admin'}
-            currentStaffId={currentStaff?.id}
-            currentStaffEmail={currentStaff?.email}
-            currentStaff={currentStaff}
-            currentRole={currentRole}
-            staffList={staffList}
-            products={products}
-            orders={orders}
-            quickReplies={quickReplies}
-            onOpenQuickReplySettings={openQuickReplySettings}
-            onRetentionUpdated={(nextRet) =>
-              setOverview((prev) => (prev ? { ...prev, retention: nextRet } : prev))
-            }
-            onBlockIp={onBlockIp}
-            onNavigateToCustomers={onNavigateToCustomers}
-            onRefreshOverview={loadOverview}
-            onViewOrder={onViewOrder}
-            onCreateOrderFromChat={onCreateOrderFromChat}
-          />
-        )}
-
         {activeSubTab === 'settings' && (
-          <div className="w-full pt-1 pb-8">
-            <ChatBotSettingsPanel
-              brains={brains}
-              aiKeyStatuses={aiKeyStatuses}
-              engineCooldowns={overview?.cooldowns}
-              siteSettings={siteSettings}
-              products={products}
-              currentStaff={currentStaff}
-              draft={draft}
-              onChangeDraft={(updater) => setDraft((prev) => updater(prev))}
-              hasUnsavedChanges={hasUnsavedChanges}
-              saving={savingSettings}
-              lastSavedAt={siteSettings.aiBotPromptLastSavedAt}
-              onSaveAll={handleSaveSettings}
-              onCancelChanges={() => {
-                const next = buildSettingsDraft(siteSettings);
-                setDraft(next);
-                setSavedSnapshot(JSON.stringify(next));
-              }}
-              onRunConnectionTest={handleRunConnectionTest}
-              testingConnection={testingConnection}
-              loadingOverview={loadingOverview}
-              onNavigateToIntegration={onNavigateToIntegration}
-              onRefreshOverview={loadOverview}
-              testDataCounts={testDataCounts}
-              purgingTestData={purgingTestData}
-              onPurgeAllTestData={handlePurgeAllTestData}
-              onActivateEngine={handleActivateEngine}
-              activatingEngineId={activatingEngineId}
-              onToggleEngineEnabled={handleToggleEngineEnabled}
-              togglingEngineKey={togglingEngineKey}
-              onDeleteEngineConnection={handleDeleteEngineConnection}
-            />
+          <div className="w-full pt-1 pb-8 space-y-4">
+            {/* Nested sub-section switcher inside সেটিংস ও বট: বট ও ইঞ্জিন | দরদাম | রুল ও টেস্টার */}
+            <div
+              role="tablist"
+              aria-label="সেটিংস ও বট বিভাগ"
+              className="overflow-x-auto scrollbar-none px-0.5"
+            >
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 min-w-max">
+                {settingsSubSections.map((sec) => {
+                  const Icon = sec.icon;
+                  const isActive = settingsSubSection === sec.key;
+                  return (
+                    <button
+                      key={sec.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      data-testid={`bot-settings-section-${sec.key}`}
+                      onClick={() => requestSettingsSectionChange(sec.key)}
+                      className={`min-h-[36px] px-3.5 rounded-lg text-[13px] inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                        isActive
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 font-medium hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isActive ? 'text-[#0F766E] dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      />
+                      <span>{sec.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {settingsSubSection === 'engine' && (
+              <ChatBotSettingsPanel
+                brains={brains}
+                aiKeyStatuses={aiKeyStatuses}
+                engineCooldowns={overview?.cooldowns}
+                siteSettings={siteSettings}
+                products={products}
+                currentStaff={currentStaff}
+                draft={draft}
+                onChangeDraft={(updater) => setDraft((prev) => updater(prev))}
+                hasUnsavedChanges={hasUnsavedChanges}
+                saving={savingSettings}
+                lastSavedAt={siteSettings.aiBotPromptLastSavedAt}
+                onSaveAll={handleSaveSettings}
+                onCancelChanges={() => {
+                  const next = buildSettingsDraft(siteSettings);
+                  setDraft(next);
+                  setSavedSnapshot(JSON.stringify(next));
+                }}
+                onRunConnectionTest={handleRunConnectionTest}
+                testingConnection={testingConnection}
+                loadingOverview={loadingOverview}
+                onNavigateToIntegration={onNavigateToIntegration}
+                onRefreshOverview={loadOverview}
+                testDataCounts={testDataCounts}
+                purgingTestData={purgingTestData}
+                onPurgeAllTestData={handlePurgeAllTestData}
+                onActivateEngine={handleActivateEngine}
+                activatingEngineId={activatingEngineId}
+                onToggleEngineEnabled={handleToggleEngineEnabled}
+                togglingEngineKey={togglingEngineKey}
+                onDeleteEngineConnection={handleDeleteEngineConnection}
+                onSaveReplyKeyPool={handleSaveReplyKeyPool}
+                onSaveMessengerButtons={handleSaveMessengerButtons}
+              />
+            )}
+
+            {settingsSubSection === 'negotiation' && (
+              <ChatBotNegotiationPanel
+                siteSettings={siteSettings}
+                products={products}
+                coupons={coupons}
+                orders={orders}
+                onSaveNegotiationSettings={handleSaveNegotiationSettings}
+                onUpdateProduct={onUpdateProduct}
+                onAddCoupon={onAddCoupon}
+                onUpdateCoupon={onUpdateCoupon}
+                onDeleteCoupon={onDeleteCoupon}
+              />
+            )}
+
+            {settingsSubSection === 'rules' && (
+              <ChatBotRuleMatrixPanel
+                rules={rules}
+                ruleStats={overview?.ruleStats || {}}
+                orderFlow={orderFlow}
+                siteSettings={siteSettings}
+                products={products}
+                orders={orders}
+                currentStaff={currentStaff}
+                currentRole={currentRole}
+                activeBrain={activeBrain}
+                quickReplies={quickReplies}
+                onSaveQuickReplies={handleSaveQuickReplies}
+                toneConfig={toneConfig}
+                onSaveToneConfig={handleSaveToneConfig}
+                commentRules={commentRules}
+                onSaveCommentRules={handleSaveCommentRules}
+                focusSection={requestedRulesSection}
+                onFocusSectionHandled={() => setRequestedRulesSection(null)}
+                onUpdateRules={handleUpdateRules}
+                onUpdateOrderFlow={handleUpdateOrderFlow}
+                onSaveOrderFlow={handleSaveOrderFlow}
+                savingOrderFlow={savingOrderFlow}
+                onCreateTestOrder={
+                  onAddOrder
+                    ? async (ord) => {
+                        const res = await onAddOrder(ord);
+                        return res;
+                      }
+                    : undefined
+                }
+                onRefreshOverview={loadOverview}
+              />
+            )}
           </div>
         )}
 
@@ -1589,55 +1869,6 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
             )}
           </div>
         )}
-
-          {activeSubTab === 'negotiation' && (
-            <ChatBotNegotiationPanel
-              siteSettings={siteSettings}
-              products={products}
-              coupons={coupons}
-              orders={orders}
-              onSaveNegotiationSettings={handleSaveNegotiationSettings}
-              onUpdateProduct={onUpdateProduct}
-              onAddCoupon={onAddCoupon}
-              onUpdateCoupon={onUpdateCoupon}
-              onDeleteCoupon={onDeleteCoupon}
-            />
-          )}
-
-          {activeSubTab === 'rules' && (
-            <ChatBotRuleMatrixPanel
-              rules={rules}
-              ruleStats={overview?.ruleStats || {}}
-              orderFlow={orderFlow}
-              siteSettings={siteSettings}
-              products={products}
-              orders={orders}
-              currentStaff={currentStaff}
-              currentRole={currentRole}
-              activeBrain={activeBrain}
-              quickReplies={quickReplies}
-              onSaveQuickReplies={handleSaveQuickReplies}
-              toneConfig={toneConfig}
-              onSaveToneConfig={handleSaveToneConfig}
-              commentRules={commentRules}
-              onSaveCommentRules={handleSaveCommentRules}
-              focusSection={requestedRulesSection}
-              onFocusSectionHandled={() => setRequestedRulesSection(null)}
-              onUpdateRules={handleUpdateRules}
-              onUpdateOrderFlow={handleUpdateOrderFlow}
-              onSaveOrderFlow={handleSaveOrderFlow}
-              savingOrderFlow={savingOrderFlow}
-              onCreateTestOrder={
-                onAddOrder
-                  ? async (ord) => {
-                      const res = await onAddOrder(ord);
-                      return res;
-                    }
-                  : undefined
-              }
-              onRefreshOverview={loadOverview}
-            />
-          )}
       </Suspense>
 
       {/* Unsaved Settings Leave Confirmation Modal (§3) */}
@@ -1656,7 +1887,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                 <button
                   type="button"
                   onClick={() => setPendingTabSwitch(null)}
-                  className="h-9 px-3.5 rounded-lg border border-slate-200 text-xs font-semibold cursor-pointer"
+                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   থাকুন
                 </button>
@@ -1668,7 +1899,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                     setSavedSnapshot(JSON.stringify(next));
                     const target = pendingTabSwitch;
                     setPendingTabSwitch(null);
-                    setActiveSubTab(target);
+                    applyPendingNavigation(target);
                   }}
                   className="h-9 px-3.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer"
                 >
@@ -1680,7 +1911,7 @@ export const AdminChatBot: React.FC<AdminChatBotProps> = ({
                     const target = pendingTabSwitch;
                     await handleSaveSettings();
                     setPendingTabSwitch(null);
-                    setActiveSubTab(target);
+                    applyPendingNavigation(target);
                   }}
                   className="h-9 px-3.5 rounded-lg bg-[#0F766E] hover:bg-[#0D625B] text-white text-xs font-semibold cursor-pointer"
                 >

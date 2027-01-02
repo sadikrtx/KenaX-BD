@@ -365,7 +365,9 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   // Public lightweight status for sidebar gate & storefront active brain resolution (ZERO secrets)
   app.get('/api/ai-brains/status', (_req, res) => {
     try {
-      const brains = store.listBrains();
+      const brains = store
+        .listBrains()
+        .filter((b) => b.id !== 'ai-setup-photo-vision' && !b.id.startsWith('ai-setup-reply-pool-'));
       const connected = brains.filter((b) => b.isConnected);
       const active = connected[0] || null;
       res.json({
@@ -397,7 +399,9 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   // Admin full masked list (no raw keys ever returned!)
   app.get('/api/admin/ai-brains', requireAuthenticatedStaff, (_req, res) => {
     try {
-      const brains = store.listBrains();
+      const brains = store
+        .listBrains()
+        .filter((b) => b.id !== 'ai-setup-photo-vision' && !b.id.startsWith('ai-setup-reply-pool-'));
       res.json({ brains });
     } catch (err: any) {
       res.status(500).json({ error: 'AI ব্রেইন তালিকা লোড ব্যর্থ', details: err.message });
@@ -1173,7 +1177,9 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
   app.get('/api/admin/chatbot/overview', requireAuthenticatedStaff, (req, res) => {
     try {
       const cleanup = store.runRetentionCleanup();
-      const brains = store.listBrains();
+      const brains = store
+        .listBrains()
+        .filter((b) => b.id !== 'ai-setup-photo-vision' && !b.id.startsWith('ai-setup-reply-pool-'));
       const connectedBrains = brains.filter((b) => b.isConnected);
       const fromYmd = typeof req.query.from === 'string' ? req.query.from : undefined;
       const toYmd = typeof req.query.to === 'string' ? req.query.to : undefined;
@@ -1862,6 +1868,94 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           ...(body.engineEnabled && typeof body.engineEnabled === 'object'
             ? { engineEnabled: body.engineEnabled }
             : {}),
+          ...(Array.isArray(body.replyKeyPool)
+            ? {
+                replyKeyPool: body.replyKeyPool
+                  .filter((item: any) => {
+                    const s = String(item?.slot || item?.id || '').trim();
+                    return (
+                      s === 'gemini' ||
+                      s === 'kenax_default' ||
+                      /^replyPool(10|[1-9])$/.test(s)
+                    );
+                  })
+                  .map((item: any) => {
+                    const s = String(item?.slot || item?.id || '').trim();
+                    return {
+                      id: s,
+                      slot: s,
+                      label: String(item?.label || '').trim().slice(0, 60) || s,
+                      enabled: item?.enabled !== false,
+                      model:
+                        typeof item?.model === 'string' && item.model.trim()
+                          ? item.model.trim().slice(0, 80)
+                          : 'gemini-4-hydrogen',
+                      ...(typeof item?.createdAt === 'string' ? { createdAt: item.createdAt } : {}),
+                      ...(typeof item?.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+                    };
+                  }),
+              }
+            : {}),
+          ...(body.messengerButtons && typeof body.messengerButtons === 'object'
+            ? {
+                messengerButtons: {
+                  iceBreakersEnabled: body.messengerButtons.iceBreakersEnabled !== false,
+                  iceBreakers: Array.isArray(body.messengerButtons.iceBreakers)
+                    ? body.messengerButtons.iceBreakers.slice(0, 4).map((item: any, idx: number) => ({
+                        id: String(item?.id || `ib-${idx + 1}`).trim().slice(0, 64),
+                        question: String(item?.question || '').trim().slice(0, 80),
+                        enabled: item?.enabled !== false,
+                        replyMode: item?.replyMode === 'ai' ? 'ai' : 'fixed',
+                        fixedReply: String(item?.fixedReply || '').trim().slice(0, 640),
+                        payload: String(item?.payload || `IB_${idx + 1}`).trim().slice(0, 80),
+                      }))
+                    : [],
+                  quickRepliesEnabled: body.messengerButtons.quickRepliesEnabled !== false,
+                  quickReplies: Array.isArray(body.messengerButtons.quickReplies)
+                    ? body.messengerButtons.quickReplies.slice(0, 10).map((item: any, idx: number) => ({
+                        id: String(item?.id || `qr-${idx + 1}`).trim().slice(0, 64),
+                        label: String(item?.label || '').trim().slice(0, 30),
+                        enabled: item?.enabled !== false,
+                        payload: String(item?.payload || `QR_${idx + 1}`).trim().slice(0, 80),
+                        ...(item?.isDefault ? { isDefault: true } : {}),
+                      }))
+                    : [],
+                  persistentMenuEnabled: body.messengerButtons.persistentMenuEnabled !== false,
+                  persistentMenu: Array.isArray(body.messengerButtons.persistentMenu)
+                    ? body.messengerButtons.persistentMenu.slice(0, 5).map((item: any, idx: number) => ({
+                        id: String(item?.id || `pm-${idx + 1}`).trim().slice(0, 64),
+                        title: String(item?.title || '').trim().slice(0, 30),
+                        url: String(item?.url || '').trim().slice(0, 300),
+                        enabled: item?.enabled !== false,
+                      }))
+                    : [],
+                  ...(typeof body.messengerButtons.updatedAt === 'string'
+                    ? { updatedAt: body.messengerButtons.updatedAt }
+                    : {}),
+                  ...(typeof body.messengerButtons.updatedBy === 'string'
+                    ? { updatedBy: body.messengerButtons.updatedBy }
+                    : {}),
+                  messengerSyncStatus:
+                    body.messengerButtons.messengerSyncStatus === 'synced' ||
+                    body.messengerButtons.messengerSyncStatus === 'out_of_sync' ||
+                    body.messengerButtons.messengerSyncStatus === 'error'
+                      ? body.messengerButtons.messengerSyncStatus
+                      : 'not_synced',
+                  messengerSyncedAt:
+                    typeof body.messengerButtons.messengerSyncedAt === 'string'
+                      ? body.messengerButtons.messengerSyncedAt
+                      : null,
+                  messengerSyncError:
+                    typeof body.messengerButtons.messengerSyncError === 'string'
+                      ? body.messengerButtons.messengerSyncError
+                      : null,
+                  messengerSyncedConfigHash:
+                    typeof body.messengerButtons.messengerSyncedConfigHash === 'string'
+                      ? body.messengerButtons.messengerSyncedConfigHash
+                      : null,
+                },
+              }
+            : {}),
         },
       });
     } catch (err: any) {
@@ -2049,7 +2143,28 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       brainProvider: 'openai_compatible',
       label: 'XADIK AI',
     },
+    photoVision: {
+      id: 'ai-setup-photo-vision',
+      brainProvider: 'gemini_api',
+      label: 'Photo Recognition (Vision Only)',
+    },
+    ...Object.fromEntries(
+      Array.from({ length: 10 }, (_, idx) => {
+        const n = idx + 1;
+        return [
+          `replyPool${n}`,
+          {
+            id: `ai-setup-reply-pool-${n}`,
+            brainProvider: 'gemini_api' as const,
+            label: `Reply Key Pool ${n}`,
+          },
+        ];
+      })
+    ),
   };
+  const PHOTO_VISION_SLOT = 'photoVision';
+  const PHOTO_VISION_BRAIN_ID = 'ai-setup-photo-vision';
+  const isReplyPoolSlot = (key: string): boolean => /^replyPool(10|[1-9])$/.test(key);
 
   function validateSafeExternalEndpoint(raw: unknown): string | undefined {
     if (typeof raw !== 'string') return undefined;
@@ -2164,7 +2279,11 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
     }
 
     try {
-      if (params.providerKey === 'gemini') {
+      if (
+        params.providerKey === 'gemini' ||
+        params.providerKey === PHOTO_VISION_SLOT ||
+        isReplyPoolSlot(params.providerKey)
+      ) {
         const modelName = params.model || 'gemini-4-hydrogen';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
         const resp = await fetch(url, {
@@ -2198,7 +2317,18 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
           return { ok: false, message: msg, latencyMs: Date.now() - start, engineLabel };
         }
         const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'OK';
-        return { ok: true, reply, message: `Connected to Google Gemini (${modelName})`, latencyMs: Date.now() - start, engineLabel };
+        return {
+          ok: true,
+          reply,
+          message:
+            params.providerKey === PHOTO_VISION_SLOT
+              ? `ছবি চেনার কী সফলভাবে কাজ করছে (${modelName})`
+              : isReplyPoolSlot(params.providerKey)
+                ? `রিপ্লাই কী সফলভাবে কাজ করছে (${modelName})`
+                : `Connected to Google Gemini (${modelName})`,
+          latencyMs: Date.now() - start,
+          engineLabel,
+        };
       }
 
       if (params.providerKey === 'anthropic') {
@@ -2275,7 +2405,12 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
         const directMatch = brains.find((b) => b.id === meta.id);
         const geminiFallback =
           key === 'kenax_default' && (!directMatch || !directMatch.hasKey)
-            ? brains.find((b) => b.id === 'ai-setup-gemini' || b.provider === 'gemini_api')
+            ? brains.find(
+                (b) =>
+                  b.id !== PHOTO_VISION_BRAIN_ID &&
+                  !b.id.startsWith('ai-setup-reply-pool-') &&
+                  (b.id === 'ai-setup-gemini' || b.provider === 'gemini_api')
+              )
             : undefined;
         const match = directMatch?.hasKey ? directMatch : geminiFallback || directMatch;
         const envVal = meta.envKey ? String(process.env[meta.envKey] || '').trim() : '';
@@ -2384,8 +2519,27 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       if (!meta) return res.status(400).json({ ok: false, message: 'Invalid AI provider.' });
 
       const savedKey = store.getBrainSecretKey(meta.id);
-      const envKey = meta.envKey ? String(process.env[meta.envKey] || '').trim() : '';
+      const envKey =
+        !isReplyPoolSlot(providerKey) && providerKey !== PHOTO_VISION_SLOT && meta.envKey
+          ? String(process.env[meta.envKey] || '').trim()
+          : '';
       const resolvedKey = inlineKey || savedKey || envKey;
+      if (providerKey === PHOTO_VISION_SLOT && !resolvedKey) {
+        return res.json({
+          ok: false,
+          message: 'ছবি চেনার কী দেওয়া হয়নি',
+          latencyMs: 0,
+          engineLabel: meta.label,
+        });
+      }
+      if (isReplyPoolSlot(providerKey) && !resolvedKey) {
+        return res.json({
+          ok: false,
+          message: 'এই স্লটে কোনো API কী সংরক্ষিত নেই',
+          latencyMs: 0,
+          engineLabel: meta.label,
+        });
+      }
 
       const result = await runProviderProbe({
         providerKey,
@@ -2435,6 +2589,12 @@ export function mountChatBotAndAiBrainRoutes(deps: MountChatBotRoutesDeps) {
       const question = String(req.body?.question || '').trim();
       if (!question) return res.status(400).json({ ok: false, reply: 'Please enter a test question.' });
       const providerKey = String(req.body?.provider || 'kenax_default').trim();
+      if (providerKey === PHOTO_VISION_SLOT) {
+        return res.status(400).json({
+          ok: false,
+          reply: 'ছবি চেনার কী শুধু ছবি চেনার জন্য ব্যবহার হবে, reply-তে না',
+        });
+      }
       const model = String(req.body?.model || '').trim();
       const systemPrompt = typeof req.body?.systemPrompt === 'string' ? req.body.systemPrompt.slice(0, 4000) : '';
       const knowledgeBase = typeof req.body?.knowledgeBase === 'string' ? req.body.knowledgeBase.slice(0, 6000) : '';

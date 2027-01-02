@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import {
   Award,
   Bell,
+  Bot,
   Boxes,
   Building2,
   Calculator,
@@ -122,9 +123,9 @@ export const ADMIN_NAV_SECTION_DEFS: CanonicalSectionDef[] = [
       },
       {
         id: 'chat-bot',
-        labelBn: 'চ্যাট',
-        labelEn: 'Chat',
-        searchKeywords: 'চ্যাট ইনবক্স চ্যাটবট chat inbox chatbot muse ai assistant',
+        labelBn: 'ইনবক্স',
+        labelEn: 'Inbox',
+        searchKeywords: 'ইনবক্স চ্যাট মেসেজ chat inbox messages conversation',
         icon: MessageSquare,
         requiredPermission: 'chatbot.ai',
         gatedKey: 'chatBot',
@@ -419,6 +420,15 @@ export const ADMIN_NAV_SECTION_DEFS: CanonicalSectionDef[] = [
     titleEn: 'AUTOMATION',
     icon: Zap,
     items: [
+      {
+        id: 'chat-bot-management',
+        labelBn: 'বট ব্যবস্থাপনা',
+        labelEn: 'Bot Management',
+        searchKeywords: 'বট ব্যবস্থাপনা চ্যাটবট সেটিংস দরদাম রুল মেমরি জ্ঞান ভান্ডার উত্তর হয়নি বটের অর্ডার bot management chatbot settings',
+        icon: Bot,
+        requiredPermission: 'chatbot.ai',
+        gatedKey: 'chatBot',
+      },
       {
         id: 'telegram-bot',
         labelBn: 'Telegram বট',
