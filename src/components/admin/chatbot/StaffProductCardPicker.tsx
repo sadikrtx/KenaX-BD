@@ -33,6 +33,7 @@ export interface StaffProductCardPickerProps {
   products: Product[];
   coupons?: Coupon[];
   siteSettings?: SiteSettings;
+  channel?: string | null;
   channelSupported: boolean;
   loading?: boolean;
   catalogError?: string | null;
@@ -99,6 +100,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
   products,
   coupons = [],
   siteSettings,
+  channel = null,
   channelSupported,
   loading = false,
   catalogError = null,
@@ -288,7 +290,7 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                 এই চ্যানেলে কার্ড পাঠানো যাবে না
               </p>
               <p className="text-[12.5px] text-[#64748B] dark:text-slate-400 leading-relaxed max-w-[280px]">
-                শুধুমাত্র Messenger এবং ওয়েবসাইট চ্যাটে পণ্য বা অফার কার্ড পাঠানো যায়।
+                শুধুমাত্র Messenger, WhatsApp এবং ওয়েবসাইট চ্যাটে পণ্য বা অফার কার্ড পাঠানো যায়।
               </p>
             </div>
             <button
@@ -341,6 +343,14 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                   <span>অফার</span>
                 </button>
               </div>
+              {channel === 'whatsapp' && (
+                <p
+                  data-testid="whatsapp-picker-carousel-note"
+                  className="mt-2 px-2.5 py-1.5 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/60 text-[11px] leading-snug text-emerald-800 dark:text-emerald-200"
+                >
+                  WhatsApp-এ ক্যারোসেল নেই — প্রতিটি পণ্য একে একে ছবি কার্ড ও “অর্ডার করুন” বাটন হিসেবে যাবে। ক্যাটালগ সংযুক্ত থাকলে আসল ক্যাটালগ প্রোডাক্ট মেসেজ যাবে।
+                </p>
+              )}
             </div>
 
             {activeTab === 'offers' ? (
@@ -430,10 +440,24 @@ export const StaffProductCardPicker: React.FC<StaffProductCardPickerProps> = ({
                       {selectedOfferItem && (
                         <div className="pt-2 space-y-1.5" data-testid="offer-picker-preview">
                           <p className="text-[11px] font-semibold text-[#64748B] dark:text-slate-400 px-0.5">
-                            Messenger কার্ড প্রিভিউ
+                            {channel === 'whatsapp'
+                              ? 'WhatsApp কার্ড প্রিভিউ'
+                              : channel === 'website'
+                                ? 'ওয়েবসাইট কার্ড প্রিভিউ'
+                                : 'Messenger কার্ড প্রিভিউ'}
                           </p>
                           <div className="flex justify-center">
-                            <ChatOfferCard card={selectedOfferItem.snapshot} mode="preview" />
+                            <ChatOfferCard
+                              card={selectedOfferItem.snapshot}
+                              mode="preview"
+                              channel={
+                                channel === 'whatsapp'
+                                  ? 'whatsapp'
+                                  : channel === 'website'
+                                    ? 'website'
+                                    : 'messenger'
+                              }
+                            />
                           </div>
                         </div>
                       )}

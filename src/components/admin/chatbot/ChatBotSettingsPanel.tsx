@@ -68,6 +68,7 @@ import { IntegrationLogo } from '../integrations/IntegrationLogo';
 import { PhotoVisionKeySection } from './PhotoVisionKeySection';
 import { ReplyKeyPoolSection } from './ReplyKeyPoolSection';
 import { MessengerButtonsSection } from './MessengerButtonsSection';
+import { WhatsAppCatalogStatusCard } from './WhatsAppCatalogStatusCard';
 
 export interface ChatBotSettingsDraft {
   aiBotEnabled: boolean;
@@ -2212,6 +2213,9 @@ export const ChatBotSettingsPanel: React.FC<ChatBotSettingsPanelProps> = ({
               onSave={onSaveMessengerButtons}
             />
           )}
+
+          {/* 2D. WHATSAPP CATALOG STATUS — Honest connection status + one-step guidance */}
+          <WhatsAppCatalogStatusCard onNavigateToIntegration={onNavigateToIntegration} />
 
           {/* 3. BOTTOM SECTIONS — Visually distinct from Engines (Sound/Handover, Store Info, Danger Purge) */}
           <section className="space-y-3 pt-1" aria-label="অতিরিক্ত বট সেটিংস">

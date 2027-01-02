@@ -21,7 +21,7 @@ interface ChatProductCardRowProps {
   externalCartAddedId?: string | null;
   activeProductIds?: string[];
   orderFormConvId?: string;
-  orderFormChannel?: 'messenger' | 'website';
+  orderFormChannel?: 'messenger' | 'website' | 'whatsapp';
   className?: string;
 }
 

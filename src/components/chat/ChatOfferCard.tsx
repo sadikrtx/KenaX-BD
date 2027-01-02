@@ -9,7 +9,7 @@ interface ChatOfferCardProps {
   card: ChatOfferCardSnapshot;
   mode?: 'preview' | 'admin' | 'storefront';
   conversationId?: string;
-  channel?: 'messenger' | 'website';
+  channel?: 'messenger' | 'website' | 'whatsapp';
   onOrderOffer?: (card: ChatOfferCardSnapshot) => void;
   className?: string;
 }

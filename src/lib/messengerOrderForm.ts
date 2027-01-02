@@ -13,7 +13,7 @@ export interface OrderFormQueryParams {
   qty: number;
   coupon?: string;
   conv?: string;
-  channel: 'messenger' | 'website';
+  channel: 'messenger' | 'website' | 'whatsapp';
   src?: string;
 }
 
@@ -25,7 +25,7 @@ export interface BuildOrderFormUrlInput {
   qty?: number;
   coupon?: string;
   conv?: string;
-  channel?: 'messenger' | 'website';
+  channel?: 'messenger' | 'website' | 'whatsapp';
   src?: string;
 }
 
@@ -55,7 +55,7 @@ export function buildOrderFormUrl(
   if (input.conv && String(input.conv).trim()) {
     params.set('conv', String(input.conv).trim());
   }
-  if (input.channel === 'messenger' || input.channel === 'website') {
+  if (input.channel === 'messenger' || input.channel === 'website' || input.channel === 'whatsapp') {
     params.set('channel', input.channel);
   }
   if (input.src && String(input.src).trim()) {
@@ -92,7 +92,8 @@ export function parseOrderFormParams(search: string): OrderFormQueryParams {
   const conv =
     String(p.get('conv') || p.get('conversationId') || p.get('ref') || '').trim() || undefined;
   const rawCh = String(p.get('channel') || '').trim().toLowerCase();
-  const channel: 'messenger' | 'website' = rawCh === 'website' ? 'website' : 'messenger';
+  const channel: 'messenger' | 'website' | 'whatsapp' =
+    rawCh === 'whatsapp' ? 'whatsapp' : rawCh === 'website' ? 'website' : 'messenger';
   const src = String(p.get('src') || '').trim() || undefined;
 
   return { product, variant, color, size, qty, coupon, conv, channel, src };

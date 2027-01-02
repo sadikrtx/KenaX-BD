@@ -200,7 +200,7 @@ async function run() {
   // 5. Unsupported channel rejects without calling fetch
   await assert.rejects(
     () =>
-      sendStaffOfferCard(convId, 'whatsapp', items[0].snapshot, {
+      sendStaffOfferCard(convId, 'instagram', items[0].snapshot, {
         staffName: 'Sadik',
       }),
     /এই চ্যানেলে কার্ড পাঠানো যাবে না/

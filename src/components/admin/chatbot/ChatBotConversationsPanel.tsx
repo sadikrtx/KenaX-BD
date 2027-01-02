@@ -2840,8 +2840,12 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
     }
 
     const targetConvId = activeConv.id;
-    const channelParam: 'messenger' | 'website' =
-      convChannel === 'website' ? 'website' : 'messenger';
+    const channelParam: 'messenger' | 'website' | 'whatsapp' =
+      convChannel === 'whatsapp'
+        ? 'whatsapp'
+        : convChannel === 'website'
+          ? 'website'
+          : 'messenger';
     const origin =
       typeof window !== 'undefined' ? window.location.origin : '';
     const formUrl = buildOrderFormUrl(
@@ -4604,7 +4608,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                                   mode="admin"
                                   orderFormConvId={activeConv?.id}
                                   orderFormChannel={
-                                    activeChForThread === 'website' ? 'website' : 'messenger'
+                                    activeChForThread === 'whatsapp'
+                                      ? 'whatsapp'
+                                      : activeChForThread === 'website'
+                                        ? 'website'
+                                        : 'messenger'
                                   }
                                   className="max-w-full"
                                 />
@@ -4626,7 +4634,11 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                                     mode="admin"
                                     conversationId={activeConv?.id}
                                     channel={
-                                      activeChForThread === 'website' ? 'website' : 'messenger'
+                                      activeChForThread === 'whatsapp'
+                                        ? 'whatsapp'
+                                        : activeChForThread === 'website'
+                                          ? 'website'
+                                          : 'messenger'
                                     }
                                   />
                                 ))}
@@ -4924,6 +4936,7 @@ export const ChatBotConversationsPanel: React.FC<ChatBotConversationsPanelProps>
                       products={pickerCatalogProducts}
                       coupons={coupons}
                       siteSettings={siteSettings}
+                      channel={activeConv ? resolveConversationChannel(activeConv) : undefined}
                       channelSupported={Boolean(
                         activeConv &&
                           isStaffProductCardChannelSupported(

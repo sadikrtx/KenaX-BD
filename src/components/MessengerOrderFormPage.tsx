@@ -320,7 +320,17 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
       const areaLabel = area === 'inside_dhaka' ? 'ঢাকার ভেতরে' : 'ঢাকার বাইরে';
       const variantLabel = [selectedColor, selectedSize].filter(Boolean).join(' / ');
       const channelLabel =
-        queryParams.channel === 'messenger' ? 'Messenger Webview' : 'Website Chat';
+        queryParams.channel === 'whatsapp'
+          ? 'WhatsApp Webview'
+          : queryParams.channel === 'messenger'
+            ? 'Messenger Webview'
+            : 'Website Chat';
+      const sourceBotKey =
+        queryParams.channel === 'whatsapp'
+          ? 'whatsapp_webview'
+          : queryParams.channel === 'messenger'
+            ? 'messenger_webview'
+            : 'web_chat_form';
 
       // Create PayVerify session BEFORE saving order if advance/full payment chosen and gateway available
       let createdSession: PayVerifyCheckoutSessionResponse | null = null;
@@ -418,7 +428,7 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
         createdAt: nowIso,
         isAiBotOrder: true,
         orderSource: 'chatbot',
-        sourceBot: queryParams.channel === 'messenger' ? 'messenger_webview' : 'web_chat_form',
+        sourceBot: sourceBotKey,
         sourceBotLabel: channelLabel,
         ...(queryParams.conv ? { botConversationId: queryParams.conv } : {}),
         isTest: isPreviewEnvironment() ? true : undefined,
@@ -449,7 +459,7 @@ export const MessengerOrderFormPage: React.FC<MessengerOrderFormPageProps> = ({
         conversationId: queryParams.conv || `mv-${finalOrderId}`,
         botId: 'messenger_webview',
         botName: channelLabel,
-        sourceBot: queryParams.channel === 'messenger' ? 'messenger_webview' : 'web_chat_form',
+        sourceBot: sourceBotKey,
         sourceBotLabel: channelLabel,
         totalAmount: pricing.totalAmount,
         customerPhone: cleanPhone,

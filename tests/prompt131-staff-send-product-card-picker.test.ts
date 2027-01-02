@@ -59,7 +59,8 @@ async function run() {
   assert.equal(MAX_STAFF_PRODUCT_CARDS, 6);
   assert.equal(isStaffProductCardChannelSupported('messenger'), true);
   assert.equal(isStaffProductCardChannelSupported('website'), true);
-  for (const unsupported of ['whatsapp', 'instagram', 'tiktok', 'comments', 'other', '', null, undefined]) {
+  assert.equal(isStaffProductCardChannelSupported('whatsapp'), true);
+  for (const unsupported of ['instagram', 'tiktok', 'comments', 'other', '', null, undefined]) {
     assert.equal(isStaffProductCardChannelSupported(unsupported as any), false);
   }
 
@@ -95,7 +96,7 @@ async function run() {
 
   await assert.rejects(
     () =>
-      sendStaffProductCards(baseConvId, 'whatsapp', ['p1'], {
+      sendStaffProductCards(baseConvId, 'instagram', ['p1'], {
         staffName: 'Sadik',
       }),
     /এই চ্যানেলে কার্ড পাঠানো যাবে না/

@@ -174,7 +174,7 @@ async function run() {
     () =>
       sendStaffOrderForm(
         convId,
-        'whatsapp',
+        'instagram',
         { id: 'p1', name: 'Watch', formUrl: url },
         { staffName: 'Sadik' }
       ),

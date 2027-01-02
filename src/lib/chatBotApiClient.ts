@@ -77,12 +77,12 @@ export const STAFF_PRODUCT_CARD_ENDPOINT = '/api/admin/chatbot/staff-product-car
 export const STAFF_OFFER_CARD_ENDPOINT = '/api/admin/chatbot/staff-offer-card';
 export const STAFF_ORDER_FORM_ENDPOINT = '/api/admin/chatbot/staff-order-form';
 export const MAX_STAFF_PRODUCT_CARDS = 6;
-export type StaffProductCardChannel = 'messenger' | 'website';
+export type StaffProductCardChannel = 'messenger' | 'website' | 'whatsapp';
 
 export function isStaffProductCardChannelSupported(
   channel?: string | null
 ): channel is StaffProductCardChannel {
-  return channel === 'messenger' || channel === 'website';
+  return channel === 'messenger' || channel === 'website' || channel === 'whatsapp';
 }
 
 export class HttpStatusError extends Error {
@@ -1376,17 +1376,22 @@ export async function sendStaffOfferCard(
     const backendFailed =
       data?.ok === false ||
       data?.messengerSend?.ok === false ||
+      data?.whatsappSend?.ok === false ||
       returnedMsg?.deliveryStatus === 'failed';
 
     if (backendFailed) {
       const failErr = String(
-        data?.messengerSend?.error ||
+        data?.whatsappSend?.error ||
+          data?.messengerSend?.error ||
+          returnedMsg?.whatsappError ||
           returnedMsg?.messengerError ||
           data?.message ||
           data?.error ||
-          (channel === 'messenger'
-            ? 'Messenger-এ অফার কার্ড পাঠানো যায়নি'
-            : 'অফার কার্ড পাঠানো যায়নি')
+          (channel === 'whatsapp'
+            ? 'WhatsApp-এ অফার কার্ড পাঠানো যায়নি'
+            : channel === 'messenger'
+              ? 'Messenger-এ অফার কার্ড পাঠানো যায়নি'
+              : 'অফার কার্ড পাঠানো যায়নি')
       ).trim();
       throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
     }
@@ -1703,17 +1708,22 @@ export async function sendStaffOrderForm(
     const backendFailed =
       data?.ok === false ||
       data?.messengerSend?.ok === false ||
+      data?.whatsappSend?.ok === false ||
       returnedMsg?.deliveryStatus === 'failed';
 
     if (backendFailed) {
       const failErr = String(
-        data?.messengerSend?.error ||
+        data?.whatsappSend?.error ||
+          data?.messengerSend?.error ||
+          returnedMsg?.whatsappError ||
           returnedMsg?.messengerError ||
           data?.message ||
           data?.error ||
-          (channel === 'messenger'
-            ? 'Messenger-এ অর্ডার ফর্ম পাঠানো যায়নি'
-            : 'অর্ডার ফর্ম পাঠানো যায়নি')
+          (channel === 'whatsapp'
+            ? 'WhatsApp-এ অর্ডার ফর্ম পাঠানো যায়নি'
+            : channel === 'messenger'
+              ? 'Messenger-এ অর্ডার ফর্ম পাঠানো যায়নি'
+              : 'অর্ডার ফর্ম পাঠানো যায়নি')
       ).trim();
       throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
     }
@@ -1935,17 +1945,22 @@ export async function sendStaffProductCards(
     const backendFailed =
       data?.ok === false ||
       data?.messengerSend?.ok === false ||
+      data?.whatsappSend?.ok === false ||
       returnedMsg?.deliveryStatus === 'failed';
 
     if (backendFailed) {
       const failErr = String(
-        data?.messengerSend?.error ||
+        data?.whatsappSend?.error ||
+          data?.messengerSend?.error ||
+          returnedMsg?.whatsappError ||
           returnedMsg?.messengerError ||
           data?.message ||
           data?.error ||
-          (channel === 'messenger'
-            ? 'Messenger-এ পণ্য কার্ড পাঠানো যায়নি'
-            : 'পণ্য কার্ড পাঠানো যায়নি')
+          (channel === 'whatsapp'
+            ? 'WhatsApp-এ পণ্য কার্ড পাঠানো যায়নি'
+            : channel === 'messenger'
+              ? 'Messenger-এ পণ্য কার্ড পাঠানো যায়নি'
+              : 'পণ্য কার্ড পাঠানো যায়নি')
       ).trim();
       throw createHttpStatusError(failErr, res.status >= 400 ? res.status : 502);
     }
