@@ -15,7 +15,7 @@ import { writeTestProductImageMedia, writeTestChatMedia, readTestChatMedia, upda
 
 const ENC_PREFIX = 'enc:v1:';
 const GRAPH = 'https://graph.facebook.com/v20.0';
-const COMMENT_RETRY_VERSION = 'comment-retry-v65-engine-off-skip-rotation-20270101';
+const COMMENT_RETRY_VERSION = 'comment-retry-v66-staff-card-offer-order-form-20270102';
 // v52: NEVER store inlineData (photo base64) in conversations store — it
 // bloated the store doc, save failed silently, admin showed photo
 // unavailable. inlineData is vision-only, in-memory.
@@ -466,6 +466,31 @@ export async function sendMessengerProductCards(env, kvPrefix, psid, cards, fetc
     if (data?.message_id) await rememberMidProduct(env, kvPrefix, String(data.message_id), picked);
     return { ok: true, messageId: String(data?.message_id || ''), count: elements.length };
   } catch (e) { return { ok: false, count: elements.length, error: 'graph_unreachable' }; }
+}
+
+
+// v66 staff offer/order-form card: one generic-template element, dedupe claim first.
+export async function sendMessengerGenericCard(env, kvPrefix, psid, element, fetchImpl = fetch, opts = {}) {
+  if (!String(kvPrefix || '').startsWith('test')) return { ok: false, skipped: true, error: 'production_untouched' };
+  if (!psid || !element?.title) return { ok: false, error: 'no_card' };
+  const dedupeKey = opts.dedupeKey ? `${kvPrefix}messenger_generic_card:${opts.dedupeKey}` : '';
+  if (dedupeKey && env?.INTEGRATIONS_KV) {
+    if (await env.INTEGRATIONS_KV.get(dedupeKey).catch(() => null)) return { ok: true, skipped: true, duplicate: true, count: 1 };
+    await env.INTEGRATIONS_KV.put(dedupeKey, 'pending', { expirationTtl: 604800 }).catch(() => {});
+  }
+  const cfg = await loadMessengerConfig(env, kvPrefix);
+  if (!cfg?.pageAccessToken) return { ok: false, error: 'messenger_not_configured' };
+  try {
+    const resp = await fetchImpl(`${GRAPH}/me/messages?access_token=${encodeURIComponent(cfg.pageAccessToken)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipient: { id: String(psid) }, messaging_type: 'RESPONSE',
+        message: { attachment: { type: 'template', payload: { template_type: 'generic', image_aspect_ratio: 'horizontal', sharable: false, elements: [element] } } } }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) return { ok: false, error: String(data?.error?.message || ('Graph HTTP ' + resp.status)).slice(0, 220), errorCode: data?.error?.code || resp.status, errorSubcode: data?.error?.error_subcode || 0 };
+    if (dedupeKey && env?.INTEGRATIONS_KV) await env.INTEGRATIONS_KV.put(dedupeKey, '1', { expirationTtl: 604800 }).catch(() => {});
+    return { ok: true, messageId: String(data?.message_id || ''), count: 1 };
+  } catch { return { ok: false, error: 'graph_unreachable' }; }
 }
 
 // Same comment can be stored under either Page id form (1536.._x /

@@ -90,7 +90,7 @@ import {
   upsertKnowledgeItem,
   writeActiveEngine,
 } from './chatbot-stores.js';
-import { sendCommentReply, sendMessengerProductCards, sendMessengerText } from './messenger-routes.js';
+import { sendCommentReply, sendMessengerGenericCard, sendMessengerProductCards, sendMessengerText } from './messenger-routes.js';
 
 export { getChatConversationsKvKey, normalizeAiProvider, resolveEnvBucket };
 
@@ -1715,9 +1715,13 @@ export async function handleAiAndChatRoutes({
       // while XADIK was connected. Memory/knowledge/unanswered routes
       // get the same TEST-origin fallback; production bearer unchanged.
       const isMemoryKnowledge = /^\/api\/admin\/chatbot\/(memory|knowledge|unanswered)(\/|$)/.test(pathname);
+      // v66 staff card/offer/order-form (TEST only): same staff-session
+      // fallback; without it picker send 401'd missing_bearer, no card.
+      const isStaffCard = request.method === 'POST'
+        && /^\/api\/admin\/chatbot\/staff-(product-card|offer-card|order-form)$/.test(pathname);
       const originHost = (() => { try { return new URL(request.headers.get('Origin') || request.headers.get('Referer') || '').hostname; } catch { return ''; } })();
       const testOrigin = ['gen-lang-client-0077501500.web.app', 'localhost', '127.0.0.1'].includes(originHost);
-      if (bucket === 'test' && (isStaffReply || isMemoryKnowledge) && testOrigin) {
+      if (bucket === 'test' && (isStaffReply || isMemoryKnowledge || isStaffCard) && testOrigin) {
         auth = { ok: true, staffSessionFallback: true, name: '', email: '' };
       } else {
         return jsonResponse(
@@ -2664,6 +2668,120 @@ export async function handleAiAndChatRoutes({
       );
       await saveConversationsStore(env, bucket, store, fetchImpl);
       return jsonResponse({ ok: true, removedCount: before - store.items.length }, 200, request, env);
+    }
+
+
+    // ── v66 staff product/offer/order-form card send ──────────────────
+    const staffCardMatch = pathname.match(/^\/api\/admin\/chatbot\/staff-(product-card|offer-card|order-form)$/);
+    if (staffCardMatch && request.method === 'POST') {
+      const kind = staffCardMatch[1];
+      const parsed = await safeReadJson(request);
+      const body = (parsed && parsed.data) || {};
+      const store = await getStore();
+      const conv = store.items.find((c) => c.id === String(body.conversationId || ''));
+      if (!conv) return jsonResponse({ ok: false, error: 'conversation_not_found', message: 'কথোপকথন পাওয়া যায়নি' }, 404, request, env);
+      const now = new Date().toISOString();
+      const msgId = String(body.messageId || '').trim().slice(0, 80) || `staff-${kind}-${Date.now().toString(36)}`;
+      const existing = (conv.messages || []).find((m) => m && m.id === msgId && m.sender === 'staff');
+      if (existing) return jsonResponse({ ok: true, duplicate: true, conversation: conv, message: existing, messengerSend: existing.channel === 'messenger' ? { ok: Boolean(existing.messengerDelivered) } : null, whatsappSend: existing.channel === 'whatsapp' ? { ok: Boolean(existing.whatsappDelivered) } : null }, 200, request, env);
+      const channel = ['messenger', 'website', 'whatsapp'].includes(body.channel) ? body.channel : (conv.channel || 'website');
+      const cleanStaffName = String(body.staffName || auth.name || '').trim().slice(0, 60);
+      const msg = {
+        id: msgId, externalMessageId: msgId, sender: 'staff', senderType: 'staff',
+        staffName: cleanStaffName && !cleanStaffName.includes('@') ? cleanStaffName : String(auth.email || 'Staff').split('@')[0],
+        staffId: String(body.staffId || auth.staffId || auth.uid || '').trim().slice(0, 80) || undefined,
+        sourceBot: 'human', sourceBotLabel: 'Human', channel, timestamp: now, deliveryStatus: 'pending',
+      };
+      // Resolve cards
+      let cards = [], element = null, waText = '', waUrl = '', waImage = '';
+      if (kind === 'product-card') {
+        const ids = [...new Set((Array.isArray(body.productIds) ? body.productIds : []).map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 6);
+        if (!ids.length) return jsonResponse({ ok: false, error: 'no_products', message: 'কমপক্ষে ১টি পণ্য নির্বাচন করুন' }, 400, request, env);
+        const grounding = await loadMessengerGrounding(env, bucket, fetchImpl).catch(() => ({ productsList: [] }));
+        const byId = new Map((grounding.productsList || []).map((x) => [String(x.id), x]));
+        const projectId = bucket === 'production' ? 'kenaxbd' : (env?.FIREBASE_PROJECT_ID || 'gen-lang-client-0077501500');
+        for (const id of ids) {
+          let prod = byId.get(id);
+          if (!prod) { // direct doc (grounding filters test-named products)
+            try {
+              const r = await fetchImpl(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(env?.FIRESTORE_DATABASE_ID || '(default)')}/documents/products/${encodeURIComponent(id)}`, { headers: { Accept: 'application/json' } });
+              if (r.ok) prod = decodeFsDoc(await r.json().catch(() => ({})));
+            } catch {}
+          }
+          const card = prod ? toChatProductCard({ ...prod, id }, bucket) : null;
+          if (card) cards.push(card);
+        }
+        if (!cards.length) return jsonResponse({ ok: false, error: 'products_not_found', message: 'পণ্য পাওয়া যায়নি' }, 404, request, env);
+        msg.messageType = 'product_card'; msg.productCards = cards;
+        msg.text = `পণ্য কার্ড: ${cards.map((c) => c.name).join(', ')}`;
+        waText = cards.map((c) => `${c.name}\nইন স্টক`).join('\n\n');
+        waUrl = `https://gen-lang-client-0077501500.web.app/product/${encodeURIComponent(cards[0].slug || cards[0].id)}`;
+        waImage = cards[0].image || '';
+      } else if (kind === 'offer-card') {
+        const oc = (body.offerCard && typeof body.offerCard === 'object') ? body.offerCard : {};
+        const coupon = String(body.couponCode || oc.couponCode || '').trim().toUpperCase().slice(0, 40);
+        if (!coupon && !body.offerId) return jsonResponse({ ok: false, error: 'no_offer', message: 'অফার নির্বাচন করুন' }, 400, request, env);
+        const offerCard = { ...oc, id: String(oc.id || body.offerId || coupon), offerId: String(body.offerId || oc.offerId || oc.id || coupon), couponCode: coupon,
+          title: String(oc.title || 'বিশেষ অফার').slice(0, 80), discountLabel: String(oc.discountLabel || '').slice(0, 80) };
+        msg.messageType = 'offer_card'; msg.offerCard = offerCard; msg.offerCards = [offerCard];
+        msg.text = `অফার: ${offerCard.title}${coupon ? ` (${coupon})` : ''}`;
+        const url = /^https:\/\//i.test(String(oc.ctaUrl || '')) ? String(oc.ctaUrl) : 'https://gen-lang-client-0077501500.web.app/shop';
+        element = { title: offerCard.title, subtitle: [offerCard.discountLabel, coupon ? `কুপন: ${coupon}` : '', oc.expiryLabel || ''].filter(Boolean).join(' • ').slice(0, 80),
+          ...(/^https:\/\//i.test(String(oc.bannerImage || '')) ? { image_url: String(oc.bannerImage) } : {}),
+          default_action: { type: 'web_url', url, webview_height_ratio: 'full' },
+          buttons: [{ type: 'web_url', url, title: String(oc.ctaLabel || 'অফার দেখুন').slice(0, 20) }] };
+        waText = msg.text; waUrl = url; waImage = String(oc.bannerImage || '');
+      } else {
+        const formUrl = String(body.formUrl || body.orderFormCard?.formUrl || '').trim();
+        if (!body.productId || !/^https:\/\//i.test(formUrl)) return jsonResponse({ ok: false, error: 'no_order_form', message: 'অর্ডার ফর্ম পাঠাতে ১টি পণ্য নির্বাচন করুন' }, 400, request, env);
+        const productName = String(body.productName || body.orderFormCard?.productName || 'পণ্য').slice(0, 80);
+        const orderFormCard = { productId: String(body.productId), productName, ...(body.orderFormCard?.image ? { image: String(body.orderFormCard.image) } : {}), formUrl, ctaLabel: 'অর্ডার ফর্ম খুলুন' };
+        msg.messageType = 'order_form'; msg.orderFormCard = orderFormCard; msg.orderFormUrl = formUrl;
+        msg.text = `অর্ডার ফর্ম: ${productName}`;
+        element = { title: productName, subtitle: 'অর্ডার করতে ফর্মটি পূরণ করুন',
+          ...(/^https:\/\//i.test(String(orderFormCard.image || '')) ? { image_url: String(orderFormCard.image) } : {}),
+          default_action: { type: 'web_url', url: formUrl, webview_height_ratio: 'full', messenger_extensions: true },
+          buttons: [{ type: 'web_url', url: formUrl, title: 'অর্ডার ফর্ম খুলুন', webview_height_ratio: 'full', messenger_extensions: true }] };
+        waText = msg.text; waUrl = formUrl; waImage = String(orderFormCard.image || '');
+      }
+      conv.messages = [...(conv.messages || []), msg].slice(-MAX_MESSAGES_PER_CONVERSATION);
+      conv.messageCount = conv.messages.length; conv.lastMessageText = msg.text;
+      conv.lastMessageAt = now; conv.updatedAt = now; conv.humanTakeover = true;
+      conv.takenOverBy = msg.staffName; conv.lastStaffName = msg.staffName; conv.unreadCount = 0;
+      await saveConversationsStore(env, bucket, store, fetchImpl);
+      let messengerSend = null, whatsappSend = null;
+      if (channel === 'messenger') {
+        if (!conv.messengerPsid) messengerSend = { ok: false, error: 'messenger_psid_missing' };
+        else if (kind === 'product-card') messengerSend = await sendMessengerProductCards(env, bucket + ':', conv.messengerPsid, cards, fetchImpl, { dedupeKey: msgId }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 200) }));
+        else messengerSend = await sendMessengerGenericCard(env, bucket + ':', conv.messengerPsid, element, fetchImpl, { dedupeKey: msgId }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 200) }));
+        msg.messengerDelivered = Boolean(messengerSend.ok);
+        msg.deliveryStatus = messengerSend.ok ? 'sent' : 'failed';
+        if (messengerSend.messageId) msg.messengerMessageId = messengerSend.messageId;
+        if (!messengerSend.ok) msg.messengerError = String(messengerSend.error || 'graph_send_failed').slice(0, 200);
+      } else if (channel === 'whatsapp') {
+        const to = String(conv.whatsappFrom || conv.customerPhone || '').replace(/\D/g, '');
+        const waToken = String(env?.WHATSAPP_ACCESS_TOKEN || ''), phoneNumberId = String(env?.WHATSAPP_PHONE_NUMBER_ID || '');
+        if (!to || !waToken || !phoneNumberId) whatsappSend = { ok: false, error: 'whatsapp_not_configured' };
+        else {
+          try {
+            const payload = waImage && /^https:\/\//i.test(waImage)
+              ? { messaging_product: 'whatsapp', to, type: 'interactive', interactive: { type: 'cta_url', header: { type: 'image', image: { link: waImage } }, body: { text: waText.slice(0, 1024) }, action: { name: 'cta_url', parameters: { display_text: kind === 'order-form' ? 'অর্ডার ফর্ম খুলুন' : 'অর্ডার করুন', url: waUrl } } } }
+              : { messaging_product: 'whatsapp', to, type: 'interactive', interactive: { type: 'cta_url', body: { text: waText.slice(0, 1024) }, action: { name: 'cta_url', parameters: { display_text: kind === 'order-form' ? 'অর্ডার ফর্ম খুলুন' : 'অর্ডার করুন', url: waUrl } } } };
+            const r = await fetchImpl(`https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${waToken}` }, body: JSON.stringify(payload) });
+            const d = await r.json().catch(() => null);
+            whatsappSend = r.ok ? { ok: true, messageId: String(d?.messages?.[0]?.id || '') } : { ok: false, error: String(d?.error?.message || ('Graph HTTP ' + r.status)).slice(0, 200) };
+          } catch { whatsappSend = { ok: false, error: 'graph_unreachable' }; }
+        }
+        msg.whatsappDelivered = Boolean(whatsappSend.ok);
+        msg.deliveryStatus = whatsappSend.ok ? 'sent' : 'failed';
+        if (whatsappSend.messageId) msg.whatsappMessageId = whatsappSend.messageId;
+        if (!whatsappSend.ok) msg.whatsappError = String(whatsappSend.error || 'whatsapp_send_failed').slice(0, 200);
+      } else {
+        msg.deliveryStatus = 'sent'; // website chat: persisted message is the delivery
+      }
+      await saveConversationsStore(env, bucket, store, fetchImpl);
+      const ok = msg.deliveryStatus === 'sent';
+      return jsonResponse({ ok, conversation: conv, message: msg, messengerSend, whatsappSend, ...(ok ? {} : { error: (messengerSend || whatsappSend)?.error || 'send_failed', message: 'কার্ড পাঠানো যায়নি' }) }, ok ? 200 : 502, request, env);
     }
 
     const convActionMatch = pathname.match(
